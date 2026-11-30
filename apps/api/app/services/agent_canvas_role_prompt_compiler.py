@@ -355,6 +355,7 @@ class AgentCanvasRolePromptCompiler:
         )
         if (
             context.world_view_projection
+            and not context.world_view_appearance_only
             and "world_view" in recipe.allowed_context_selectors
             and not world_view_compacted
         ):

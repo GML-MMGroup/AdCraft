@@ -17,8 +17,9 @@ from app.services.agent_runtime_recovery import recoverable_runtime_outage
 
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
 from app.persistence.errors import V2PersistenceError
+from app.persistence.project_repository import ProjectRepository
 from app.persistence.provider_model_repository import ProviderModelRepository
-from app.schemas.agent_canvas import CanvasNodeV2, ProjectAssetSummaryV2
+from app.schemas.agent_canvas import AgentCanvasWorkflowV2, CanvasNodeV2, ProjectAssetSummaryV2
 from app.schemas.agent_canvas_errors import ActionableFailureV1, CanvasNodeErrorV2
 from app.schemas.agent_canvas_progressive_authoring import StageAuthoringContextV1
 from app.schemas.agent_canvas_prompt_preparation import NodePromptPreparationV1
@@ -825,6 +826,7 @@ class NodePromptPreparationService:
             if is_character and isinstance(node.metadata.get("requirement_revision_no"), int)
             else context.session_revision
         )
+        workflow = self._workflows.get_workflow(node.workflow_id)
         bindings = self._binding_snapshots(node)
         character_projection = None
         scene_projection = None
@@ -833,7 +835,6 @@ class NodePromptPreparationService:
             node.creative_role == "character"
             and node.metadata.get("character_phase") == "turnaround"
         ):
-            workflow = self._workflows.get_workflow(node.workflow_id)
             nodes = {item.node_id: item for item in workflow.nodes}
             parents = tuple(
                 item
@@ -876,7 +877,6 @@ class NodePromptPreparationService:
             )
         elif node.creative_role == "scene":
             if _is_scene_multiview(node):
-                workflow = self._workflows.get_workflow(node.workflow_id)
                 nodes = {item.node_id: item for item in workflow.nodes}
                 parents = tuple(
                     item
@@ -925,7 +925,6 @@ class NodePromptPreparationService:
                     allow_uninitialized_seed=True,
                 )
         elif node.creative_role == "product" and _is_product_multiview(node):
-            workflow = self._workflows.get_workflow(node.workflow_id)
             nodes = {item.node_id: item for item in workflow.nodes}
             parents = tuple(
                 item
@@ -983,7 +982,13 @@ class NodePromptPreparationService:
             }
             if node.metadata.get("source_sequence_id")
             else {},
-            world_view_projection=self._world_view_projection(node),
+            world_view_projection=self._world_view_projection(node, workflow),
+            world_view_appearance_only=(
+                is_character
+                and node.metadata.get("character_phase") == "main"
+                and ProjectRepository(self._workflows.database).get(workflow.project_id).mode
+                == "creation"
+            ),
             character_identity_projection=character_projection,
             scene_environment_projection=scene_projection,
             product_identity_projection=product_projection,
@@ -1003,8 +1008,8 @@ class NodePromptPreparationService:
         default = ProviderModelRepository(self._workflows.database).get_defaults().get("image")
         return default.model_ref if default is not None else None
 
-    def _world_view_projection(self, node: CanvasNodeV2) -> str | None:
-        workflow = self._workflows.get_workflow(node.workflow_id)
+    @staticmethod
+    def _world_view_projection(node: CanvasNodeV2, workflow: AgentCanvasWorkflowV2) -> str | None:
         nodes = {item.node_id: item for item in workflow.nodes}
         projections: list[str] = []
         for binding in workflow.bindings:

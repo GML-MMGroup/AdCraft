@@ -168,6 +168,7 @@ class RolePromptContextProjector:
         style_parameters: dict[str, JsonValue] | None = None,
         installation_parameters: dict[str, JsonValue] | None = None,
         world_view_projection: str | None = None,
+        world_view_appearance_only: bool = False,
         context_blocks: tuple[RolePromptContextBlockV2, ...] = (),
         character_identity_projection: CharacterIdentityAuthorityProjectionV1 | None = None,
         scene_environment_projection: SceneEnvironmentProjectionV1 | None = None,
@@ -354,6 +355,7 @@ class RolePromptContextProjector:
                 else None
             ),
             world_view_projection=projected_world_view,
+            world_view_appearance_only=world_view_appearance_only,
             bindings=projected_bindings,
             binding_digest=(
                 _prefixed_digest([item.model_dump(mode="json") for item in projected_bindings])

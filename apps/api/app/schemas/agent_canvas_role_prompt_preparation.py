@@ -408,6 +408,7 @@ class RolePromptPreparationContextV2(_RolePromptModel):
         pattern=r"^sha256:[a-f0-9]{64}$",
     )
     world_view_projection: str | None = Field(default=None, max_length=8_192)
+    world_view_appearance_only: bool = Field(default=False, exclude_if=lambda value: not value)
     bindings: tuple[RoleBindingSnapshotV2, ...] = Field(default=(), max_length=32)
     binding_digest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
     context_blocks: tuple[RolePromptContextBlockV2, ...] = Field(default=(), max_length=64)
