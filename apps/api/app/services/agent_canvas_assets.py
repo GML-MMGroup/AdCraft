@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import mimetypes
 import re
 from collections.abc import Callable, Mapping
@@ -58,12 +59,6 @@ class AssetContentResponse:
     status_code: int
     media_type: str
     headers: dict[str, str]
-
-
-def deterministic_media_facts_probe(path: Path, media_type: str) -> V2MediaProbeResult:
-    """Probe deterministic Mock output while keeping the test path bounded."""
-
-    return V2MediaProbe()(path, media_type)
 
 
 class AgentCanvasAssetService:
@@ -122,33 +117,46 @@ class AgentCanvasAssetService:
         extension = _extension(filename, mime_type)
         staging = self._data_dir / "v2" / "staging" / f"{uuid4().hex}.{extension}.upload"
         staging.parent.mkdir(parents=True, exist_ok=True)
-        staging.write_bytes(content)
-        storage_key = self._storage.content_storage_key(checksum, extension)
-        version = self._publish_asset_version(
-            AssetRecordCreate(
-                asset_id=asset_id,
-                media_type=media_type,
-                source_type="upload",
-                display_name=title,
-            ),
-            AssetVersionCreate(
-                version_id=version_id,
-                asset_id=asset_id,
-                storage_key=storage_key,
-                sha256=checksum,
-                size_bytes=len(content),
-                mime_type=mime_type,
-                source_workflow_id=workflow_id,
-                metadata={
-                    "display_name": title,
-                    "original_filename": Path(filename).name,
-                    "source_type": "upload",
-                    "source_semantic_role": source_semantic_role,
-                },
-            ),
-            staging=staging,
-            extension=extension,
-        )
+        try:
+            staging.write_bytes(content)
+            video_facts = {}
+            if media_type == "video":
+                video_facts = self._uploaded_video_facts(staging)
+                if not video_facts:
+                    raise V2PersistenceError(
+                        "asset_upload_invalid",
+                        "Could not measure the uploaded video's dimensions and duration.",
+                        stage="agent_canvas_asset_service",
+                    )
+            storage_key = self._storage.content_storage_key(checksum, extension)
+            version = self._publish_asset_version(
+                AssetRecordCreate(
+                    asset_id=asset_id,
+                    media_type=media_type,
+                    source_type="upload",
+                    display_name=title,
+                ),
+                AssetVersionCreate(
+                    version_id=version_id,
+                    asset_id=asset_id,
+                    storage_key=storage_key,
+                    sha256=checksum,
+                    size_bytes=len(content),
+                    mime_type=mime_type,
+                    source_workflow_id=workflow_id,
+                    **video_facts,
+                    metadata={
+                        "display_name": title,
+                        "original_filename": Path(filename).name,
+                        "source_type": "upload",
+                        "source_semantic_role": source_semantic_role,
+                    },
+                ),
+                staging=staging,
+                extension=extension,
+            )
+        finally:
+            staging.unlink(missing_ok=True)
         self._notify_version_published(version)
         return self._asset_summary(version)
 
@@ -858,7 +866,35 @@ class AgentCanvasAssetService:
     def _storage_key_is_shared(self, storage_key: str) -> bool:
         return self._assets.count_versions_with_storage_key(storage_key) > 0
 
+    def _uploaded_video_facts(self, path: Path) -> dict[str, int | float]:
+        probe = self._media_facts_probe(path, "video")
+        if (
+            probe.error is not None
+            or (probe.width or 0) <= 0
+            or (probe.height or 0) <= 0
+            or probe.duration_seconds is None
+            or probe.duration_seconds <= 0
+            or not math.isfinite(probe.duration_seconds)
+        ):
+            return {}
+        return {
+            "width": probe.width,
+            "height": probe.height,
+            "duration_seconds": probe.duration_seconds,
+        }
+
     def _asset_summary(self, version: AssetVersionMetadataV2) -> ProjectAssetSummaryV2:
+        # Older uploads registered the object without measuring its video stream.
+        if (
+            version.status == "ready"
+            and version.duration_seconds is None
+            and version.metadata.get("source_type") == "upload"
+            and version.mime_type.startswith("video/")
+            and self._storage.content_exists(version.storage_key, version.sha256)
+        ):
+            path = self._storage.resolve_local_path(version.storage_key)
+            if facts := self._uploaded_video_facts(path):
+                version = self._assets.backfill_video_facts(version, **facts)
         workflow_id = version.source_workflow_id
         project_id = None
         if workflow_id is not None:
