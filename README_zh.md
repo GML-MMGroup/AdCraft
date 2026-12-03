@@ -17,7 +17,9 @@
 ## 🎥 效果演示
 
 <div align="center">
-  <img src="./assets/demo.gif" alt="AdCraft 演示" width="90%" />
+
+https://github.com/user-attachments/assets/87cb7ef2-9d69-40c9-b310-6c3c3b2cc066
+
 </div>
 
 <br/>

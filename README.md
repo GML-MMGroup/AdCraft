@@ -17,9 +17,10 @@
 
 ## 🎥 See It In Action
 
-<!-- 👇 在这里放核心功能演示 GIF：展示"从想法到成片"的全流程，或"无限画布"操作 -->
 <div align="center">
-  <img src="./assets/demo.gif" alt="AdCraft Demo" width="90%" />
+
+https://github.com/user-attachments/assets/87cb7ef2-9d69-40c9-b310-6c3c3b2cc066
+
 </div>
 
 <br/>
