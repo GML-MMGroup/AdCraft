@@ -6,11 +6,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 
+from fastapi.testclient import TestClient
 import pytest
 
 from app.core.config import Settings
+from app.main import create_app
 from app.schemas.agent_canvas import ProjectAssetSummaryV2
 from app.schemas.agent_canvas_editing import (
     EditingBgmEntryV2,
@@ -21,6 +24,7 @@ from app.schemas.agent_canvas_editing import (
 from app.services.agent_canvas_composition_renderer import AgentCanvasCompositionRenderer
 from app.services.agent_canvas_editing import ResolvedEditingInputs, ResolvedEditingMedia
 from app.services.agent_canvas_editing_export import _fingerprint
+from app.services.persistence_bootstrap import PersistenceBootstrapService
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.media]
@@ -49,7 +53,9 @@ def media_tools() -> tuple[str, str]:
     return tools[0], tools[1]
 
 
-def create_source(ffmpeg: str, destination: Path, *, fps: int, seconds: int) -> None:
+def create_source(
+    ffmpeg: str, destination: Path, *, fps: int, seconds: int, audio_seconds: int | None = None
+) -> None:
     run_tool(
         [
             ffmpeg,
@@ -64,7 +70,7 @@ def create_source(ffmpeg: str, destination: Path, *, fps: int, seconds: int) -> 
             "-f",
             "lavfi",
             "-i",
-            f"sine=frequency=220:sample_rate=48000:duration={seconds}",
+            f"sine=frequency=220:sample_rate=48000:duration={audio_seconds or seconds}",
             "-c:v",
             "libx264",
             "-c:a",
@@ -109,6 +115,122 @@ def resolved_inputs(source: Path, *, clip_count: int) -> ResolvedEditingInputs:
         skipped=(),
         timeline_duration_seconds=15,
     )
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new-upload", "existing-upload"])
+def test_uploaded_mp4_can_be_edited_and_exported_with_default_timing(
+    tmp_path, media_tools, monkeypatch, legacy
+):
+    ffmpeg, ffprobe = media_tools
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr("app.services.provider_model_bootstrap.PROJECT_ROOT", tmp_path)
+    settings = Settings(
+        media_data_dir=tmp_path / "media",
+        agent_runtime_mode="fake",
+        media_mode="mock",
+        ffmpeg_path=ffmpeg,
+        ffprobe_path=ffprobe,
+    )
+    app = create_app(settings=settings)
+    app.state.v2_persistence_state = PersistenceBootstrapService(settings).bootstrap()
+    client = TestClient(app)
+    try:
+        created = client.post(
+            "/api/v2/projects",
+            json={"name": "Upload and edit"},
+            headers={"Idempotency-Key": "upload-project"},
+        )
+        assert created.status_code == 201, created.text
+        workflow = f"/api/v2/workflows/{created.json()['workflow_id']}"
+        source = tmp_path / "source.mp4"
+        # The video track ends before the audio/container. Editing uses the video duration.
+        create_source(ffmpeg, source, fps=24, seconds=1, audio_seconds=2)
+
+        def upload_video(content):
+            return client.post(
+                workflow + "/assets/upload",
+                data={"metadata": json.dumps({"media_type": "video", "title": "Uploaded clip"})},
+                files={"file": ("source.mp4", content, "video/mp4")},
+                headers={"Idempotency-Key": "upload-clip"},
+            )
+
+        rejected = upload_video(b"invalid")
+        assert rejected.status_code == 422, rejected.text
+        assert "asset_upload_invalid" in rejected.text
+        assert not list((settings.media_data_dir / "v2" / "staging").glob("*.upload"))
+        upload = upload_video(source.read_bytes())
+        assert upload.status_code == 201, upload.text
+        asset = upload.json()["asset"]
+        assert (asset["width"], asset["height"], asset["duration_seconds"]) == (64, 64, 1)
+        if legacy:
+            with sqlite3.connect(settings.media_data_dir / "v2" / "adcraft.sqlite3") as db:
+                db.execute(
+                    "UPDATE asset_versions SET width=NULL, height=NULL, duration_seconds=NULL"
+                    " WHERE version_id=?",
+                    (asset["version_id"],),
+                )
+        revision = client.get(workflow).headers["etag"]
+        editing = client.post(
+            workflow + "/nodes",
+            json={
+                "node_type": "editing",
+                "creative_role": "editing",
+                "title": "Edit",
+                "position": {"x": 0, "y": 0},
+            },
+            headers={"If-Match": revision},
+        )
+        assert editing.status_code == 201, editing.text
+        node = editing.json()["node"]
+        path = workflow + "/nodes/" + node["node_id"]
+        saved = client.patch(
+            path,
+            json={
+                "structured_content": {
+                    "manifest": {"video_entries": [{"asset_id": asset["asset_id"]}]}
+                }
+            },
+            headers={"If-Match": editing.headers["etag"], "If-Match-Node": str(node["revision"])},
+        )
+        assert saved.status_code == 200, saved.text
+        manifest = saved.json()["node"]["structured_content"]["manifest"]
+        assert manifest["timeline_duration_seconds"] == 1
+        assert manifest["video_entries"][0]["timeline_start_seconds"] == 0
+        export = client.post(
+            path + "/export",
+            json={"expected_manifest_revision": manifest["manifest_revision"]},
+            headers={"Idempotency-Key": "export-upload"},
+        )
+        assert export.status_code == 202, export.text
+        exported = client.get(path).json()["structured_content"]["last_successful_export"]
+        content = client.get(f"/api/v2/assets/{exported['output_asset_id']}/content")
+        assert content.status_code == 200
+        output = tmp_path / "export.mp4"
+        output.write_bytes(content.content)
+        inspected = json.loads(
+            run_tool(
+                [
+                    ffprobe,
+                    "-v",
+                    "error",
+                    "-count_frames",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=duration,nb_read_frames",
+                    "-of",
+                    "json",
+                    str(output),
+                ]
+            ).stdout
+        )["streams"][0]
+        assert int(inspected["nb_read_frames"]) > 0
+        assert float(inspected["duration"]) == pytest.approx(1, abs=0.05)
+        replay = upload_video(source.read_bytes())
+        assert replay.status_code == 201, replay.text
+        assert replay.json()["asset"] == asset
+    finally:
+        client.close()
 
 
 def assert_cfr_media(destination: Path, ffprobe: str, *, fps: int, seconds: float) -> None:

@@ -152,6 +152,39 @@ class V2AssetLibraryRepository:
             raise _persistence_error() from error
         return created
 
+    def backfill_video_facts(
+        self,
+        version: AssetVersionMetadataV2,
+        *,
+        width: int,
+        height: int,
+        duration_seconds: float,
+    ) -> AssetVersionMetadataV2:
+        """Fill missing measurements of an existing, content-addressed version."""
+        try:
+            with self._database.engine.begin() as connection:
+                connection.execute(
+                    update(AssetVersionRow)
+                    .where(
+                        AssetVersionRow.version_id == version.version_id,
+                        AssetVersionRow.sha256 == version.sha256,
+                        AssetVersionRow.duration_seconds.is_(None),
+                    )
+                    .values(
+                        width=func.coalesce(AssetVersionRow.width, width),
+                        height=func.coalesce(AssetVersionRow.height, height),
+                        duration_seconds=duration_seconds,
+                    )
+                )
+                updated = self.find_version(version_id=version.version_id, connection=connection)
+        except SQLAlchemyError as error:
+            raise _persistence_error() from error
+        if updated is None:
+            raise V2PersistenceError(
+                "asset_not_found", "Asset version was not found.", stage="asset_library_repository"
+            )
+        return updated
+
     def import_asset_version(
         self,
         asset: AssetRecordCreate,

@@ -86,6 +86,7 @@ from app.tools.media_provider_protocol import (
     MediaProvider,
 )
 from app.tools.media_response_parsing import _video_generation_task_id_from_response
+from app.tools.real_media_provider import ark_generation_credentials
 from app.tools.seedance_adapter import VolcengineSeedanceAdapter
 from app.tools.bgm_provider_factory import (
     bgm_provider_configuration_error,
@@ -1014,7 +1015,11 @@ class V2ProviderExecutor:
                     media_type=media_type,
                     provider_payload_snapshot=sanitize_context_for_llm_text(provider_payload),
                     reference_asset_ids=reference_asset_ids,
-                    error_code="provider_generation_failed",
+                    error_code=(
+                        "provider_configuration_missing"
+                        if isinstance(exc, MediaConfigurationError)
+                        else "provider_generation_failed"
+                    ),
                     error_message=_bounded_provider_error_message(
                         str(exc),
                         _request_prompt_values((provider_payload,)),
@@ -1164,7 +1169,11 @@ class V2ProviderExecutor:
                 media_type="video",
                 provider_payload_snapshot=provider_payload,
                 reference_asset_ids=reference_asset_ids,
-                error_code="provider_generation_failed",
+                error_code=(
+                    "provider_configuration_missing"
+                    if isinstance(exc, MediaConfigurationError)
+                    else "provider_generation_failed"
+                ),
                 error_message=_bounded_provider_error_message(str(exc), ()),
             )
 
@@ -2510,16 +2519,11 @@ class V2ProviderExecutor:
         )
 
     def _missing_real_config(self, media_type: str) -> str | None:
-        if media_type == "image" and (
-            not self._settings.image_generation_api_key
-            or not self._settings.image_generation_endpoint
-        ):
-            return "Real image provider requires IMAGE_GENERATION_API_KEY and IMAGE_GENERATION_ENDPOINT."
-        if media_type == "video" and (
-            not self._settings.video_generation_api_key
-            or not self._settings.video_generation_endpoint
-        ):
-            return "Real video provider requires VIDEO_GENERATION_API_KEY and VIDEO_GENERATION_ENDPOINT."
+        if media_type == "image" or media_type == "video":
+            try:
+                ark_generation_credentials(self._settings, media_type)
+            except MediaConfigurationError as exc:
+                return str(exc)
         if (
             media_type == "audio"
             and self._uses_default_provider_factory

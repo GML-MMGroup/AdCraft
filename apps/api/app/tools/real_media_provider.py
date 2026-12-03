@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import socket
 import time
-from typing import Any
+from typing import Any, Literal
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from uuid import uuid4
@@ -261,44 +261,30 @@ def _image_file_identity(path: Path) -> tuple[str, str]:
     return "image/png", ".png"
 
 
+def ark_generation_credentials(
+    settings: Settings, media_type: Literal["image", "video"]
+) -> tuple[str, str]:
+    """Resolve the endpoint and bearer key for one Ark generation operation."""
+    if media_type == "image":
+        endpoint, key = settings.image_generation_endpoint, settings.image_generation_api_key
+    else:
+        endpoint, key = settings.video_generation_endpoint, settings.video_generation_api_key
+    endpoint = (endpoint or "").strip()
+    key = (key or "").strip()
+    if not endpoint or not key:
+        prefix = media_type.upper()
+        raise MediaConfigurationError(
+            f"Real {media_type} provider requires {prefix}_GENERATION_API_KEY "
+            f"and {prefix}_GENERATION_ENDPOINT."
+        )
+    return endpoint, key
+
+
 class RealMediaProvider:
     mode = "real"
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
-        self._validate_settings()
-
-    def _validate_settings(self) -> None:
-        required_values = [
-            ("VIDEO_GENERATION_API_KEY", self._settings.video_generation_api_key),
-            ("VIDEO_GENERATION_ENDPOINT", self._settings.video_generation_endpoint),
-            ("IMAGE_GENERATION_API_KEY", self._settings.image_generation_api_key),
-            ("IMAGE_GENERATION_ENDPOINT", self._settings.image_generation_endpoint),
-        ]
-        if not self._settings.skip_audio_agents:
-            required_values.extend(
-                [
-                    ("SOUND_EFFECTS_API_KEY", self._settings.sound_effects_api_key),
-                    ("SOUND_EFFECTS_ENDPOINT", self._settings.sound_effects_endpoint),
-                    ("TTS_API_KEY", self._settings.tts_api_key),
-                    ("TTS_ENDPOINT", self._settings.tts_endpoint),
-                    ("BGM_API_KEY", self._settings.bgm_api_key),
-                    ("BGM_ENDPOINT", self._settings.bgm_endpoint),
-                ]
-            )
-        for name, value in required_values:
-            if not value:
-                raise MediaConfigurationError(f"Real media mode is enabled, but {name} is missing.")
-
-        if (
-            self._settings.composition_provider != "ffmpeg"
-            and not self._settings.composition_endpoint
-        ):
-            raise MediaConfigurationError(
-                "Real media mode is enabled, but COMPOSITION_ENDPOINT is missing."
-            )
-
-        _normalize_image_generation_size(self._settings.image_generation_size)
 
     # V1-only compatibility adapter; V2 image generation uses generate_v2_canonical_image.
     def generate_storyboard_images(
@@ -767,13 +753,13 @@ class RealMediaProvider:
         }
 
     def _submit_image_generation_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        endpoint, key = ark_generation_credentials(self._settings, "image")
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        endpoint = self._settings.image_generation_endpoint or ""
         request = urllib_request.Request(
             endpoint,
             data=body,
             headers={
-                "Authorization": f"Bearer {self._settings.image_generation_api_key}",
+                "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
             },
             method="POST",
@@ -897,6 +883,19 @@ class RealMediaProvider:
         bgm_plan: dict[str, Any],
         workflow_id: str,
     ) -> dict[str, Any]:
+        if not self._settings.skip_audio_agents:
+            for name, value in (
+                ("SOUND_EFFECTS_API_KEY", self._settings.sound_effects_api_key),
+                ("SOUND_EFFECTS_ENDPOINT", self._settings.sound_effects_endpoint),
+                ("TTS_API_KEY", self._settings.tts_api_key),
+                ("TTS_ENDPOINT", self._settings.tts_endpoint),
+                ("BGM_API_KEY", self._settings.bgm_api_key),
+                ("BGM_ENDPOINT", self._settings.bgm_endpoint),
+            ):
+                if not value:
+                    raise MediaConfigurationError(
+                        f"Real media mode is enabled, but {name} is missing."
+                    )
         sound_effects_asset = _real_audio_asset(
             self._settings.sound_effects_endpoint or "",
             workflow_id,
@@ -977,6 +976,10 @@ class RealMediaProvider:
         endpoint = (
             self._settings.composition_endpoint or self._settings.video_generation_endpoint or ""
         )
+        if not endpoint:
+            raise MediaConfigurationError(
+                "Audio/video synchronization requires COMPOSITION_ENDPOINT or VIDEO_GENERATION_ENDPOINT."
+            )
         return {
             "provider": "volcengine-timeline-sync",
             "asset_id": "synchronized-preview-video",
@@ -1071,13 +1074,13 @@ class RealMediaProvider:
         return self._submit_video_generation_request(adapter.payload_for_manifest(manifest))
 
     def _submit_video_generation_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        endpoint, key = ark_generation_credentials(self._settings, "video")
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        endpoint = self._settings.video_generation_endpoint or ""
         request = urllib_request.Request(
             endpoint,
             data=body,
             headers={
-                "Authorization": f"Bearer {self._settings.video_generation_api_key}",
+                "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
             },
             method="POST",
@@ -1099,11 +1102,7 @@ class RealMediaProvider:
         workflow_id: str | None = None,
         segment_order: int | None = None,
     ) -> dict[str, Any]:
-        task_url = _video_generation_task_url(
-            self._settings.video_generation_endpoint or "",
-            task_id,
-        )
-        response = self._get_video_generation_task_response(task_url)
+        task_url, response = self._get_video_generation_task_response(task_id)
         response_task_id = _video_generation_task_id_from_response(response)
         video_url = _video_url_from_response(response)
         download_result: dict[str, Any] = {}
@@ -1141,11 +1140,7 @@ class RealMediaProvider:
         output_relative_path: Path | str | None = None,
     ) -> dict[str, Any]:
         order = int(segment_order)
-        task_url = _video_generation_task_url(
-            self._settings.video_generation_endpoint or "",
-            task_id,
-        )
-        response = self._get_video_generation_task_response(task_url)
+        task_url, response = self._get_video_generation_task_response(task_id)
         response_task_id = _optional_video_generation_task_id_from_response(response) or task_id
         video_url = _video_url_from_response(response)
         normalized_resolution = _normalize_video_resolution(
@@ -1231,11 +1226,13 @@ class RealMediaProvider:
             workflow_id,
         )
 
-    def _get_video_generation_task_response(self, url: str) -> dict[str, Any]:
+    def _get_video_generation_task_response(self, task_id: str) -> tuple[str, dict[str, Any]]:
+        endpoint, key = ark_generation_credentials(self._settings, "video")
+        url = _video_generation_task_url(endpoint, task_id)
         request = urllib_request.Request(
             url,
             headers={
-                "Authorization": f"Bearer {self._settings.video_generation_api_key}",
+                "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
             },
             method="GET",
@@ -1249,7 +1246,7 @@ class RealMediaProvider:
                 endpoint=url,
                 payload=None,
             ) from exc
-        return json.loads(response_body) if response_body else {}
+        return url, json.loads(response_body) if response_body else {}
 
     def compose_final_video(
         self,
@@ -1257,6 +1254,13 @@ class RealMediaProvider:
         duration_seconds: int,
         workflow_id: str,
     ) -> dict[str, Any]:
+        if (
+            self._settings.composition_provider != "ffmpeg"
+            and not self._settings.composition_endpoint
+        ):
+            raise MediaConfigurationError(
+                "Real media mode is enabled, but COMPOSITION_ENDPOINT is missing."
+            )
         segments = synchronized_asset.get("segments")
         if isinstance(segments, list) and segments:
             return self._compose_downloaded_video_segments(

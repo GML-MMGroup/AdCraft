@@ -240,10 +240,7 @@ from app.schemas.workflow_v2_projects import (
     ProjectV2ListResponse,
     ProjectV2UpdateRequest,
 )
-from app.services.agent_canvas_assets import (
-    AgentCanvasAssetService,
-    deterministic_media_facts_probe,
-)
+from app.services.agent_canvas_assets import AgentCanvasAssetService
 from app.services.project_cover_authority import ProjectCoverAuthorityService
 from app.services.project_cover_renditions import ProjectCoverRenditionPrewarmer
 from app.services.agent_canvas_guided_product import GuidedProductInputCommitService
@@ -792,11 +789,7 @@ def create_agent_canvas_runtime(
         settings.media_data_dir,
         asset_repository,
         workflow_repository,
-        media_facts_probe=(
-            deterministic_media_facts_probe
-            if settings.agent_runtime_mode == "fake" or settings.media_mode == "mock"
-            else V2MediaProbe(ffprobe_path=settings.ffprobe_path)
-        ),
+        media_facts_probe=V2MediaProbe(ffprobe_path=settings.ffprobe_path),
         rendition_service=cover_renditions,
         on_version_published=project_cover_authority.consider_published_version,
     )
@@ -4607,6 +4600,7 @@ def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
         "canvas_reference_limit_exceeded": 422,
         "provider_inputs_unsupported": 409,
         "asset_media_incompatible": 422,
+        "asset_upload_invalid": 422,
         "asset_library_media_incompatible": 422,
         "invalid_semantic_role": 422,
         "semantic_role_node_type_mismatch": 422,
