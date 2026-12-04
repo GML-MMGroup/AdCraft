@@ -8,6 +8,7 @@
 
 **从一个模糊想法到成片交付，AdCraft 全流程自动化你的广告视频生产。**
 
+**[AdCraft 官网与交互演示](https://gml-mmgroup.github.io/AdCraft/)**
 
 [English](./README.md) · **简体中文** 
 </div>

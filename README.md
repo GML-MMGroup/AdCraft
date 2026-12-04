@@ -9,6 +9,8 @@
 
 **From a rough idea to a finished ad — AdCraft automates your entire advertising video workflow.**
 
+**[AdCraft website and interactive demo](https://gml-mmgroup.github.io/AdCraft/)**
+
 **English** · [简体中文](./README_zh.md) 
 
 </div>
