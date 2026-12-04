@@ -38,7 +38,7 @@ describe("ConversationNodeLinks", () => {
       />,
     );
 
-    expect(screen.queryByText(/created|updated|deleted/)).toBeNull();
+    expect(screen.queryByText(/created|updated|deleted|view on canvas/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View result nodes on canvas" }));
     expect(onViewNodes).toHaveBeenCalledWith(["node-1"]);
     expect(document.body.textContent).not.toContain("missing-node");

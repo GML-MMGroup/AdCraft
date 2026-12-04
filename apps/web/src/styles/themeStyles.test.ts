@@ -131,8 +131,9 @@ describe("theme styles", () => {
     const pageBlock = declarationBlock(canvasStyles, ".agent-canvas-page");
     const boardBlock = declarationBlock(canvasStyles, ".agent-canvas-board");
 
-    expect(pageBlock).toContain("background: #0a0a0a");
-    expect(boardBlock).toContain("border-right: 1px solid #353535");
+    expect(pageBlock).toContain("background: var(--workflow-shell)");
+    expect(boardBlock).toContain("background: var(--workflow-board)");
+    expect(boardBlock).toContain("border: 1px solid #2d2d2d");
   });
 
   test("keeps the node prompt composer free of the global focus outline", () => {

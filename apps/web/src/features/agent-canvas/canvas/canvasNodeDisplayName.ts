@@ -12,13 +12,12 @@ export function canvasNodeDisplayName(node: CanvasNodeV2, t: Translate = english
   const number = canvasNodeIdentity(node)?.number ?? null;
   const character = projectCharacterNodePresentation(node);
   if (character) {
-    if (number !== null) {
-      const key = character.phase === "main" ? "Character {number} · Main"
-        : character.phase === "turnaround" ? "Character {number} · Turnaround"
-          : "Character {number}";
-      return t(key, { number });
-    }
-    return t(character.phaseLabel);
+    const numberedLabel = character.phase === "main" ? "Character {number} · Main"
+      : character.phase === "turnaround" ? "Character {number} · Turnaround" : "Character {number}";
+    const label = number === null ? t(character.phaseLabel) : t(numberedLabel, { number });
+    const subject = node.structured_content.subject_identity;
+    return node.execution_mode === "source_only" && typeof subject === "string" && subject.trim()
+      ? `${subject.trim()} · ${label}` : label;
   }
 
   if (node.creative_role === "storyboard_sequence" || node.creative_role === "storyboard_video") {

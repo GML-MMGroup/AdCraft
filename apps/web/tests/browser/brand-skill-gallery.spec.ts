@@ -23,26 +23,24 @@ test("combines both catalogs in one dialog and submits the selection edited acro
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await expect(page.getByRole("tab")).toHaveCount(3);
   const chineseStyle = page.locator('[data-skill-id="industrial-product-commercial"]');
-  await expect(chineseStyle.locator("strong")).toHaveText("工业产品功能广告");
-  await expect(chineseStyle.locator(".agent-chat__style-option-secondary-title")).toHaveText("Industrial Product Commercial");
-  await page.getByRole("radio", { name: "platform-default" }).check();
-  await page.getByRole("tab", { name: "创意风格 Skill" }).click();
+  await expect(chineseStyle).toHaveText("工业产品功能广告");
+  await page.getByRole("radio", { name: "平台默认风格", exact: true }).check();
+  await page.getByRole("tab", { name: "创意风格" }).click();
   const companion = page.locator('[data-skill-id="summer-sensory-use-moment"]');
-  await expect(companion.locator("strong")).toHaveText("夏日感官使用时刻");
-  await expect(companion.locator(".agent-chat__style-option-secondary-title")).toHaveText("summer-sensory-use-moment");
+  await expect(companion).toHaveText("夏日感官使用时刻");
   await expect(companion.locator("img")).toHaveAttribute("src", preview.media_url);
   const generatedPreview = page.locator('[data-skill-id="collision-montage"] img');
   await expect(generatedPreview).toHaveAttribute("src", "/imgs/creative-skills/collision-montage.webp");
   await expect.poll(() => generatedPreview.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(960);
   await expect(page.locator('[data-skill-id="method-0"]').getByRole("img", { name: "暂无预览" })).toBeVisible();
   await page.getByRole("checkbox", { name: "method-0", exact: true }).check();
-  await page.getByRole("tab", { name: /已选 Skill/ }).click();
+  await page.getByRole("tab", { name: /已选技能/ }).click();
   await expect(page.getByRole("checkbox")).toHaveCount(4);
   await page.locator('[data-skill-id="collision-montage"] input').click();
   await expect(page.getByRole("checkbox")).toHaveCount(3);
-  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("button", { name: "保存并发送", exact: true }).click();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("preview-save") ?? "null"))).toMatchObject({
-    confirm: false,
+    confirm: true,
     creative_methods: [{ skill_id: "summer-sensory-use-moment", version: "1.0.0" }, { skill_id: "method-0", version: "1.0.0" }],
     audiovisual_style: { skill_id: "platform-default", version: "1.0.0" },
   });
@@ -53,7 +51,7 @@ for (const width of [390, 1440]) {
   test(`keeps controls visible and cards within the dialog at width ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await page.goto(url);
-    for (const name of ["视听风格 Skill", "创意风格 Skill", /已选 Skill/]) {
+    for (const name of ["视听风格", "创意风格", /已选技能/]) {
       await page.getByRole("tab", { name }).click();
       const dialog = page.getByRole("dialog");
       await expect(dialog).toBeVisible();
@@ -61,20 +59,50 @@ for (const width of [390, 1440]) {
         const rect = element.getBoundingClientRect();
         return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight
           && element.scrollWidth <= element.clientWidth
-          && [...element.querySelectorAll('.brand-skill-gallery__card')].every(card => card.scrollWidth <= card.clientWidth);
+          && [...element.querySelectorAll(".brand-skill-gallery__card")].every(card => {
+            const cover = card.querySelector(".brand-skill-gallery__preview-media, .brand-skill-gallery__preview-skeleton")?.getBoundingClientRect();
+            return card.scrollWidth <= card.clientWidth && cover
+              && Math.abs(cover.width - card.clientWidth) <= 1
+              && Math.abs(cover.height - card.clientHeight * 0.75) <= 1;
+          });
       })).toBe(true);
-      await expect(page.getByRole("button", { name: "保存并发送" })).toBeInViewport();
+      const footer = dialog.locator("footer");
+      await expect(footer).toHaveText("保存并发送");
+      await expect(footer.getByRole("button", { name: "保存并发送", exact: true })).toBeInViewport();
     }
   });
 }
 
+test("blurs only the scroll edges with more cards beyond them", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.goto(url);
+  await page.getByRole("tab", { name: "创意风格" }).click();
+  const scroll = page.locator(".brand-skill-gallery__scroll");
+  const top = page.locator('.brand-skill-gallery__edge-blur[data-edge="top"]');
+  const bottom = page.locator('.brand-skill-gallery__edge-blur[data-edge="bottom"]');
+  await expect(bottom).toBeVisible();
+  await expect(top).toBeHidden();
+
+  await scroll.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2; });
+  await expect(top).toBeVisible();
+  await expect(bottom).toBeVisible();
+  await scroll.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(bottom).toBeHidden();
+  await expect(top).toBeVisible();
+
+  await page.getByRole("tab", { name: "视听风格" }).click();
+  await expect(scroll.getByRole("radio")).toHaveCount(3);
+  await expect(bottom).toBeHidden();
+  await expect(top).toBeHidden();
+});
+
 test("supports keyboard tab navigation and restores focus after closing", async ({ page }) => {
   await page.goto(url);
-  const stylesTab = page.getByRole("tab", { name: "视听风格 Skill" });
+  const stylesTab = page.getByRole("tab", { name: "视听风格" });
   await stylesTab.focus();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("tab", { name: "创意风格 Skill" })).toBeFocused();
-  await expect(page.getByRole("tab", { name: "创意风格 Skill" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "创意风格" })).toBeFocused();
+  await expect(page.getByRole("tab", { name: "创意风格" })).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "打开技能面板" }).click();
@@ -87,7 +115,7 @@ test("an unavailable preview keeps the Skill name and selection usable", async (
   await page.goto(url);
   const card = page.locator('[data-skill-id="platform-default"]');
   await expect(card.getByRole("img", { name: "暂无预览" })).toBeVisible();
-  await card.getByRole("radio", { name: "platform-default" }).check();
+  await card.getByRole("radio", { name: "平台默认风格", exact: true }).check();
   await expect(card.getByRole("radio")).toBeChecked();
-  await expect(page.getByRole("button", { name: "保存", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "保存并发送", exact: true })).toBeEnabled();
 });

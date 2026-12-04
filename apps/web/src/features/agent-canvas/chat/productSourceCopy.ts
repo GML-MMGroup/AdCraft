@@ -5,7 +5,6 @@ type Translate = (key: UiMessageKey, values?: MessageValues) => string;
 
 /** Translate fixed API/helper copy while preserving custom prompts, filenames and diagnostics. */
 const genericSourceMessages = {
-  "This Product source is already selected.": "This image is already selected.",
   "The Product source could not be prepared.": "The selected images could not be prepared.",
   "Unable to prepare the Product source.": "Unable to prepare the selected images.",
 } as const;

@@ -23,7 +23,9 @@ window.fetch = (input, init) => {
   ));
   return originalFetch(input, init);
 };
-const requestedScene = new URLSearchParams(location.search).get("state");
+const previewParams = new URLSearchParams(location.search);
+const threeDirections = previewParams.get("choices") === "3";
+const requestedScene = previewParams.get("state");
 let scene: Scene = requestedScene === "working" || requestedScene === "confirmed" ? requestedScene : "choice";
 const timestamp = "2026-11-10T09:30:00Z";
 const workflow: AgentCanvasWorkflowV2 = { workflow_id: "conversation-design-preview", project_id: "conversation-design-preview",
@@ -33,13 +35,13 @@ const options = [
   { option_id: "companion", title: "带着日常，去远一点", summary: "串联办公与周末出行，让水杯成为生活里的熟悉陪伴。", recommended: false },
   { option_id: "texture", title: "好设计，不必大声", summary: "借助光影与细节，把产品的质感和实用性自然呈现。", recommended: false },
   { option_id: "ritual", title: "从一杯水开始", summary: "用清晨的小小仪式，为普通的一天打开新的可能。", recommended: false },
-].map(option => ({ ...option, difference_tags: [], reference_preview: [] }));
+].slice(0, threeDirections ? 3 : 4).map(option => ({ ...option, difference_tags: [], reference_preview: [] }));
 const interaction: GuidedInteractionV1 = {
   workflow_id: workflow.workflow_id, interaction_id: "preview_brand_hypothesis_3_choice", session_id: "preview-session",
   checkpoint_id: "preview-checkpoint", kind: "concept_choice", status: "open", response_locale: "zh-CN",
   expected_session_revision: 3, revision: 1, title: "你更想用哪一种方式，讲述这只水杯的故事？", context: "选择广告的创意方向",
   content: { content_kind: "concept_choice", proposal_id: null, stage: "intake", stage_revision: 3,
-    action_id: "preview-direction", occurrence_id: null, capability_id: "brand_hypothesis", allow_custom: true, allow_exclusion: false, options },
+    action_id: "preview-direction", occurrence_id: null, capability_id: threeDirections ? "world_setting" : "brand_hypothesis", allow_custom: true, allow_exclusion: false, options },
   allowed_actions: ["select", "custom"], submit_path: "/preview-only", created_at: timestamp, updated_at: timestamp,
 };
 let session: GuidedSessionStateV2 = {
@@ -74,7 +76,7 @@ function message(id: string, speaker: ChatMessageV2["speaker"], text: string, se
 const history: ChatTimelineItemV2[] = [
   message("brief", "user", "我想为这款随行杯做一支 30 秒的广告。自然一点，有生活感，不要太像硬广。", 1),
   message("understood", "adcraft_video_agent", "明白。让产品出现在真实的生活里，用一个让人记得住的小瞬间，传达它的价值。", 2),
-  message("direction-intro", "adcraft_video_agent", "我整理了四个方向。\n\n更推荐 **「让生活，慢半拍」**：用通勤中的短暂停顿，建立人与产品的情绪联系。", 5),
+  message("direction-intro", "adcraft_video_agent", `我整理了${threeDirections ? "三" : "四"}个方向。\n\n更推荐 **「让生活，慢半拍」**：用通勤中的短暂停顿，建立人与产品的情绪联系。`, 5),
 ];
 let selectedTitle = options[0].title;
 const followups: ChatMessageV2[] = [];
@@ -162,7 +164,7 @@ function Preview() {
         <div className="conversation-preview__note"><span>创意方向</span><h1>{scene === "choice" ? "一个属于自己的片刻。" : selectedTitle}</h1><p>从真实生活出发，让产品成为故事的一部分。</p><div>品牌记忆 <i /> 广告目标 <i /> 创意方向</div></div>
         <small>预览中的选择仅保留在此页面</small>
       </section>
-      <AgentCanvasChatPanel key={previewEpoch} workflow={workflow} chatRevision={revision} chatEvents={[]} onFocusNode={() => {}} brandDecisions={decisions} />
+      <AgentCanvasChatPanel key={previewEpoch} workflow={workflow} chatRevision={revision} chatEvents={[]} onFocusNode={() => {}} brandDecisions={threeDirections ? undefined : decisions} />
     </main>
   </div>;
 }

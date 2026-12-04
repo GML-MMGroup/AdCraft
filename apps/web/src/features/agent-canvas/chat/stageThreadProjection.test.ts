@@ -186,7 +186,7 @@ describe("buildStageThreadTimeline", () => {
     });
   });
 
-  it("keeps only the highest revision of each document", () => {
+  it("omits internal documents at every revision", () => {
     const units = buildStageThreadTimeline([
       {
         item_type: "agent_document",
@@ -208,13 +208,14 @@ describe("buildStageThreadTimeline", () => {
         sequence: 18,
         created_at: "2026-08-27T00:00:18Z",
       },
+      {
+        item_type: "agent_document", document_id: "document-2", document_kind: "storyboard_production_plan",
+        revision: 1, content_digest: "digest-4", title: "Storyboard Production Plan",
+        sequence: 19, created_at: "2026-08-27T00:00:19Z",
+      },
     ]);
 
-    expect(units).toHaveLength(1);
-    expect(units[0]).toMatchObject({
-      unit_type: "item",
-      item: { item_type: "agent_document", revision: 3 },
-    });
+    expect(units).toEqual([]);
   });
 
   it("retains failed receipts inside the owning thread", () => {
@@ -244,7 +245,7 @@ describe("buildStageThreadTimeline", () => {
     });
   });
 
-  it("keeps proposal receipts standalone unless the applied proposal references them", () => {
+  it("omits a routine receipt unrelated to the applied proposal", () => {
     const supersededProposal = proposal(2);
     supersededProposal.proposal.availability = "superseded";
     supersededProposal.proposal.latest_application = null;
@@ -258,14 +259,8 @@ describe("buildStageThreadTimeline", () => {
       deferredReceipt,
     ]);
 
-    expect(units).toHaveLength(2);
-    expect(units.find((unit) => unit.unit_type === "stage_thread")).toMatchObject({
-      status: "superseded",
-      receipts: [],
-    });
-    expect(units.find((unit) => unit.unit_type === "item")).toMatchObject({
-      item: { item_type: "action_receipt", action_receipt: { receipt_id: "receipt-deferred" } },
-    });
+    expect(units).toHaveLength(1);
+    expect(units[0]).toMatchObject({ unit_type: "stage_thread", status: "superseded", receipts: [] });
   });
 
   it("keeps only the latest unassociated planning status while the Agent is working", () => {

@@ -59,12 +59,14 @@ export function projectChatEvents(
           : "working";
       if (previous && previous.status !== "working") return;
       latestSequenceByActivity.set(key, event.seq);
+      const documentId = stringValue(payload.document_id) || previous?.document_id;
       activities.set(key, {
         item_type: "expert_activity",
         activity_id: key,
         turn_id: turnId,
         capability_id: capabilityId,
         capability_display_name: capabilityDisplayName,
+        ...(documentId ? { document_id: documentId } : {}),
         ...(stringValue(payload.journey_stage) || previous?.journey_stage ? {
           journey_stage: stringValue(payload.journey_stage) || previous?.journey_stage,
         } : {}),

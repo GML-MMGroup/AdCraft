@@ -25,11 +25,13 @@ export interface StageThreadUnit {
   completed_activity_count: number;
 }
 
+export type ConversationItem = Exclude<ChatTimelineItemV2, { item_type: "agent_document" }>;
+
 export interface StageTimelineItemUnit {
   unit_type: "item";
   key: string;
   sequence: number;
-  item: ChatTimelineItemV2;
+  item: ConversationItem;
 }
 
 export type StageTimelineUnit = StageThreadUnit | StageTimelineItemUnit;
@@ -56,7 +58,7 @@ const FAILED_RECEIPT_STATUSES = new Set([
   "failed",
 ]);
 
-function itemKey(item: ChatTimelineItemV2): string {
+function itemKey(item: ConversationItem): string {
   switch (item.item_type) {
     case "message": return `message:${item.message_id}`;
     case "artifact": return `artifact:${item.artifact_id}`;
@@ -65,7 +67,6 @@ function itemKey(item: ChatTimelineItemV2): string {
     case "expert_activity": return `activity:${item.activity_id}`;
     case "command_plan": return `command:${item.command_plan.plan_id}`;
     case "action_receipt": return `receipt:${item.action_receipt.receipt_id}`;
-    case "agent_document": return `document:${item.document_id}:${item.revision}`;
     case "decision_bundle": return `decision:${item.decision_bundle.bundle_id}`;
     case "decision_bundle_pointer": return `decision-pointer:${item.bundle_id}`;
   }
@@ -139,14 +140,9 @@ function threadStatus(builder: StageThreadBuilder): StageThreadStatus {
   return candidates[0]?.status ?? "superseded";
 }
 
-function latestDocuments(items: ChatTimelineItemV2[]): Set<ChatTimelineItemV2> {
-  const latestById = new Map<string, Extract<ChatTimelineItemV2, { item_type: "agent_document" }>>();
-  for (const item of items) {
-    if (item.item_type !== "agent_document") continue;
-    const current = latestById.get(item.document_id);
-    if (!current || item.revision > current.revision) latestById.set(item.document_id, item);
-  }
-  return new Set(latestById.values());
+export function receiptHasIssue({ action_receipt: receipt }: ChatActionReceiptCardV2): boolean {
+  return receipt.status === "failed" || receipt.status === "applied_with_run_error"
+    || Boolean(receipt.error_message || receipt.error_code || receipt.run_queue_errors.length);
 }
 
 export function buildStageThreadTimeline(
@@ -156,7 +152,6 @@ export function buildStageThreadTimeline(
   const builders = new Map<AgentCapabilityIdV2, StageThreadBuilder>();
   const proposalCapabilities = new Map<string, { id: AgentCapabilityIdV2; name: string }>();
   const absorbedReceiptIds = new Set<string>();
-  const latestDocumentItems = latestDocuments(items);
 
   for (const item of items) {
     if (item.item_type !== "proposal") continue;
@@ -210,7 +205,10 @@ export function buildStageThreadTimeline(
       }
       continue;
     }
-    if (item.item_type === "agent_document" && !latestDocumentItems.has(item)) continue;
+    if (item.item_type === "agent_document") continue;
+    if (item.item_type === "action_receipt" && !receiptHasIssue(item)) continue;
+    if (item.item_type === "command_plan" && item.command_plan.status !== "failed"
+      && !(item.command_plan.confirmation_required && item.command_plan.status === "pending_confirmation")) continue;
     standalone.push({
       unit_type: "item",
       key: itemKey(item),

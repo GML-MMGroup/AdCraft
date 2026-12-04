@@ -1,3 +1,4 @@
+import { useReducedMotion } from "./useReducedMotion";
 import {
   useEffect,
   useLayoutEffect,
@@ -74,25 +75,6 @@ function nearestIndex(current: number, phase: number, direction: 1 | -1, length:
 function targetForCard(index: number, track: TrackConfig, current: number, length: number) {
   const offset = wrapDelta(index + track.direction * current + track.phase, length);
   return current - offset * track.direction;
-}
-
-function useReducedMotion() {
-  const [reduced, setReduced] = useState(() => (
-    typeof window !== "undefined"
-    && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  ));
-
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return undefined;
-    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const update = () => setReduced(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-
-  return reduced;
 }
 
 function distanceStyle(

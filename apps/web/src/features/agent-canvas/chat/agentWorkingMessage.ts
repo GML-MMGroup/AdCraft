@@ -2,6 +2,7 @@ import type { UiMessageKey } from "../../../i18n/uiMessages.ts";
 import type {
   AgentCapabilityIdV2,
   AgentCanvasChatTurnV2,
+  AgentCanvasContinuationV2,
   ChatTimelineItemV2,
   GuidedInteractionV1,
   GuidedProductionJourneyV2,
@@ -63,6 +64,7 @@ interface WorkingContext {
   interaction?: GuidedInteractionV1 | null;
   waitingForInteraction?: boolean;
   brandStage?: BrandStageV2 | null;
+  continuation?: AgentCanvasContinuationV2 | null;
 }
 
 /** Prefer current execution authority over historical role cards. */
@@ -73,6 +75,16 @@ export function agentWorkingMessage(context: WorkingContext): UiMessageKey {
     const message = capabilityMessage(interaction.content.capability_id);
     if (message) return message;
   }
+  const continuation = context.continuation;
+  if (continuation?.delivery_status === "retry_wait") {
+    return continuation.last_error_code === "prompt_preparation_pending"
+      ? "Preparing the detailed generation prompt." : "Waiting to retry the current step...";
+  }
+  if (continuation?.operation === "next_action") return "Preparing the next step...";
+  if (continuation?.operation === "capability_materialization") return "Preparing the selected design...";
+  const commandTurn = continuation?.continuation_turn_id && turnsById[continuation.continuation_turn_id];
+  const commandMessage = commandTurn && capabilityMessage(commandTurn.request.capability_id);
+  if (commandMessage) return commandMessage;
   const activeTurns = Object.values(turnsById)
     .filter(turn => turn.workflow_id === workflowId && ["queued", "running"].includes(turn.status))
     .sort((left, right) => right.created_at.localeCompare(left.created_at));

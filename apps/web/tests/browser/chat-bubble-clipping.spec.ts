@@ -84,6 +84,34 @@ test("a continuation displayed first stays within the first item boundary", asyn
   await expect(first).toHaveCSS("margin-top", "0px");
 });
 
+test("the working row stays in view in the frame that earlier history grows", async ({ page }) => {
+  await page.goto(`${url}?first-only`);
+  await expect(page.locator(item("continued"))).toBeVisible();
+  const result = await page.locator(".agent-chat__timeline").evaluate(timeline => {
+    const history = timeline.querySelector<HTMLElement>(".agent-chat__timeline-virtualized")!;
+    const working = document.createElement("div");
+    working.className = "agent-chat__working";
+    working.textContent = "Scene Designer is working...";
+    history.after(working);
+    timeline.toggleAttribute("data-following-latest", true);
+    timeline.style.overflowAnchor = "none";
+    history.style.minHeight = "800px";
+    timeline.scrollTop = timeline.scrollHeight;
+
+    // Read both positions in the same layout, before any resize observer can run.
+    history.style.minHeight = "1200px";
+    const viewport = timeline.getBoundingClientRect();
+    const pinned = working.getBoundingClientRect();
+    timeline.toggleAttribute("data-following-latest", false);
+    const unpinned = working.getBoundingClientRect();
+    return {
+      statusVisible: pinned.top >= viewport.top && pinned.bottom <= viewport.bottom,
+      historyAvailable: unpinned.top >= viewport.bottom,
+    };
+  });
+  expect(result).toEqual({ statusVisible: true, historyAvailable: true });
+});
+
 test("scrolling history preserves complete long replies and bubble painting", async ({ page }) => {
   await page.goto(url);
   const continued = page.locator(item("continued"));

@@ -11,6 +11,7 @@ import type {
   GuidedReferenceKindV1,
 } from "../../../types-v2.ts";
 import { StableMediaPreview } from "../../../workflow/StableMediaPreview.tsx";
+import { AssetLoadingIndicator } from "../assets/AssetLoadingIndicator.tsx";
 import { useAgentCanvasAssets } from "../assets/useAgentCanvasAssets.ts";
 import { DecisionDockFrame } from "./DecisionDockFrame.tsx";
 import {
@@ -277,7 +278,7 @@ export function ReferenceSourceDecisionDock({
               onChange={(event) => setQuery(event.currentTarget.value)}
             />
             <div className="agent-chat__reference-source-assets" aria-label={t("Reference candidates")}>
-              {candidates.loading ? <p role="status">{t("Loading reference assets")}</p> : null}
+              {candidates.loading ? <AssetLoadingIndicator label={t("Loading reference assets")} /> : null}
               {!candidates.loading && candidates.error ? (
                 <div role="alert">
                   <span>{copy(candidates.error)}</span>

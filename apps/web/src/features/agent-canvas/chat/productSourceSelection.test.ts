@@ -139,6 +139,19 @@ describe("productSourceSelection", () => {
       new ProductSourceSelectionError("conflicting_handoff", "The Product uploads returned conflicting pending handoffs."),
     );
   });
+
+  it("keeps the first selection when an uploaded image resolves to an already selected version", () => {
+    const library = createAssetVersionDraftItem({
+      assetId: "asset-1", versionId: "v1", displayName: "Front", previewUrl: null,
+      catalog: { source_scope: "mine", entity_id: "entity-1", member_id: "member-1" },
+    });
+    const upload = createLocalFileDraftItem(localFile("front.png"), "key-1", "");
+    const uploaded = new Map([[upload.key, { assetId: "asset-1", versionId: "v1", pendingHandoffId: null }]]);
+    expect(resolveProductSourceAssetVersions([library, upload], uploaded, "ignore").assetVersions).toEqual([
+      { asset_id: "asset-1", version_id: "v1", ...library.catalog },
+    ]);
+    expect(() => resolveProductSourceAssetVersions([library, upload], uploaded)).toThrow(ProductSourceSelectionError);
+  });
 });
 
 it("accepts one or any larger number of existing asset images without a count cap", () => {

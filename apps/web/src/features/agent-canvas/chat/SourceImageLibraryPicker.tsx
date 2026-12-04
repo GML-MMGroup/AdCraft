@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { GuidedReferenceCandidateScopeV2, GuidedReferenceCandidateV2 } from "../../../types-v2.ts";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import { StableMediaPreview } from "../../../workflow/StableMediaPreview.tsx";
+import { AssetLoadingIndicator } from "../assets/AssetLoadingIndicator.tsx";
 import { guidedInteractionCopy } from "./guidedInteractionCopy.ts";
 import type { ProductSourceDraftItem, SourceLibraryIdentity } from "./productSourceSelection.ts";
 import { useGuidedReferenceCandidates } from "./useGuidedReferenceCandidates.ts";
@@ -42,7 +43,7 @@ export function SourceImageLibraryPicker({
           value={query} disabled={busy} onChange={(event) => setQuery(event.currentTarget.value)} />
       </div>
       <div className="agent-chat__reference-source-assets" aria-label={t("Reference candidates")}>
-        {candidates.loading ? <p role="status">{t("Loading reference assets")}</p> : null}
+        {candidates.loading ? <AssetLoadingIndicator label={t("Loading reference assets")} /> : null}
         {!candidates.loading && candidates.error ? <div role="alert">
           <span>{guidedInteractionCopy(candidates.error, t)}</span>
           <button type="button" disabled={busy} onClick={() => void candidates.retry()}>{t("Retry")}</button>

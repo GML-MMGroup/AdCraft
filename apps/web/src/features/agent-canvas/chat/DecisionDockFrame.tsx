@@ -1,12 +1,14 @@
 import { useTranslation } from "../../../i18n/useTranslation";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 
 import { ChevronDownIcon, ChevronRightIcon } from "../../../icons.tsx";
 import type { DecisionDockIssue } from "./decisionDockIssue.ts";
+import { QuestionCardCover, QuestionConfirmButton } from "./QuestionCard";
 import { guidedInteractionCopy } from "./guidedInteractionCopy.ts";
 
 export interface DecisionDockFrameProps {
   title: string;
+  cover?: string;
   context?: string;
   eyebrow?: string;
   meta?: string;
@@ -23,6 +25,7 @@ export interface DecisionDockFrameProps {
 
 export function DecisionDockFrame({
   title,
+  cover = "visual",
   context,
   eyebrow,
   meta,
@@ -45,17 +48,19 @@ export function DecisionDockFrame({
   const actionLocked = pending || submitDisabled;
 
   useEffect(() => {
-    if (issue && !issue.fieldId) issueRef.current?.focus();
+    if (issue && !issue.fieldId) issueRef.current?.focus({ preventScroll: true });
   }, [issue]);
 
+  const imageUrl = `/brand-question-covers/${cover}.webp`;
   return (
-    <article className={`agent-chat__decision-dock${className ? ` ${className}` : ""}`} aria-label={copy(title)} aria-busy={pending}>
-      <header className="agent-chat__decision-dock-header">
-        {eyebrow ? <div className="agent-chat__decision-dock-eyebrow"><span>{eyebrow}</span>{meta ? <span>{meta}</span> : null}</div> : null}
-        <strong>{copy(title)}</strong>
-        {context ? <p>{copy(context)}</p> : null}
-      </header>
-      <div className="agent-chat__decision-dock-body">{children}</div>
+    <article style={{ "--card-art": `url("${imageUrl}")` } as CSSProperties} className={`agent-chat__decision-dock question-card-dock${className ? ` ${className}` : ""}`} aria-label={copy(title)} aria-busy={pending}>
+      <div className="agent-chat__decision-dock-body">
+        <QuestionCardCover title={copy(title)} label={eyebrow} meta={meta} imageUrl={imageUrl} />
+        <div className="brand-card-fields question-dock-fields">
+          {context && <p className="question-dock-context">{copy(context)}</p>}
+          {children}
+        </div>
+      </div>
       {issue && !issue.fieldId ? (
         <div
           ref={issueRef}
@@ -73,18 +78,10 @@ export function DecisionDockFrame({
         </div>
       ) : null}
       {showSubmitBar ? (
-        <footer className="agent-chat__decision-dock-footer">
-          <span>{footerSummary}</span>
-          <button
-            type="button"
-            disabled={actionLocked}
-            aria-disabled={actionLocked}
-            onClick={() => {
-              if (!actionLocked) onSubmit?.();
-            }}
-          >
-            {pending ? t("Submitting") : submitLabel === "Submit" ? t("Submit") : submitLabel}
-          </button>
+        <footer className="question-card-actions">
+          {footerSummary && <span>{footerSummary}</span>}
+          <QuestionConfirmButton label={pending ? t("Submitting") : submitLabel === "Submit" ? t("Submit") : submitLabel}
+            disabled={Boolean(actionLocked)} onClick={onSubmit} />
         </footer>
       ) : null}
     </article>

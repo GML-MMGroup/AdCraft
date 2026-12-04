@@ -9,7 +9,7 @@ afterEach(() => {
 });
 
 describe("VirtualizedTimeline", () => {
-  it("hydrates only the initial history and entries approaching the scroll viewport", async () => {
+  it("renders the current result immediately and defers offscreen history", async () => {
     let callback: IntersectionObserverCallback | null = null;
     let options: IntersectionObserverInit | undefined;
     const observed: Element[] = [];
@@ -44,6 +44,7 @@ describe("VirtualizedTimeline", () => {
     expect(screen.getByText("Message 1")).toBeTruthy();
     expect(screen.getByText("Message 2")).toBeTruthy();
     expect(screen.queryByText("Message 3")).toBeNull();
+    expect(screen.getByText("Message 5")).toBeTruthy();
     expect(options?.root).toBe(container.querySelector(".agent-chat__timeline"));
     expect(options?.rootMargin).toBe("800px");
 

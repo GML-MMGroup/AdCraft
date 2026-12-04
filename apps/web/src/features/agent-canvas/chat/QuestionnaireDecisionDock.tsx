@@ -7,7 +7,8 @@ import type {
   GuidedInteractionSubmitRequestV1,
   GuidedInteractionV1,
 } from "../../../types-v2.ts";
-import { DecisionDockFrame } from "./DecisionDockFrame.tsx";
+import { QuestionDeck } from "./QuestionDeck";
+import { QuestionOption, QuestionOptions } from "./QuestionCard";
 import type { DecisionDockIssue } from "./decisionDockIssue.ts";
 
 type QuestionnaireAnswer = {
@@ -49,7 +50,8 @@ export function QuestionnaireDecisionDock({
   const complete = answeredCount > 0 && questions.every((question) => (
     !question.required || answerIsValid(answers[question.question_id])
   ));
-  const canSubmit = complete && interaction.allowed_actions.includes("answer");
+  const locked = pending || interaction.status !== "open";
+  const canSubmit = !locked && complete && interaction.allowed_actions.includes("answer");
   const isProductionDurationQuestionnaire = questions.some(
     (question) => question.question_id === "production_duration_seconds",
   );
@@ -91,96 +93,47 @@ export function QuestionnaireDecisionDock({
     });
   };
 
-  return (
-    <DecisionDockFrame
-      title={interaction.title}
-      context={isProductionDurationQuestionnaire ? undefined : interaction.context}
-      pending={pending}
-      issue={issue}
-      footerSummary={t("{count} of {total} answered", { count: answeredCount, total: questions.length })}
-      submitLabel={t("Submit answers")}
-      submitDisabled={!canSubmit}
-      onSubmit={submit}
-    >
-      <div className="agent-chat__decision-dock-questions">
-        {questions.map((question) => {
-          const answer = answers[question.question_id];
-          const fieldIssue = issue?.fieldId === question.question_id ? issue : null;
-          const errorId = `${fieldIdBase}-${question.question_id}-error`;
-          const isDuration = question.question_id === "production_duration_seconds";
+  function recordAnswer(id: string, answer: QuestionnaireAnswer) {
+    setAnswers(current => ({ ...current, [id]: answer }));
+  }
 
-          const compactDurationCopy = question.question_id === "production_duration_seconds";
-
-          return (
-            <fieldset key={question.question_id} disabled={pending}>
-              <legend className={compactDurationCopy ? "sr-only" : undefined}>{copy(question.prompt)}</legend>
-              <div className="agent-chat__decision-dock-question-options">
-                {question.options.map((option) => (
-                  <label key={option.option_id}>
-                    <input
-                      type="radio"
-                      name={question.question_id}
-                      disabled={pending}
-                      checked={answer?.kind === "option" && answer.value === option.option_id}
-                      onChange={() => setAnswers((current) => ({
-                        ...current,
-                        [question.question_id]: { kind: "option", value: option.option_id },
-                      }))}
-                    />
-                    <span>
-                      <strong>
-                        {copy(option.title)}
-                        {option.recommended ? <em>{locale.startsWith("zh") ? t("Recommended direction") : "Recommended"}</em> : null}
-                      </strong>
-                      {compactDurationCopy ? null : <small>{copy(option.summary)}</small>}
-                    </span>
-                  </label>
-                ))}
-              </div>
-
-              {question.allow_custom ? (
-                <label className="agent-chat__decision-dock-question-custom">
-                  <span>{t(isDuration ? "Custom duration in seconds" : "Custom answer")}</span>
-                  <input
-                    aria-label={isDuration ? t("Custom duration in seconds") : t("Custom answer for {prompt}", { prompt: copy(question.prompt) })}
-                    aria-invalid={fieldIssue ? "true" : undefined}
-                    aria-describedby={fieldIssue ? errorId : undefined}
-                    type={isDuration ? "number" : "text"}
-                    disabled={pending}
-                    inputMode={isDuration ? "numeric" : undefined}
-                    value={answer?.kind === "custom" ? answer.value ?? "" : ""}
-                    placeholder={t(isDuration ? "Duration in seconds" : "Type your answer")}
-                    onChange={(event) => setAnswers((current) => ({
-                      ...current,
-                      [question.question_id]: { kind: "custom", value: event.target.value },
-                    }))}
-                  />
-                  {fieldIssue ? (
-                    <small id={errorId} className="agent-chat__decision-dock-field-error">
-                      {copy(fieldIssue.summary)}
-                    </small>
-                  ) : null}
-                </label>
-              ) : null}
-
-              {question.allow_skip && interaction.allowed_actions.includes("skip") ? (
-                <button
-                  type="button"
-                  disabled={pending}
-                  aria-pressed={answer?.kind === "skip"}
-                  className={answer?.kind === "skip" ? "is-selected" : undefined}
-                  onClick={() => setAnswers((current) => ({
-                    ...current,
-                    [question.question_id]: { kind: "skip" },
-                  }))}
-                >
-                  {t("Skip {prompt}", { prompt: copy(question.prompt) })}
-                </button>
-              ) : null}
-            </fieldset>
-          );
-        })}
-      </div>
-    </DecisionDockFrame>
-  );
+  return <QuestionDeck title={copy(interaction.title)} instructions={isProductionDurationQuestionnaire ? undefined : copy(interaction.context)}
+    rows={questions} answered={questions.map(question => answerIsValid(answers[question.question_id]))}
+    pending={locked} issue={issue} confirmLabel={t("Submit answers")} canSubmit={canSubmit} onConfirm={submit}
+    renderFields={(question, advance) => {
+      const id = question.question_id;
+      const answer = answers[id];
+      const fieldIssue = issue?.fieldId === id ? issue : null;
+      const errorId = `${fieldIdBase}-${id}-error`;
+      const duration = id === "production_duration_seconds";
+      return <>
+        <QuestionOptions label={copy(question.prompt)}>
+          {question.options.map(option => {
+            const selected = answer?.kind === "option" && answer.value === option.option_id;
+            return <QuestionOption key={option.option_id} name={`${fieldIdBase}-${id}`} value={option.option_id}
+              title={<>{copy(option.title)}{option.recommended && <em>{locale.startsWith("zh") ? t("Recommended direction") : "Recommended"}</em>}</>}
+              description={duration ? undefined : copy(option.summary)} checked={selected} disabled={locked}
+              onClick={selected ? advance : undefined}
+              onChange={() => { recordAnswer(id, { kind: "option", value: option.option_id }); advance?.(); }} />;
+          })}
+        </QuestionOptions>
+        {question.allow_custom && <label className="agent-chat__brand-form-custom-input">
+          <span>{t(duration ? "Custom duration in seconds" : "Custom answer")}</span>
+          <input aria-label={duration ? t("Custom duration in seconds") : t("Custom answer for {prompt}", { prompt: copy(question.prompt) })}
+            aria-invalid={fieldIssue ? "true" : undefined} aria-describedby={fieldIssue ? errorId : undefined}
+            type={duration ? "number" : "text"} inputMode={duration ? "numeric" : undefined} disabled={locked}
+            placeholder={t(duration ? "Duration in seconds" : "Type your answer")}
+            value={answer?.kind === "custom" ? answer.value ?? "" : ""}
+            onChange={event => recordAnswer(id, { kind: "custom", value: event.target.value })} />
+        </label>}
+        {fieldIssue && <small id={errorId} className="agent-chat__decision-dock-field-error">{copy(fieldIssue.summary)}</small>}
+        {answer?.kind === "custom" && advance && <button type="button" className="brand-card-use-answer"
+          disabled={locked || !answerIsValid(answer)} onClick={advance}>{t("Use this answer")}</button>}
+        {question.allow_skip && interaction.allowed_actions.includes("skip") &&
+          <button type="button" className="brand-card-use-answer" disabled={locked} aria-pressed={answer?.kind === "skip"}
+            onClick={() => { recordAnswer(id, { kind: "skip" }); advance?.(); }}>
+            {t("Skip {prompt}", { prompt: copy(question.prompt) })}
+          </button>}
+      </>;
+    }} />;
 }

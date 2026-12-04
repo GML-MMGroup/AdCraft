@@ -13,11 +13,13 @@ import type {
   GuidedSessionStateV2,
   GuidedInteractionV1,
   GuidanceSessionActionV2,
+  NodeRuntimePhaseV2,
   ProposalActionDescriptorV2,
 } from "../../../types-v2.ts";
 
 const api = vi.hoisted(() => ({
   agentCanvasChatTimeline: vi.fn(),
+  agentCanvasEvents: vi.fn(),
   agentCanvasCreativeSession: vi.fn(),
   agentCanvasChatTurn: vi.fn(),
   agentCanvasProposal: vi.fn(),
@@ -2175,6 +2177,244 @@ describe("useAgentCanvasChat", () => {
     expect(api.advanceAgentCanvasGuidance).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "intake", "world_view", "product", "props", "character", "scene", "narrative_direction",
+    "style_lock", "storyboard_plan", "storyboard_grids", "videos", "bgm", "editing", "completed",
+  ] as const)("restores the current %s stage, including the handoff to the user", async stage => {
+    const base = guidedSession();
+    let session: GuidedSessionStateV2 = { ...base, journey: { ...base.journey, stage, stage_status: "ready",
+      active_action: { stage, action_id: "next", action_kind: "generate", stage_revision: 4, status: "reserved",
+        turn_id: null, occurrence_id: null, character_phase: null } } };
+    api.agentCanvasChatTimeline.mockImplementation(async () => emptyTimeline({ guidanceSession: session }));
+    const { result } = renderHook(() => useAgentCanvasChat({ workflow: workflow(), chatRevision: 0, chatEvents: [] }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.agentWorking).toBe(stage !== "completed");
+    session = { ...session, journey: { ...session.journey, stage_status: "working", active_action: null } };
+    await act(async () => { await result.current.actions.refresh(); });
+    expect(result.current.state.agentWorking).toBe(stage !== "completed");
+    session = { ...session, interaction: guidedQuestionnaireInteraction(),
+      journey: { ...session.journey, stage_status: "waiting_user" } };
+    await act(async () => { await result.current.actions.refresh(); });
+    expect(result.current.state.agentWorking).toBe(false);
+  });
+
+  it("tracks only the nodes that can resume the current manual checkpoint", async () => {
+    const base = guidedSession();
+    const session = { ...base, awaiting: {
+      awaiting_id: "wait", workflow_id: "workflow-1", session_id: base.session_id, checkpoint_id: "checkpoint",
+      kind: "manual_node_run" as const, resume_policy: "node_terminal" as const, requires_user_action: true,
+      interaction_id: null, node_ids: ["awaited-node"], stage: "scene" as const, stage_revision: 4, created_at: base.updated_at,
+    } };
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline({ guidanceSession: session }));
+    const { result, rerender } = renderHook(({ id, phase }: { id: string; phase: NodeRuntimePhaseV2 }) => useAgentCanvasChat({
+      workflow: workflow(), chatRevision: 0, chatEvents: [], runtime: {
+        workflow_id: "workflow-1", active_execution_id: "execution", execution_status: "running",
+        queued_node_ids: [], working_node_ids: [id], waiting_node_ids: [], ready_node_ids: [], failed_node_ids: [],
+        events_cursor: 1, updated_at: base.updated_at, node_runtime: { [id]: { node_id: id, phase,
+          visible_status: "working", execution_id: "execution", provider_task_id: null, run_intent_snapshot_id: null,
+          parameter_compilation_snapshot_id: null, effective_parameters: {}, normalizations: [], omitted_optional_inputs: [],
+          waiting_for_node_ids: [], blocked_by_node_ids: [], attempt_no: 1, updated_at: base.updated_at, error: null } },
+      },
+    }), { initialProps: { id: "independent-node", phase: "running" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.agentWorking).toBe(false);
+    for (const phase of ["queued", "running", "waiting_provider", "publishing"] as const) {
+      rerender({ id: "awaited-node", phase });
+      expect(result.current.state.agentWorking).toBe(true);
+    }
+    rerender({ id: "awaited-node", phase: "waiting_for_input" });
+    expect(result.current.state.agentWorking).toBe(false);
+  });
+
+  it.each(["paused", "completed", "failed", "blocked_external"] as const)("releases working at %s even with an old reserved action", async status => {
+    const base = guidedSession();
+    const session: GuidedSessionStateV2 = { ...base, status: status === "paused" || status === "completed" ? status : "active",
+      journey: { ...base.journey, stage_status: status === "paused" ? "working" : status,
+        active_action: { action_id: "old", action_kind: "generate", status: "reserved", stage: "scene", stage_revision: 4,
+          turn_id: null, occurrence_id: null, character_phase: null } } };
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline({ guidanceSession: session }));
+    const { result } = renderHook(() => useAgentCanvasChat({ workflow: workflow(), chatRevision: 0, chatEvents: [] }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.agentWorking).toBe(false);
+  });
+
+  it("restores the active editing node while the conversation still reports export not started", async () => {
+    const base = guidedSession();
+    const session = { ...base, journey: { ...base.journey, stage: "editing" as const, stage_status: "ready" as const },
+      completion: { ...base.completion, editing_node_id: "editor", editing_preparation: "prepared" as const, export_status: "not_started" as const } };
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline({ guidanceSession: session }));
+    const node = { node_id: "editor", node_type: "editing", workflow_id: base.workflow_id,
+      status: "working", structured_content: { active_export: { status: "queued" } }, metadata: {} } as AgentCanvasWorkflowV2["nodes"][number];
+    const { result, rerender } = renderHook(({ nodeId }) => useAgentCanvasChat({
+      workflow: { ...workflow(), nodes: [{ ...node, node_id: nodeId }] }, chatRevision: 0, chatEvents: [],
+    }), { initialProps: { nodeId: "other-editor" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.agentWorking).toBe(false);
+    rerender({ nodeId: node.node_id });
+    expect(result.current.state.agentWorking).toBe(true);
+  });
+
+  it.each(["failed", "cancelled"] as const)("recovers a %s export from the editing node after reload", async outcome => {
+    const base = guidedSession();
+    const session = { ...base, journey: { ...base.journey, stage: "editing" as const, stage_status: "ready" as const },
+      completion: { ...base.completion, editing_node_id: "editor", editing_preparation: "prepared" as const, export_status: "not_started" as const } };
+    const node = { node_id: "editor", node_type: "editing", workflow_id: base.workflow_id,
+      status: outcome === "cancelled" ? "draft" : "failed", error: { code: "editing_export_" + outcome },
+      metadata: { automatic_default_export: true } } as AgentCanvasWorkflowV2["nodes"][number];
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline({ guidanceSession: session }));
+    const { result } = renderHook(() => useAgentCanvasChat({
+      workflow: { ...workflow(), nodes: [node] }, chatRevision: 0, chatEvents: [],
+    }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.exportState).toBe(outcome);
+    expect(result.current.state.agentWorking).toBe(false);
+  });
+
+  it.each(["before reload", "after losing the stream"])("recovers a receipt that failed %s and clears it after delivery", async timing => {
+    const base = guidedSession();
+    let session: GuidedSessionStateV2 = { ...base, journey: { ...base.journey, stage: "editing", stage_status: "working" },
+      completion: { ...base.completion, editing_node_id: "editor", editing_preparation: "prepared" } };
+    api.agentCanvasChatTimeline.mockImplementation(async () => emptyTimeline({ guidanceSession: session }));
+    const publication = { ...turnEvent("agent_turn_completed"), node_id: "editor", execution_id: "current-export", event_type: "editing_export_completed", seq: 12 };
+    const failure = { ...publication, event_type: "guided_completion_failed", seq: timing === "before reload" ? 13 : 201 };
+    const unrelated = { ...failure, execution_id: "previous-export", seq: 190 };
+    const log = [publication, failure, unrelated].sort((a, b) => a.seq - b.seq);
+    api.agentCanvasEvents.mockRejectedValueOnce(new Error("offline")).mockImplementation(async (_id, after, limit) => {
+      const events = log.filter(event => event.seq > after && event.seq <= after + limit);
+      return { events, next_cursor: events.at(-1)?.seq ?? after };
+    });
+    const node = { node_id: "editor", node_type: "editing", status: "ready", updated_at: publication.created_at,
+      output_asset_id: "exported", structured_content: { dirty: false, last_successful_export: { export_id: "current-export" } } } as AgentCanvasWorkflowV2["nodes"][number];
+    const runtime = { workflow_id: base.workflow_id, events_cursor: 200 } as NonNullable<Parameters<typeof useAgentCanvasChat>[0]["runtime"]>;
+    const { result, rerender } = renderHook(({ revision }) => useAgentCanvasChat({
+      workflow: { ...workflow(), nodes: [node] }, runtime, chatRevision: revision, chatEvents: [],
+    }), { initialProps: { revision: 0 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.exportState).toBe("published");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    if (timing === "after losing the stream") {
+      expect(result.current.state.exportState).toBe("published");
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    }
+    expect(result.current.state.exportState).toBe("delivery_failed");
+    expect(api.agentCanvasEvents).toHaveBeenCalledWith(base.workflow_id, 0, 100, expect.any(AbortSignal));
+    expect(result.current.state.agentWorking).toBe(false);
+    session = { ...session, status: "completed", revision: session.revision + 1,
+      journey: { ...session.journey, stage: "completed", stage_status: "completed" },
+      completion: { ...session.completion, final_asset_id: "exported", delivery: "ready" } };
+    rerender({ revision: 1 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.exportState).toBeNull();
+    expect(result.current.state.guidanceSession?.completion.final_asset_id).toBe("exported");
+  });
+
+  it("follows a queued final export through publishing and completion without another turn", async () => {
+    const base = guidedSession();
+    let session: GuidedSessionStateV2 = { ...base, journey: { ...base.journey, stage: "editing", stage_status: "ready" },
+      completion: { ...base.completion, export_status: "queued" } };
+    api.agentCanvasChatTimeline.mockImplementation(async () => emptyTimeline({ guidanceSession: session }));
+    const { result } = renderHook(() => useAgentCanvasChat({ workflow: workflow(), chatRevision: 0, chatEvents: [] }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.agentWorking).toBe(true);
+    session = { ...session, completion: { ...session.completion, export_status: "exporting" } };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.state.agentWorking).toBe(true);
+    session = { ...session, status: "completed", completion: { ...session.completion, export_status: "completed" } };
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.state.agentWorking).toBe(false);
+  });
+
+  it("keeps a command queued during an older GET active until a subsequent timeline read", async () => {
+    const { result, rerender } = renderHook(({ events }) => useAgentCanvasChat({
+      workflow: workflow(), chatRevision: events.length, chatEvents: events,
+    }), { initialProps: { events: [] as CanvasRuntimeEventV2[] } });
+    let finishOldRead!: (value: AgentCanvasChatViewTimelineV2) => void;
+    api.agentCanvasChatTimeline.mockImplementationOnce(() => new Promise(resolve => { finishOldRead = resolve; }));
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline());
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    const command = { ...turnEvent("agent_turn_started"), event_type: "agent_command_queued", turn_id: null };
+    rerender({ events: [command] });
+    expect(result.current.state.agentWorking).toBe(true);
+    // The runtime retains only its latest 100 chat events.
+    rerender({ events: Array.from({ length: 100 }, (_, i) => ({
+      ...command, seq: i + 2, event_type: "agent_document_updated",
+    })) });
+    expect(result.current.state.agentWorking).toBe(true);
+    await act(async () => { finishOldRead(emptyTimeline()); });
+    expect(result.current.state.agentWorking).toBe(true);
+    api.agentCanvasChatTimeline.mockRejectedValueOnce(new Error("temporarily offline"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.agentWorking).toBe(true);
+    expect(result.current.state.timelineRecovery).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.state.agentWorking).toBe(false);
+    expect(result.current.state.timelineRecovery).toBeNull();
+  });
+
+  it("follows both materializations and the next expert after reload when all turn events are lost", async () => {
+    const session = guidedSession();
+    session.journey.stage = "product";
+    session.journey.stage_status = "ready";
+    const timeline = emptyTimeline({ guidanceSession: session });
+    const main = {
+      continuation_id: "main", continuation_turn_id: "main-turn", source_turn_id: "product-turn",
+      operation: "capability_materialization", delivery_status: "queued" as const,
+      attempt_count: 0, max_attempts: 5, next_attempt_at: null, occurrence_id: null,
+      character_phase: null, action_owner: null, last_error_code: null, last_error_message: null,
+    };
+    timeline.continuations = [main];
+    api.agentCanvasChatTimeline.mockResolvedValue(timeline);
+    const { result } = renderHook(() => useAgentCanvasChat({ workflow: workflow(), chatRevision: 0, chatEvents: [] }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.agentWorking).toBe(true);
+    for (const [id, operation] of [["main", "capability_materialization"], ["multiview", "capability_materialization"],
+      ["planner", "next_action"], ["prop-designer", "capability_command"]]) {
+      for (const status of ["queued", "leased", "retry_wait"] as const) {
+        timeline.continuations = [{ ...main, continuation_id: id, operation, delivery_status: status,
+          last_error_code: status === "retry_wait" ? "prompt_preparation_pending" : null }];
+        await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+        expect(result.current.state.agentWorking).toBe(true);
+        expect(result.current.state.continuations[0]?.continuation_id).toBe(id);
+      }
+    }
+    const choice = guidedConceptInteraction();
+    if (choice.content.content_kind === "concept_choice") choice.content.proposal_id = null;
+    timeline.guidanceSession = { ...session, interaction: choice,
+      journey: { ...session.journey, stage: "props", stage_status: "waiting_user" } };
+    timeline.continuations = [{ ...main, delivery_status: "completed" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.state.guidedInteraction?.status).toBe("open");
+    expect(result.current.state.agentWorking).toBe(false);
+    const reads = api.agentCanvasChatTimeline.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(api.agentCanvasChatTimeline).toHaveBeenCalledTimes(reads);
+    expect(api.advanceAgentCanvasGuidance).not.toHaveBeenCalled();
+  });
+
+  it("releases a new choice when delivered even if the previous submission's canvas refresh is delayed", async () => {
+    const interaction = guidedConceptInteraction();
+    const base = guidedSession();
+    const next = guidedQuestionnaireInteraction();
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline({ guidanceSession: { ...base, interaction } }));
+    api.submitAgentCanvasGuidedInteraction.mockResolvedValue({ replayed: false, resulting_session_revision: 9 });
+    let releaseAssets!: () => void;
+    const onAssetsRefresh = vi.fn(() => new Promise<void>(resolve => { releaseAssets = resolve; }));
+    const { result } = renderHook(() => useAgentCanvasChat({ workflow: workflow(), chatRevision: 0, chatEvents: [], onAssetsRefresh }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline({ guidanceSession: { ...base, revision: 9, interaction: next } }));
+    let sent!: Promise<boolean>;
+    await act(async () => {
+      sent = result.current.actions.submitGuidedInteraction(interaction, {
+        submission_kind: "concept_choice", expected_interaction_revision: interaction.revision,
+        expected_session_revision: base.revision, action: "select", option_id: "option-1",
+      });
+    });
+    expect(onAssetsRefresh).toHaveBeenCalledOnce();
+    expect(result.current.state.guidedInteraction?.interaction_id).toBe(next.interaction_id);
+    expect(result.current.state.agentWorking).toBe(false);
+    await act(async () => { releaseAssets(); expect(await sent).toBe(true); });
+  });
+
   it.each(["closed", "replaced"] as const)("keeps Working through guided submission until the interaction is %s", async (ending) => {
     const interaction = guidedConceptInteraction();
     const openSession = {
@@ -3120,14 +3360,18 @@ describe("useAgentCanvasChat", () => {
         speaker: "adcraft_video_agent", text: "The Editing node is ready." },
     ] }));
     api.agentCanvasChatTurn.mockResolvedValue({ ...turn, status: "completed" });
-    // The terminal SSE event is missing; authoritative timeline refresh must recover.
+    // A turn lookup can discover completion after the timeline read began.
+    // Keep waiting through the next read in case the earlier reply was only an acknowledgement.
     await act(async () => { await result.current.actions.refresh(); });
+    expect(result.current.state.agentWorking).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
     expect(result.current.state.agentWorking).toBe(false);
     expect(result.current.state.turnsById["turn-1"]?.status).toBe("completed");
     expect(api.advanceAgentCanvasGuidance).not.toHaveBeenCalled();
   });
 
   it("does not let a delayed running response reopen a turn after its terminal event", async () => {
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline());
     let resolveTurn!: (value: unknown) => void;
     api.agentCanvasChatTurn.mockImplementation(() => new Promise(resolve => { resolveTurn = resolve; }));
     api.submitAgentCanvasChatMessage.mockResolvedValue({
@@ -3142,6 +3386,8 @@ describe("useAgentCanvasChat", () => {
       await result.current.actions.submit({ text: "Hello", mentionedNodeIds: [], mentionedImageAssetIds: [] });
     });
     rerender({ chatEvents: [turnEvent("agent_turn_completed", "turn-1", 2)] });
+    expect(result.current.state.agentWorking).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
     expect(result.current.state.agentWorking).toBe(false);
     await act(async () => { resolveTurn({
       turn_id: "turn-1", workflow_id: "workflow-1", conversation_id: "conversation-1",
@@ -3150,6 +3396,53 @@ describe("useAgentCanvasChat", () => {
     expect(result.current.state.agentWorking).toBe(false);
     rerender({ chatEvents: [turnEvent("agent_turn_started", "turn-1", 1)] });
     expect(result.current.state.agentWorking).toBe(false);
+  });
+
+  it("recovers a missed completion event and displays the returned result", async () => {
+    const events: CanvasRuntimeEventV2[] = [];
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline());
+    api.submitAgentCanvasChatMessage.mockResolvedValue({ turn_id: "turn-1", conversation_id: "conversation-1" });
+    const { result } = renderHook(() => useAgentCanvasChat({ workflow: workflow(), chatRevision: 0, chatEvents: events }));
+    await act(async () => {
+      await result.current.actions.submit({ text: "Hello", mentionedNodeIds: [], mentionedImageAssetIds: [] });
+      await vi.advanceTimersByTimeAsync(80);
+    });
+    expect(result.current.state.agentWorking).toBe(true);
+    api.agentCanvasChatTurn.mockResolvedValue({ turn_id: "turn-1", workflow_id: "workflow-1", status: "completed" });
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline({ items: [{
+      item_type: "message", message_kind: "conversation", message_id: "reply", speaker: "adcraft_video_agent",
+      conversation_id: "conversation-1", text: "Finished", linked_node_ids: [],
+      script_node_id: null, proposal_id: null, capability_id: null, sequence: 2, created_at: "2026-08-12T00:00:03Z",
+    }] }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(result.current.state.agentWorking).toBe(false);
+    expect(result.current.state.items.some(item => item.item_type === "message" && item.message_id === "reply")).toBe(true);
+  });
+
+  it("resumes a queued Brand step on reload using reads until its result reaches chat", async () => {
+    const events: CanvasRuntimeEventV2[] = [];
+    const updated = vi.fn();
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline());
+    api.brandDecisions.mockResolvedValueOnce({ workflow_id: "workflow-1", continuation: { status: "running" } })
+      .mockResolvedValueOnce({ workflow_id: "workflow-1", continuation: null });
+    const { result, rerender } = renderHook(({ pending }) => useAgentCanvasChat({
+      workflow: workflow(), chatRevision: 0, chatEvents: events, brandMode: true, brandStage: "hypothesis",
+      brandContinuationPending: pending, onBrandDecisionsUpdated: updated,
+    }), { initialProps: { pending: true } });
+    expect(result.current.state.agentWorking).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(updated).not.toHaveBeenCalled();
+    let deliver!: (value: AgentCanvasChatViewTimelineV2) => void;
+    api.agentCanvasChatTimeline.mockImplementationOnce(() => new Promise(resolve => { deliver = resolve; }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(updated).not.toHaveBeenCalled();
+    expect(result.current.state.agentWorking).toBe(true);
+    await act(async () => { deliver(emptyTimeline()); });
+    expect(updated).toHaveBeenCalledWith({ workflow_id: "workflow-1", continuation: null });
+    rerender({ pending: false });
+    expect(result.current.state.agentWorking).toBe(false);
+    expect(api.brandNextQuestion).not.toHaveBeenCalled();
   });
 
   it("ignores a pending turn lookup from the previous workflow", async () => {
@@ -3180,6 +3473,7 @@ describe("useAgentCanvasChat", () => {
   });
 
   it("keeps the Agent working after message acceptance until the turn becomes terminal", async () => {
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline());
     api.submitAgentCanvasChatMessage.mockResolvedValue({
       workflow_id: "workflow-1",
       conversation_id: "conversation-1",
@@ -3219,12 +3513,24 @@ describe("useAgentCanvasChat", () => {
     });
     expect(result.current.state.agentWorking).toBe(true);
 
+    let deliverReply!: (value: AgentCanvasChatViewTimelineV2) => void;
+    api.agentCanvasChatTimeline.mockImplementation(() => new Promise(resolve => { deliverReply = resolve; }));
     rerender({
       chatEvents: [
         turnEvent("agent_turn_waiting"),
-        turnEvent("agent_turn_completed", "turn-1", 2),
+        turnEvent("agent_turn_completed", "turn-1", 3),
       ],
     });
+    expect(result.current.state.agentWorking).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(80);
+      deliverReply(emptyTimeline({ items: [{
+        item_type: "message", message_kind: "conversation", message_id: "final", speaker: "adcraft_video_agent",
+        conversation_id: "conversation-1", text: "Your film is ready.", linked_node_ids: [],
+        script_node_id: null, proposal_id: null, capability_id: null, sequence: 2, created_at: "2026-08-12T00:00:03Z",
+      }] }));
+    });
+    expect(result.current.state.items.some(item => item.item_type === "message" && item.message_id === "final")).toBe(true);
     expect(result.current.state.agentWorking).toBe(false);
   });
 
@@ -3858,7 +4164,7 @@ describe("useAgentCanvasChat", () => {
       }],
       next_cursor: 1,
     }));
-    api.agentCanvasChatTurn.mockResolvedValue({
+    const failedTurn = {
       turn_id: "turn-message-failed-1",
       workflow_id: "workflow-1",
       conversation_id: "conversation-1",
@@ -3877,7 +4183,9 @@ describe("useAgentCanvasChat", () => {
       operation_failure: null,
       created_at: "2026-09-03T10:00:00Z",
       updated_at: "2026-09-03T10:00:01Z",
-    });
+    };
+    let deliver!: () => void;
+    api.agentCanvasChatTurn.mockImplementation(() => new Promise(resolve => { deliver = () => resolve(failedTurn); }));
     const { result } = renderHook(() => useAgentCanvasChat({
       workflow: workflow(),
       chatRevision: 0,
@@ -3890,10 +4198,10 @@ describe("useAgentCanvasChat", () => {
       await Promise.resolve();
     });
 
-    expect(api.agentCanvasChatTurn).toHaveBeenCalledWith(
-      "workflow-1",
-      "turn-message-failed-1",
-    );
+    expect(api.agentCanvasChatTurn).toHaveBeenCalledWith("workflow-1", "turn-message-failed-1");
+    expect(result.current.state.agentWorking).toBe(true);
+    await act(async () => { deliver(); });
+    expect(result.current.state.agentWorking).toBe(false);
     expect(result.current.state.turnsById["turn-message-failed-1"]?.status).toBe("failed");
     expect(result.current.state.timelineRecovery).toBeNull();
   });
@@ -4800,6 +5108,49 @@ describe("useAgentCanvasChat", () => {
     );
     expect(result.current.state.notice).toContain("latest guidance state");
     expect(api.agentCanvasChatTimeline).toHaveBeenCalled();
+  });
+
+  it("keeps overlapping submissions independent across completion and workflow switches", () => {
+    const events: CanvasRuntimeEventV2[] = [];
+    const { result, rerender } = renderHook(({ id }) => useAgentCanvasChat({
+      workflow: workflow(id), chatRevision: 0, chatEvents: events,
+    }), { initialProps: { id: "workflow-1" } });
+    let finishFirst!: () => void;
+    let finishSecond!: () => void;
+    let finishNew!: () => void;
+    act(() => {
+      finishFirst = result.current.actions.beginSubmission();
+      finishSecond = result.current.actions.beginSubmission();
+    });
+    act(finishFirst);
+    expect(result.current.state.agentWorking).toBe(true);
+    rerender({ id: "workflow-2" });
+    expect(result.current.state.agentWorking).toBe(false);
+    act(() => { finishNew = result.current.actions.beginSubmission(); });
+    act(finishSecond);
+    expect(result.current.state.agentWorking).toBe(true);
+    act(finishNew);
+    expect(result.current.state.agentWorking).toBe(false);
+  });
+
+  it("shows work before a command is accepted and ignores acceptance from a previous workflow", async () => {
+    const events: CanvasRuntimeEventV2[] = [];
+    let accept!: (value: unknown) => void;
+    api.actOnAgentCanvasCommandPlan.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    const { result, rerender } = renderHook(({ id }) => useAgentCanvasChat({
+      workflow: workflow(id), chatRevision: 0, chatEvents: events,
+    }), { initialProps: { id: "workflow-1" } });
+    let submission!: Promise<void>;
+    act(() => { submission = result.current.actions.actOnCommandPlan("plan", "confirm"); });
+    expect(result.current.state.agentWorking).toBe(true);
+    rerender({ id: "workflow-2" });
+    expect(result.current.state.agentWorking).toBe(false);
+    await act(async () => {
+      accept({ workflow_id: "workflow-1", turn_id: "old-turn" });
+      await submission;
+    });
+    expect(result.current.state.agentWorking).toBe(false);
+    expect(api.agentCanvasChatTurn).not.toHaveBeenCalled();
   });
 
   it("applies stop and resume guidance by stable action id", async () => {

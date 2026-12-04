@@ -1,7 +1,7 @@
-import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LocaleProvider } from "../i18n/locale";
+import { HomeFilmSphere } from "./home/HomeFilmSphere";
+import * as filmWall from "./home/filmSphereRenderer";
 import { HomeShowcase } from "./HomeShowcase";
 
 describe("HomeShowcase", () => {
@@ -18,7 +18,7 @@ describe("HomeShowcase", () => {
   });
 
   it("renders the Home composition without functional controls in static mode", () => {
-    const view = render(<HomeShowcase mode="static" hasIntroVideo productVideoUrl="/assets/home-hero-loop.mp4" />);
+    const view = render(<HomeShowcase mode="static" />);
 
     expect(view.container.querySelector("video")).toBeNull();
     expect(view.container.querySelector(".home-product-hero__poster")?.getAttribute("src")).toBe("/assets/home-hero-poster.webp");
@@ -83,211 +83,76 @@ describe("HomeShowcase", () => {
     expect(openPreview).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["canPlay", "playing"])("keeps the poster visible until the video emits %s", (event) => {
-    const view = render(<HomeShowcase mode="interactive" hasIntroVideo productVideoUrl="/assets/home-hero-loop.mp4" />);
-    const media = view.container.querySelector<HTMLElement>(".home-product-hero__media")!;
-    const video = media.querySelector("video")!;
-
-    expect(media.dataset.videoReady).toBe("false");
-    expect(media.querySelector("img")?.getAttribute("src")).toBe("/assets/home-hero-poster.webp");
-    expect(video.poster).toContain("/assets/home-hero-poster.webp");
-    expect(video.autoplay).toBe(true);
-    expect(video.loop).toBe(true);
-    expect(video.muted).toBe(true);
-    expect(video.playsInline).toBe(true);
-
-    if (event === "canPlay") fireEvent.canPlay(video);
-    else fireEvent.playing(video);
-    expect(media.dataset.videoReady).toBe("true");
-  });
-
-  it("returns to the poster and removes the audio control on video failure", () => {
-    const onError = vi.fn();
-    const view = render(<HomeShowcase mode="interactive" hasIntroVideo productVideoUrl="/film.mp4" onProductVideoError={onError} />);
-    const video = view.container.querySelector("video")!;
-    fireEvent.canPlay(video);
-    fireEvent.error(video);
-
-    expect(onError).toHaveBeenCalledOnce();
-    expect(view.container.querySelector("video")).toBeNull();
-    expect(view.container.querySelector(".home-product-hero__poster")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Unmute" })).toBeNull();
-  });
-
-  it("recognizes a video failure that happened before its effects mounted", () => {
-    const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "error");
-    Object.defineProperty(HTMLMediaElement.prototype, "error", {
-      configurable: true,
-      value: { code: 4, message: "Unsupported media" },
+  it("loads one muted film reel in view and releases it for reduced motion", () => {
+    const renderer = { draw: vi.fn(), resize: vi.fn(), upload: vi.fn(), dispose: vi.fn() };
+    vi.spyOn(filmWall, "createFilmSphereRenderer").mockReturnValue(renderer);
+    vi.stubGlobal("WebGLRenderingContext", class {});
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+    let report!: IntersectionObserverCallback;
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(callback: IntersectionObserverCallback) { report = callback; }
+      observe() {}
+      disconnect() {}
     });
-    try {
-      const view = render(<HomeShowcase mode="interactive" hasIntroVideo productVideoUrl="/film.mp4" />);
-      expect(view.container.querySelector("video")).toBeNull();
-      expect(view.container.querySelector(".home-product-hero__poster")).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Unmute" })).toBeNull();
-    } finally {
-      if (descriptor) Object.defineProperty(HTMLMediaElement.prototype, "error", descriptor);
-      else Reflect.deleteProperty(HTMLMediaElement.prototype, "error");
+
+    const view = render(<HomeFilmSphere reducedMotion={false} />);
+    const player = view.container.querySelector("video")!;
+    expect(player.hasAttribute("src")).toBe(false);
+    const intersect = (isIntersecting: boolean) => act(() =>
+      report([{ isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver));
+    intersect(true);
+    expect(player.getAttribute("src")).toBe("/film-wall/films.mp4");
+    expect(player.muted && player.loop && player.playsInline).toBe(true);
+    expect(player.play).toHaveBeenCalledOnce();
+    vi.spyOn(player, "paused", "get").mockReturnValue(false);
+    intersect(false);
+    expect(player.pause).toHaveBeenCalledOnce();
+    view.rerender(<HomeFilmSphere reducedMotion />);
+    expect(player.hasAttribute("src")).toBe(false);
+    expect(renderer.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("turns the poster sphere clockwise while its pitch rises and falls", () => {
+    let frame!: FrameRequestCallback;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frame = callback; return 1; });
+    const cancel = vi.fn();
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const view = render(<HomeFilmSphere reducedMotion={false} />);
+    const surface = screen.getByRole("group", { name: "Film gallery" });
+    const angle = (name: string) => parseFloat(surface.style.getPropertyValue(name));
+
+    frame(0);
+    const initialPitch = angle("--pitch");
+    let previousYaw = angle("--yaw");
+    const pitches = [];
+    for (let now = 100; now <= 20_000; now += 100) {
+      frame(now);
+      const yaw = angle("--yaw");
+      expect(yaw).toBeLessThan(previousYaw);
+      previousYaw = yaw;
+      pitches.push(angle("--pitch"));
     }
+    expect(Math.max(...pitches)).toBeGreaterThan(initialPitch + 0.05);
+    expect(Math.min(...pitches)).toBeLessThan(initialPitch - 0.05);
+    view.rerender(<HomeFilmSphere reducedMotion />);
+    expect(cancel).toHaveBeenCalledWith(1);
   });
 
-  it.each([
-    ["en-US", "Unmute", "Mute"],
-    ["zh-CN", "取消静音", "静音"],
-  ] as const)("toggles audio with localized labels in %s and resumes paused playback", (locale, unmute, mute) => {
-    const view = render(
-      <LocaleProvider initialLocale={locale}>
-        <HomeShowcase mode="interactive" hasIntroVideo productVideoUrl="/film.mp4" />
-      </LocaleProvider>,
-    );
-    const video = view.container.querySelector("video")!;
-    const button = screen.getByRole("button", { name: unmute });
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-
-    fireEvent.click(button);
-    expect(video.muted).toBe(false);
-    expect(video.play).toHaveBeenCalledOnce();
-    expect(screen.getByRole("button", { name: mute }).getAttribute("aria-pressed")).toBe("true");
-
-    fireEvent.click(button);
-    expect(video.muted).toBe(true);
-    expect(screen.getByRole("button", { name: unmute }).getAttribute("aria-pressed")).toBe("false");
-  });
-
-  it("pauses and mutes offscreen, then resumes muted when the hero returns", () => {
-    let notifyIntersection: ((entries: IntersectionObserverEntry[]) => void) | undefined;
-    let disconnect = vi.fn();
-    class MockIntersectionObserver {
-      constructor(private readonly callback: IntersectionObserverCallback) {}
-
-      observe(target: Element) {
-        if (target.classList.contains("home-product-hero")) {
-          notifyIntersection = this.callback;
-          disconnect = this.disconnect;
-        }
-      }
-
-      disconnect = vi.fn();
-    }
-    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
-
-    const view = render(
-      <HomeShowcase
-        mode="interactive"
-        hasIntroVideo
-        productVideoUrl="/assets/home-hero-loop.mp4"
-      />,
-    );
-    const hero = view.container.querySelector(".home-product-hero")!;
-    const video = hero.querySelector("video")!;
-    fireEvent.click(screen.getByRole("button", { name: "Unmute" }));
-    expect(video.muted).toBe(false);
-
-    act(() => {
-      notifyIntersection?.([{ target: hero, isIntersecting: false } as IntersectionObserverEntry]);
-    });
-    expect(video.pause).toHaveBeenCalledOnce();
-    expect(video.muted).toBe(true);
-    expect(screen.getByRole("button", { name: "Unmute" }).getAttribute("aria-pressed")).toBe("false");
-
-    vi.mocked(video.play).mockClear();
-    act(() => {
-      notifyIntersection?.([{ target: hero, isIntersecting: true } as IntersectionObserverEntry]);
-    });
-    expect(video.play).toHaveBeenCalledOnce();
-    expect(video.muted).toBe(true);
-    view.unmount();
-    expect(disconnect).toHaveBeenCalledOnce();
-  });
-
-  it.each(["window", "container"])("updates scroll progress on the %s once per frame without rerendering", (scrollMode) => {
-    let nextFrame: FrameRequestCallback | undefined;
-    const requestFrame = vi.fn((callback: FrameRequestCallback) => {
-      nextFrame = callback;
-      return 1;
-    });
-    const cancelFrame = vi.fn();
-    vi.stubGlobal("requestAnimationFrame", requestFrame);
-    vi.stubGlobal("cancelAnimationFrame", cancelFrame);
-    const onRender = vi.fn();
-    const view = render(
-      <div style={{ overflowY: scrollMode === "container" ? "auto" : "visible" }}>
-        <Profiler id="hero" onRender={onRender}>
-          <HomeShowcase mode="interactive" />
-        </Profiler>
-      </div>,
-    );
-    const hero = view.container.querySelector<HTMLElement>(".home-product-hero")!;
-    const content = hero.querySelector<HTMLElement>(".home-product-hero__content")!;
-    const scrollTarget = scrollMode === "container" ? hero.parentElement!.parentElement! : window;
-    const rootTop = scrollMode === "container" ? 100 : 0;
-    if (scrollTarget instanceof HTMLElement) {
-      vi.spyOn(scrollTarget, "getBoundingClientRect").mockReturnValue(new DOMRect(0, rootTop, 1440, 900));
-    }
-    let scroll = 0;
-    vi.spyOn(hero, "getBoundingClientRect").mockImplementation(() => new DOMRect(0, rootTop - scroll, 1440, 900));
-    onRender.mockClear();
-    expect(hero.style.getPropertyValue("--hero-progress")).toBe("0");
-
-    scroll = 450;
-    fireEvent.scroll(scrollTarget);
-    fireEvent.scroll(scrollTarget);
-    expect(requestFrame).toHaveBeenCalledOnce();
-    act(() => nextFrame?.(0));
-    expect(hero.style.getPropertyValue("--hero-progress")).toBe("0.5");
-    expect(content.inert).toBe(false);
-
-    scroll = 540;
-    fireEvent.scroll(scrollTarget);
-    act(() => nextFrame?.(16));
-    expect(hero.style.getPropertyValue("--hero-progress")).toBe("0.6");
-    expect(content.inert).toBe(true);
-
-    scroll = 1200;
-    fireEvent.scroll(scrollTarget);
-    act(() => nextFrame?.(32));
-    expect(hero.style.getPropertyValue("--hero-progress")).toBe("1");
-
-    scroll = -100;
-    fireEvent.scroll(scrollTarget);
-    act(() => nextFrame?.(48));
-    expect(hero.style.getPropertyValue("--hero-progress")).toBe("0");
-    expect(content.inert).toBe(false);
-    expect(onRender).not.toHaveBeenCalled();
-
-    fireEvent.scroll(scrollTarget);
-    view.unmount();
-    expect(cancelFrame).toHaveBeenCalledWith(1);
-    requestFrame.mockClear();
-    fireEvent.scroll(scrollTarget);
-    expect(requestFrame).not.toHaveBeenCalled();
-  });
-
-  it("uses only the poster and leaves text visible when reduced motion changes", () => {
-    const query = new EventTarget() as EventTarget & { matches: boolean };
-    query.matches = false;
-    vi.stubGlobal("matchMedia", vi.fn(() => query));
-    const view = render(<HomeShowcase mode="interactive" hasIntroVideo productVideoUrl="/film.mp4" heroMotionReady />);
-    const hero = view.container.querySelector<HTMLElement>(".home-product-hero")!;
-    const video = hero.querySelector("video")!;
-    expect(video).toBeTruthy();
-
-    act(() => {
-      query.matches = true;
-      query.dispatchEvent(new Event("change"));
-    });
-    expect(video.pause).toHaveBeenCalled();
-    expect(hero.querySelector("video")).toBeNull();
-    expect(hero.querySelector(".home-product-hero__poster")).toBeTruthy();
-    expect(hero.classList.contains("is-motion-enabled")).toBe(false);
-    expect(hero.style.getPropertyValue("--hero-progress")).toBe("0");
-    expect(screen.queryByRole("button", { name: "Unmute" })).toBeNull();
-
-    act(() => {
-      query.matches = false;
-      query.dispatchEvent(new Event("change"));
-    });
-    expect(hero.querySelector("video")?.muted).toBe(true);
-    expect(hero.querySelector<HTMLElement>(".home-product-hero__media")?.dataset.videoReady).toBe("false");
+  it("lets users rotate the poster sphere without opening a film preview", () => {
+    const openPreview = vi.fn();
+    render(<HomeShowcase mode="interactive" interactions={{ createProject: vi.fn(), openPreview, closePreview: vi.fn() }} />);
+    const surface = screen.getByRole("group", { name: "Film gallery" });
+    const yaw = surface.style.getPropertyValue("--yaw");
+    expect(screen.queryByText("Drag to rotate")).toBeNull();
+    surface.focus();
+    expect(document.activeElement).toBe(surface);
+    fireEvent.keyDown(surface, { key: "ArrowRight" });
+    expect(surface.style.getPropertyValue("--yaw")).not.toBe(yaw);
+    fireEvent.keyDown(surface, { key: "ArrowLeft" });
+    expect(surface.style.getPropertyValue("--yaw")).toBe(yaw);
+    fireEvent.click(surface);
+    fireEvent.doubleClick(surface);
+    expect(openPreview).not.toHaveBeenCalled();
+    expect(document.querySelector(".video-modal.is-open")).toBeNull();
   });
 });

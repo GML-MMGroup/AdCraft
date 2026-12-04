@@ -1,5 +1,6 @@
 import { useUiLocale } from "../../../i18n/locale.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { QuestionOptionContent } from "./QuestionCard";
 import type { MouseEventHandler } from "react";
 
 export function ProposalOptionRow({
@@ -15,6 +16,7 @@ export function ProposalOptionRow({
   selected = false,
   disabled = false,
   readOnly = false,
+  card = false,
   onSelect,
 }: {
   index: number;
@@ -29,21 +31,22 @@ export function ProposalOptionRow({
   selected?: boolean;
   disabled?: boolean;
   readOnly?: boolean;
+  card?: boolean;
   onSelect?: MouseEventHandler<HTMLButtonElement>;
 }) {
   const t = useTranslation("en-US");
   const locale = useUiLocale("en-US");
+  const optionTitle = <>{title}
+    {recommended && <em>{locale.startsWith("zh") ? t("Recommended direction") : "Recommended"}</em>}
+    {badge && <em>{badge}</em>}
+  </>;
   const content = (
     <>
       <span className="agent-chat__proposal-option-index" aria-hidden="true">
         {custom ? "+" : marker ?? String(index + 1).padStart(2, "0")}
       </span>
       <span className="agent-chat__proposal-option-copy">
-        <strong>
-          {title}
-          {recommended ? <em>{locale.startsWith("zh") ? t("Recommended direction") : "Recommended"}</em> : null}
-          {badge ? <em>{badge}</em> : null}
-        </strong>
+        <strong>{optionTitle}</strong>
         <span>{summary}</span>
       </span>
       {selectionRole === "radio" ? (
@@ -69,7 +72,7 @@ export function ProposalOptionRow({
   return (
     <button
       type="button"
-      className={`agent-chat__proposal-option${selected ? " is-selected" : ""}${custom ? " is-custom" : ""}`}
+      className={`${card ? "agent-chat__brand-form-option" : "agent-chat__proposal-option"}${selected ? " is-selected" : ""}${custom ? " is-custom" : ""}`}
       role={selectionRole === "radio" ? "radio" : undefined}
       aria-checked={selectionRole === "radio" ? selected : undefined}
       aria-pressed={selectionRole === "button" ? selected : undefined}
@@ -77,7 +80,7 @@ export function ProposalOptionRow({
       disabled={disabled}
       onClick={onSelect}
     >
-      {content}
+      {card ? <QuestionOptionContent directAction={selectionRole === "button"} title={optionTitle} description={summary} /> : content}
     </button>
   );
 }

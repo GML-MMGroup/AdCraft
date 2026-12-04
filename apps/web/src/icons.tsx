@@ -266,9 +266,11 @@ export function RedoIcon(props: IconProps) {
 
 export function LayoutIcon(props: IconProps) {
   return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" {...props}>
-      <path d="M5 6.5h5v4H5v-4Zm9 0h5v4h-5v-4ZM5 15h5v4H5v-4Zm9 0h5v4h-5v-4Z" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
-      <path d="M10 8.5h4M10 17h4M16.5 10.5v4.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" aria-hidden="true" {...props}>
+      <path d="M8 12h4m0-6v12m0-12h4m-4 12h4" />
+      <rect x="2" y="9" width="6" height="6" rx="1.4" />
+      <rect x="16" y="3" width="6" height="6" rx="1.4" />
+      <rect x="16" y="15" width="6" height="6" rx="1.4" />
     </svg>
   );
 }

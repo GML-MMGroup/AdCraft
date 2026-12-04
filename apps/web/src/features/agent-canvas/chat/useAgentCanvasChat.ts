@@ -19,6 +19,7 @@ import type {
   AgentActionReceiptV2,
   CanvasPostReadyCheckpointV2,
   CanvasRuntimeEventV2,
+  CanvasRuntimeSnapshotV2,
   ChatCapabilityActivityV2,
   ChatMessageV2,
   ChatTimelineItemV2,
@@ -42,6 +43,8 @@ import {
   turnActionableFailure,
 } from "./actionableFailure.ts";
 import { projectChatEvents } from "./projectChatEvents.ts";
+import { productionWork, useGuidedExportState } from "./productionWork.ts";
+import { guidedInteractionReferences } from "./guidedInteractionReferences.ts";
 import { agentCanvasChatErrorMessage } from "./chatErrorMessage.ts";
 import {
   mergeTimelinePresentationItems,
@@ -106,6 +109,16 @@ type HydratableTimelineItem = Extract<
 >;
 
 const MESSAGE_TURN_HYDRATION_CONCURRENCY = 4;
+
+const PRODUCTION_WORK_EVENTS = new Set([
+  "continuation_queued", "continuation_started", "continuation_retry_scheduled",
+  "agent_command_queued", "proposal_materialization_queued", "proposal_materialization_started",
+  "materialization_prompt_preparation_dependency_wait", "parent_derived_materialization_queued",
+  "expert_activity_started", "guided_continuation_queued", "guided_media_resume_queued",
+  "journey_stage_started", "guided_product_source_pending", "guidance_advance_accepted", "chat_turn_retry_accepted",
+  "agent_operation_queued", "agent_operation_started", "agent_operation_waiting", "agent_operation_retrying",
+  "agent_operation_validating", "agent_operation_publishing",
+]);
 
 function matchesTimelinePointer(
   item: ChatTimelineItemV2,
@@ -231,6 +244,7 @@ function mergeTimelineItems(
 
 export function useAgentCanvasChat({
   workflow,
+  runtime = null,
   chatRevision,
   chatEvents,
   onActionReceipt,
@@ -240,10 +254,12 @@ export function useAgentCanvasChat({
   brandMode = false,
   brandStage = null,
   brandContextReady = true,
+  brandContinuationPending = false,
   onBrandDecisionsRefresh,
   onBrandDecisionsUpdated,
 }: {
   workflow: AgentCanvasWorkflowV2 | null;
+  runtime?: CanvasRuntimeSnapshotV2 | null;
   chatRevision: number;
   chatEvents: CanvasRuntimeEventV2[];
   onActionReceipt?: (receipt: AgentActionReceiptV2) => void;
@@ -254,6 +270,7 @@ export function useAgentCanvasChat({
   brandStage?: BrandStageV2 | null;
   /** True once the Brand decision lookup has completed for this workflow. */
   brandContextReady?: boolean;
+  brandContinuationPending?: boolean;
   onBrandDecisionsRefresh?: () => Promise<BrandStageV2 | null> | BrandStageV2 | null;
   onBrandDecisionsUpdated?: (panel: BrandDecisionPanelV1) => void;
 }) {
@@ -261,7 +278,10 @@ export function useAgentCanvasChat({
   const [optimisticItems, setOptimisticItems] = useState<ChatTimelineItemV2[]>([]);
   const [guidedAnswerBubbles, setGuidedAnswerBubbles] = useState<GuidedAnswerBubbleV1[]>([]);
   const [messageSkillTitles, setMessageSkillTitles] = useState<Record<string, string>>({});
+  const [submissionCount, setSubmissionCount] = useState(0);
+  const [terminalTurnRevision, setTerminalTurnRevision] = useState(0);
   const [pendingAgentTurnIds, setPendingAgentTurnIds] = useState<string[]>([]);
+  const [readingLatestUserTurn, setReadingLatestUserTurn] = useState(false);
   const [presentationStreamIds, setPresentationStreamIds] = useState<string[]>([]);
   const [presentationStreamSummaries, setPresentationStreamSummaries] = useState<PresentationStreamSummaryV1[]>([]);
   const [usingTimelinePresentation, setUsingTimelinePresentation] = useState(false);
@@ -271,11 +291,14 @@ export function useAgentCanvasChat({
   const [submittedBrandFormInteraction, setSubmittedBrandFormInteraction] = useState<GuidedInteractionV1 | null>(null);
   const [guidanceAdvancePrecondition, setGuidanceAdvancePrecondition] = useState<GuidanceAdvancePreconditionV1 | null>(null);
   const [currentSessionActions, setCurrentSessionActions] = useState<GuidanceSessionActionV2[]>([]);
-  const [continuationsById, setContinuationsById] = useState<Record<string, AgentCanvasContinuationV2>>({});
+  const [continuations, setContinuations] = useState<AgentCanvasContinuationV2[]>([]);
+  const [pendingWorkEventSequence, setPendingWorkEventSequence] = useState(-1);
+  const processedEventSequenceRef = useRef(-1);
   const [loading, setLoading] = useState(false);
   const [timelineHydrated, setTimelineHydrated] = useState(false);
   const [initialTimelineSequence, setInitialTimelineSequence] = useState<number | null>(null);
-  const [sending, setSending] = useState(false);
+  const [pendingMessages, setPendingMessages] = useState(0);
+  const sending = pendingMessages > 0;
   const [actingProposalId, setActingProposalId] = useState<string | null>(null);
   const [submittedProposalIds, setSubmittedProposalIds] = useState<Record<string, true>>({});
   const [actingDecisionBundleId, setActingDecisionBundleId] = useState<string | null>(null);
@@ -302,6 +325,7 @@ export function useAgentCanvasChat({
   const refreshGenerationRef = useRef(0);
   const workflowGenerationRef = useRef(0);
   const pendingAgentTurnIdsRef = useRef(new Set<string>());
+  const submittedTurnIdsRef = useRef(new Set<string>());
   const terminalAgentTurnIdsRef = useRef(new Set<string>());
   const pendingActionTurnIdsRef = useRef(new Set<string>());
   const submittedProposalIdsRef = useRef(new Set<string>());
@@ -332,6 +356,7 @@ export function useAgentCanvasChat({
     replacementAttempted: boolean;
   } | null>(null);
   const workflowId = workflow?.workflow_id ?? null;
+  const runtimeWorkflowId = runtime?.workflow_id === workflowId ? workflowId : null;
   // Output language belongs to the task, independently of the UI preference.
   const responseLocale = guidanceSession?.workflow_id === workflowId ? guidanceSession?.response_locale : undefined;
   const workflowRevision = workflow?.revision ?? null;
@@ -344,11 +369,19 @@ export function useAgentCanvasChat({
     setGuidedInteractionIssue(null);
   }, [currentInteractionId]);
 
-  const upsertContinuation = useCallback((continuation: AgentCanvasContinuationV2) => {
-    setContinuationsById((current) => ({
-      ...current,
-      [continuation.continuation_id]: continuation,
-    }));
+  // A submitted request can outlive its card or overlap a different request.
+  const beginSubmission = useCallback(() => {
+    const generation = workflowGenerationRef.current;
+    setSubmissionCount(count => count + 1);
+    return () => {
+      if (generation === workflowGenerationRef.current) setSubmissionCount(count => count - 1);
+    };
+  }, []);
+
+  const markTurnTerminal = useCallback((turnId: string) => {
+    if (terminalAgentTurnIdsRef.current.has(turnId)) return;
+    terminalAgentTurnIdsRef.current.add(turnId);
+    if (pendingAgentTurnIdsRef.current.has(turnId)) setTerminalTurnRevision(revision => revision + 1);
   }, []);
 
   const applyTurnProjection = useCallback((turn: AgentCanvasChatTurnV2) => {
@@ -359,8 +392,11 @@ export function useAgentCanvasChat({
     if (!terminal && terminalAgentTurnIdsRef.current.has(turn.turn_id)) return;
     setTurnsById((current) => ({ ...current, [turn.turn_id]: turn }));
     if (terminal) {
-      terminalAgentTurnIdsRef.current.add(turn.turn_id);
-      pendingAgentTurnIdsRef.current.delete(turn.turn_id);
+      if (turn.status === "failed" || turn.status === "superseded") {
+        pendingAgentTurnIdsRef.current.delete(turn.turn_id);
+        submittedTurnIdsRef.current.delete(turn.turn_id);
+      }
+      markTurnTerminal(turn.turn_id);
     } else {
       pendingAgentTurnIdsRef.current.add(turn.turn_id);
     }
@@ -382,7 +418,7 @@ export function useAgentCanvasChat({
         }));
       }
     }
-  }, []);
+  }, [markTurnTerminal]);
 
   const refreshTurn = useCallback(async (turnId: string) => {
     if (!workflowId) return;
@@ -391,19 +427,20 @@ export function useAgentCanvasChat({
       const turn = await agentCanvasApi.agentCanvasChatTurn(workflowId, turnId);
       if (workflowGeneration !== workflowGenerationRef.current) return;
       applyTurnProjection(turn);
-      if (turn.continuation) upsertContinuation(turn.continuation);
     } catch {
       // A later timeline refresh remains authoritative after a transient turn lookup failure.
     }
-  }, [applyTurnProjection, upsertContinuation, workflowId]);
+  }, [applyTurnProjection, workflowId]);
 
   const trackAcceptedTurn = useCallback((
     accepted: Pick<ChatTurnAcceptedV2, "turn_id">
       & Partial<Pick<ChatTurnAcceptedV2, "retry_of_turn_id" | "presentation_stream_id">>,
   ) => {
-    if (!terminalAgentTurnIdsRef.current.has(accepted.turn_id)) {
-      pendingAgentTurnIdsRef.current.add(accepted.turn_id);
-      setPendingAgentTurnIds([...pendingAgentTurnIdsRef.current]);
+    submittedTurnIdsRef.current.add(accepted.turn_id);
+    pendingAgentTurnIdsRef.current.add(accepted.turn_id);
+    setPendingAgentTurnIds([...pendingAgentTurnIdsRef.current]);
+    if (terminalAgentTurnIdsRef.current.has(accepted.turn_id)) {
+      setTerminalTurnRevision(revision => revision + 1);
     }
     if (accepted.presentation_stream_id) {
       setPresentationStreamIds((current) => (
@@ -498,7 +535,13 @@ export function useAgentCanvasChat({
     const pendingMessageTurnIds = [...pendingAgentTurnIdsRef.current].filter((turnId) => (
       userTurnIds.has(turnId) || agentTurnIds.has(turnId)
     ));
-    const turnIds = [...new Set([...pendingMessageTurnIds, ...unresolvedUserTurnIds, ...unmatchedAgentTurnIds])];
+    const latest = items.at(-1);
+    const latestUserTurn = latest?.item_type === "message" && latest.speaker === "user"
+      && latest.message_kind === "conversation" && latest.metadata?.presentation_kind !== "guided_answer"
+      ? structuredMessageTurnId(latest) : null;
+    const unreadTail = latestUserTurn && unresolvedUserTurnIds.includes(latestUserTurn) ? latestUserTurn : null;
+    setReadingLatestUserTurn(Boolean(unreadTail));
+    const turnIds = [...new Set([...(unreadTail ? [unreadTail] : []), ...pendingMessageTurnIds, ...unresolvedUserTurnIds, ...unmatchedAgentTurnIds])];
     const hydrateTurn = async (turnId: string) => {
       const cached = messageTurnHydrationsRef.current.get(turnId);
       const hydration = cached ?? agentCanvasApi.agentCanvasChatTurn(workflowId, turnId);
@@ -518,8 +561,12 @@ export function useAgentCanvasChat({
           terminalMessageTurnIdsRef.current.add(turnId);
         }
         applyTurnProjection(turn);
-      }).catch(() => {
-        // Turn detail lookup is local enrichment, not a Timeline refresh failure.
+      }).catch(error => {
+        if (generation === refreshGenerationRef.current && turnId === unreadTail) {
+          setTimelineRecovery(conversationRecoveryFromError("timeline", error));
+        }
+      }).finally(() => {
+        if (generation === refreshGenerationRef.current && turnId === unreadTail) setReadingLatestUserTurn(false);
       });
     };
     const workerCount = Math.min(MESSAGE_TURN_HYDRATION_CONCURRENCY, turnIds.length);
@@ -539,11 +586,14 @@ export function useAgentCanvasChat({
       const hydration = cached ?? agentCanvasApi.agentCanvasProposal(workflowId, item.proposal_id);
       if (!cached) {
         proposalPointerHydrationsRef.current.set(item.proposal_id, hydration);
-        void hydration.catch(() => {
+        const invalidate = () => {
           if (proposalPointerHydrationsRef.current.get(item.proposal_id) === hydration) {
             proposalPointerHydrationsRef.current.delete(item.proposal_id);
           }
-        });
+        };
+        void hydration.then(proposal => {
+          if (proposal.materialization?.status === "queued" || proposal.materialization?.status === "working") invalidate();
+        }, invalidate);
       }
       return hydration.then((proposal) => ({
         item_type: "proposal" as const,
@@ -620,6 +670,9 @@ export function useAgentCanvasChat({
     if (!workflowId) return;
     const generation = refreshGenerationRef.current + 1;
     refreshGenerationRef.current = generation;
+    // A read already in flight when the turn ended may still contain the old timeline.
+    const finishedTurns = [...pendingAgentTurnIdsRef.current].filter(id => terminalAgentTurnIdsRef.current.has(id));
+    const eventSequenceAtStart = processedEventSequenceRef.current;
     setLoading(true);
     const abortController = new AbortController();
     refreshAbortControllerRef.current?.abort();
@@ -670,7 +723,11 @@ export function useAgentCanvasChat({
       setGuidanceSession((current) => mergeGuidedSessionState(current, nextGuidanceSession));
       setGuidanceAdvancePrecondition(nextGuidanceAdvancePrecondition);
       setCurrentSessionActions(nextCurrentSessionActions);
-      setContinuationsById(Object.fromEntries(nextContinuations));
+      // Read the whole queue together. An older turn lookup must not reopen its continuation.
+      setContinuations([...nextContinuations.values()]);
+      // A GET begun before a handoff cannot settle it, even if the runtime's
+      // bounded replay buffer has already dropped the original queue event.
+      setPendingWorkEventSequence(current => current <= eventSequenceAtStart ? -1 : current);
       const items = usingPresentationProjection
         ? visibleTimelinePresentationItems(presentationItems)
         : rawItems;
@@ -718,8 +775,6 @@ export function useAgentCanvasChat({
         ) return;
         if (receipt.status === "applied" || receipt.status === "applied_with_run_error") {
           onActionReceipt?.(receipt);
-        } else if (receipt.status === "not_applied") {
-          setNotice(receipt.summary || "No canvas change was needed.");
         }
         if (receipt.action_id) pendingActionTurnIdsRef.current.delete(receipt.action_id);
         if (receipt.plan_id) pendingCommandPlanIdsRef.current.delete(receipt.plan_id);
@@ -748,35 +803,41 @@ export function useAgentCanvasChat({
       }
       if (throwOnError) throw refreshError;
     } finally {
-      if (generation === refreshGenerationRef.current) setLoading(false);
+      if (generation === refreshGenerationRef.current) {
+        if (timelineReadComplete && finishedTurns.length) {
+          for (const id of finishedTurns) {
+            pendingAgentTurnIdsRef.current.delete(id);
+            submittedTurnIdsRef.current.delete(id);
+          }
+          setPendingAgentTurnIds([...pendingAgentTurnIdsRef.current]);
+        }
+        setLoading(false);
+      }
       if (refreshAbortControllerRef.current === abortController) {
         refreshAbortControllerRef.current = null;
       }
     }
   }, [hydrateCapabilityTurns, hydrateMessageTurns, hydrateTimelineItems, onActionReceipt, workflowId]);
 
-  const refresh = useCallback(async function refreshConversation() {
-    const inFlight = refreshInFlightRef.current;
-    if (inFlight) {
+  const refresh = useCallback(async () => {
+    if (refreshInFlightRef.current) {
       refreshQueuedRef.current = true;
-      await inFlight;
-      return;
+      return refreshInFlightRef.current;
     }
-
-    const request = runRefresh();
-    refreshInFlightRef.current = request;
-    try {
-      await request;
-    } finally {
-      if (refreshInFlightRef.current === request) {
-        refreshInFlightRef.current = null;
+    const generation = workflowGenerationRef.current;
+    const readQueuedSnapshots = async () => {
+      try {
+        do {
+          refreshQueuedRef.current = false;
+          await runRefresh();
+        } while (workflowGenerationRef.current === generation && refreshQueuedRef.current);
+      } finally {
+        if (workflowGenerationRef.current === generation) refreshInFlightRef.current = null;
       }
-    }
-
-    if (refreshQueuedRef.current) {
-      refreshQueuedRef.current = false;
-      await refreshConversation();
-    }
+    };
+    const request = readQueuedSnapshots();
+    refreshInFlightRef.current = request;
+    return request;
   }, [runRefresh]);
 
   const scheduleChatRevisionRefresh = useCallback(() => {
@@ -870,6 +931,7 @@ export function useAgentCanvasChat({
     if (
       !brandMode
       || productionGateReason
+      || brandContinuationPending
       || blocksAutomaticQuestion()
       || !workflowId
       || !currentStage
@@ -905,7 +967,7 @@ export function useAgentCanvasChat({
       });
     brandNextQuestionInFlightRef.current = request;
     return request;
-  }, [blocksAutomaticQuestion, brandMode, onBrandDecisionsRefresh, openBrandInteractionId, productionGateReason, refresh, workflowId]);
+  }, [blocksAutomaticQuestion, brandContinuationPending, brandMode, onBrandDecisionsRefresh, openBrandInteractionId, productionGateReason, refresh, workflowId]);
 
   const presentationStreams = useAgentCanvasPresentationStreams(
     workflowId,
@@ -915,6 +977,10 @@ export function useAgentCanvasChat({
   const handledPresentationEventsRef = useRef(new Set<string>());
 
   useEffect(() => {
+    const refreshStreamResult = () => {
+      const finishSubmission = beginSubmission();
+      void refresh().finally(finishSubmission);
+    };
     Object.values(presentationStreams).forEach((view) => {
       const event = view.last_event;
       if (["completed", "failed", "superseded"].includes(view.status)
@@ -924,7 +990,7 @@ export function useAgentCanvasChat({
           handledPresentationEventsRef.current.add(summaryKey);
           // A completed summary may close a queued or stalled stream before
           // its terminal event; still load the authoritative conversation.
-          void refresh();
+          refreshStreamResult();
         }
         return;
       }
@@ -938,19 +1004,30 @@ export function useAgentCanvasChat({
       if (event.stream_kind === "node_prompt") {
         void onWorkflowRefresh?.();
       } else {
-        void refresh();
+        refreshStreamResult();
       }
     });
-  }, [onWorkflowRefresh, presentationStreams, refresh]);
+  }, [beginSubmission, onWorkflowRefresh, presentationStreams, refresh]);
 
-  const presentationWorking = sending
+  const submissionPending = submissionCount > 0 || sending || Boolean(
+    actingProposalId || actingCommandPlanId || actingDecisionBundleId || actingGuidedActionId || actingInteractionId
+  ) || pendingAgentTurnIds.some(id => submittedTurnIdsRef.current.has(id));
+  const exportState = useGuidedExportState(guidanceSession, workflow, chatEvents, runtime);
+  const production = useMemo(() => productionWork({
+    session: guidanceSession, continuations, actions: currentSessionActions, nodes: workflow?.nodes ?? [],
+    runtime, items, turns: turnsById, exportState,
+  }), [guidanceSession, continuations, currentSessionActions, workflow?.nodes, runtime, items, turnsById, exportState]);
+  const productionWorking = pendingWorkEventSequence >= 0 || production.working;
+  const presentationWorking = submissionPending
+    || readingLatestUserTurn
+    || productionWorking
+    || brandContinuationPending
     || advancingGuidance
     || brandNextQuestionPending
     || brandRecovery.pending
-    || Boolean(actingInteractionId)
     || Boolean(postReadyBarrier)
     || pendingAgentTurnIds.length > 0
-    || presentationStreamSummaries.some(summary => summary.status === "open");
+    || presentationStreamSummaries.some(summary => summary.stream_kind === "assistant" && summary.status === "open");
 
   useEffect(() => {
     if (!workflowId) {
@@ -988,7 +1065,56 @@ export function useAgentCanvasChat({
       controller.abort();
       window.clearInterval(timer);
     };
-  }, [brandNextQuestionPending, brandRecovery.pending, actingInteractionId, advancingGuidance, pendingAgentTurnIds.length, postReadyBarrier, presentationWorking, sending, workflowId]);
+  }, [presentationWorking, workflowId]);
+
+  // After reopening the page a Brand continuation may be queued before its stream exists.
+  useEffect(() => {
+    if (!workflowId || !brandContinuationPending || !onBrandDecisionsUpdated) return;
+    let cancelled = false;
+    let reading = false;
+    const timer = window.setInterval(async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const panel = await agentCanvasApi.brandDecisions(workflowId);
+        if (cancelled || panel.workflow_id !== workflowId) return;
+        if (panel.continuation?.status === "queued" || panel.continuation?.status === "running") return;
+        await refresh();
+        if (!cancelled) onBrandDecisionsUpdated(panel);
+      } catch {
+        // A transient read failure leaves the last confirmed state in place.
+      } finally {
+        reading = false;
+      }
+    }, 2_000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [brandContinuationPending, brandStage, onBrandDecisionsUpdated, refresh, workflowId]);
+
+  // Workers can continue after the chat turn ends, even when SSE is disconnected.
+  const hasPendingTurns = pendingAgentTurnIds.length > 0;
+  const interaction = guidanceSession?.interaction;
+  const missingProposal = interaction?.status === "open" && guidedInteractionReferences(interaction, items) === null;
+  const pollExport = exportState === "queued" || exportState === "exporting" || exportState === "waiting"
+    || exportState === "inputs_pending" || exportState === "published" || exportState === "delivery_failed" || exportState === "loading_node";
+  const pollTimeline = pollExport || productionWorking || Boolean(actingInteractionId) || missingProposal;
+  useEffect(() => {
+    if (!hasPendingTurns && !pollTimeline) return;
+    let reading = false;
+    const timer = window.setInterval(async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const ids = [...pendingAgentTurnIdsRef.current].filter(id => !terminalAgentTurnIdsRef.current.has(id));
+        const reads: Array<Promise<unknown> | void> = ids.map(refreshTurn);
+        if (pollTimeline || ids.length < pendingAgentTurnIdsRef.current.size) reads.push(refresh());
+        if (pollExport) reads.push(onWorkflowRefresh?.());
+        await Promise.allSettled(reads);
+      } finally {
+        reading = false;
+      }
+    }, 5_000);
+    return () => window.clearInterval(timer);
+  }, [hasPendingTurns, pollTimeline, pollExport, refresh, refreshTurn, onWorkflowRefresh]);
 
   const handleStructuredActionError = useCallback((actionError: unknown): boolean => {
     if (!isV2ApiError(actionError)) return false;
@@ -1001,7 +1127,6 @@ export function useAgentCanvasChat({
       return true;
     }
     if (actionError.code === "guided_action_no_effect") {
-      setNotice("No canvas change was needed.");
       void refresh();
       return true;
     }
@@ -1069,9 +1194,12 @@ export function useAgentCanvasChat({
     setOptimisticItems([]);
     setGuidedAnswerBubbles([]);
     setMessageSkillTitles({});
+    setSubmissionCount(0);
     setPendingAgentTurnIds([]);
+    setReadingLatestUserTurn(false);
     pendingAgentTurnIdsRef.current.clear();
     terminalAgentTurnIdsRef.current.clear();
+    submittedTurnIdsRef.current.clear();
     setPresentationStreamIds([]);
     setPresentationStreamSummaries([]);
     setUsingTimelinePresentation(false);
@@ -1081,11 +1209,13 @@ export function useAgentCanvasChat({
     setSubmittedBrandFormInteraction(null);
     setGuidanceAdvancePrecondition(null);
     setCurrentSessionActions([]);
-    setContinuationsById({});
+    setContinuations([]);
+    processedEventSequenceRef.current = -1;
+    setPendingWorkEventSequence(-1);
     setLoading(false);
     setTimelineHydrated(false);
     setInitialTimelineSequence(null);
-    setSending(false);
+    setPendingMessages(0);
     setFailedDraft(null);
     setBrandNextQuestionPending(false);
     setBrandNextQuestionIssue(null);
@@ -1133,15 +1263,19 @@ export function useAgentCanvasChat({
   }, [workflowId]);
 
   useEffect(() => {
-    chatEvents.forEach((event) => {
-      if (event.workflow_id !== workflowId || !event.turn_id) return;
-      if (event.event_type === "agent_turn_completed" || event.event_type === "agent_turn_failed") {
-        terminalAgentTurnIdsRef.current.add(event.turn_id);
-        pendingAgentTurnIdsRef.current.delete(event.turn_id);
+    const events = chatEvents.filter(event => event.workflow_id === workflowId && event.seq > processedEventSequenceRef.current);
+    if (!events.length) return;
+    processedEventSequenceRef.current = Math.max(...events.map(event => event.seq));
+    const latestWork = events.findLast(event => PRODUCTION_WORK_EVENTS.has(event.event_type));
+    if (latestWork) setPendingWorkEventSequence(latestWork.seq);
+    events.forEach((event) => {
+      if (!event.turn_id) return;
+      if (event.event_type === "agent_turn_completed" || event.event_type === "agent_turn_failed" || event.event_type === "agent_turn_interrupted") {
+        markTurnTerminal(event.turn_id);
       }
     });
-    chatEvents.forEach((event) => {
-      if (event.workflow_id !== workflowId || !event.turn_id) return;
+    events.forEach((event) => {
+      if (!event.turn_id) return;
       if (
         event.event_type === "agent_turn_queued"
         || event.event_type === "agent_turn_waiting"
@@ -1159,8 +1293,8 @@ export function useAgentCanvasChat({
         ? current
         : reconciled
     ));
-    chatEvents.forEach((event) => {
-      if (event.workflow_id !== workflowId) return;
+    const turnIds = new Set<string>();
+    events.forEach((event) => {
       if (event.event_type === "action_receipt_created") {
         const receiptId = event.payload?.receipt_id;
         if (typeof receiptId === "string" && !deliveredReceiptIdsRef.current.has(receiptId)) {
@@ -1168,9 +1302,9 @@ export function useAgentCanvasChat({
         }
       }
       if (
-        event.event_type === "agent_turn_waiting"
-        ||
-        event.event_type.startsWith("continuation_")
+        event.event_type === "agent_turn_waiting" || event.event_type === "agent_turn_interrupted"
+        || event.event_type.startsWith("continuation_")
+        || event.event_type.startsWith("agent_command_")
         || event.event_type.startsWith("proposal_materialization_")
         || event.event_type.startsWith("agent_operation_")
         || event.event_type === "chat_turn_retry_accepted"
@@ -1179,16 +1313,19 @@ export function useAgentCanvasChat({
       ) {
         const turnId = event.turn_id
           ?? (typeof event.payload?.turn_id === "string" ? event.payload.turn_id : null);
-        if (turnId) void refreshTurn(turnId);
+        if (turnId) turnIds.add(turnId);
       }
     });
-  }, [chatEvents, refreshTurn, workflowId]);
+    turnIds.forEach(id => { void refreshTurn(id); });
+  }, [chatEvents, markTurnTerminal, refreshTurn, workflowId]);
 
   useEffect(() => {
     proposalPointerHydrationsRef.current.clear();
     decisionBundlePointerHydrationsRef.current.clear();
+    // A timeline read begun before the initial runtime baseline can miss work
+    // already included in the event cursor where the live subscription starts.
     scheduleChatRevisionRefresh();
-  }, [chatRevision, scheduleChatRevisionRefresh]);
+  }, [chatRevision, terminalTurnRevision, runtimeWorkflowId, scheduleChatRevisionRefresh]);
 
   useEffect(() => {
     if (!guidanceSession) return;
@@ -1519,7 +1656,7 @@ export function useAgentCanvasChat({
       sequence: Date.now(),
       created_at: new Date().toISOString(),
     }]);
-    setSending(true);
+    setPendingMessages(count => count + 1);
     setFailedDraft(null);
     setComposerRecovery(null);
     try {
@@ -1577,7 +1714,7 @@ export function useAgentCanvasChat({
       return false;
     } finally {
       if (workflowGeneration === workflowGenerationRef.current) {
-        setSending(false);
+        setPendingMessages(count => count - 1);
       }
     }
   }, [activeVideoSkillRunId, responseLocale, trackAcceptedTurn, workflowId]);
@@ -1619,6 +1756,7 @@ export function useAgentCanvasChat({
         request,
         createOperationKey("proposal-select-option"),
       );
+      if (workflowGeneration !== workflowGenerationRef.current) return;
       pendingActionTurnIdsRef.current.add(accepted.turn_id);
       trackAcceptedTurn(accepted);
       proposalPointerHydrationsRef.current.delete(proposalId);
@@ -1681,6 +1819,7 @@ export function useAgentCanvasChat({
         request,
         createOperationKey(`proposal-${request.action.replaceAll("_", "-")}`),
       );
+      if (workflowGeneration !== workflowGenerationRef.current) return;
       pendingActionTurnIdsRef.current.add(accepted.turn_id);
       trackAcceptedTurn(accepted);
       proposalPointerHydrationsRef.current.delete(proposalId);
@@ -1732,6 +1871,7 @@ export function useAgentCanvasChat({
         request,
         createOperationKey(`proposal-${actionDescriptor.action.replaceAll("_", "-")}`),
       );
+      if (workflowGeneration !== workflowGenerationRef.current) return;
       pendingActionTurnIdsRef.current.add(accepted.turn_id);
       trackAcceptedTurn(accepted);
       proposalPointerHydrationsRef.current.delete(proposalId);
@@ -1763,12 +1903,13 @@ export function useAgentCanvasChat({
         { action },
         createOperationKey(`command-${action}`),
       );
+      if (workflowGeneration !== workflowGenerationRef.current) return;
       pendingActionTurnIdsRef.current.add(accepted.turn_id);
       trackAcceptedTurn(accepted);
       void refresh();
     } catch (actionError) {
-      pendingCommandPlanIdsRef.current.delete(planId);
       if (workflowGeneration === workflowGenerationRef.current) {
+        pendingCommandPlanIdsRef.current.delete(planId);
         if (!handleStructuredActionError(actionError)) {
           setWorkflowRecovery(conversationRecoveryFromError("workflow", actionError));
         }
@@ -1807,6 +1948,7 @@ export function useAgentCanvasChat({
           : { confirmed: true },
         createOperationKey("guided-action"),
       );
+      if (workflowGeneration !== workflowGenerationRef.current) return;
       pendingActionTurnIdsRef.current.add(actionId);
       trackAcceptedTurn(accepted);
       void refresh();
@@ -1838,6 +1980,7 @@ export function useAgentCanvasChat({
         request,
         createOperationKey(`decision-bundle-${request.action}`),
       );
+      if (workflowGeneration !== workflowGenerationRef.current) return;
       trackAcceptedTurn(accepted);
       decisionBundlePointerHydrationsRef.current.delete(bundleId);
       void refresh();
@@ -1893,6 +2036,7 @@ export function useAgentCanvasChat({
     const isBrandInteraction = interaction.content.content_kind === "brand_form"
       || (interaction.content.content_kind === "concept_choice"
         && interaction.content.capability_id.startsWith("brand_"));
+    const finishSubmission = beginSubmission();
     try {
       const submissionIdentity = `${interaction.interaction_id}:${interaction.revision}:${JSON.stringify(request)}`;
       guidedInteractionSubmissionIdentityRef.current = submissionIdentity;
@@ -1926,10 +2070,6 @@ export function useAgentCanvasChat({
           void triggerBrandNextQuestion(refreshedBrandStage, interaction.interaction_id);
         }
       }
-      await onWorkflowRefresh?.();
-      await onRuntimeRefresh?.();
-      await onAssetsRefresh?.();
-      return true;
     } catch (interactionError) {
       if (workflowGeneration !== workflowGenerationRef.current) return false;
       setGuidedAnswerBubbles((current) => [
@@ -1965,9 +2105,25 @@ export function useAgentCanvasChat({
       guidedInteractionSubmitSeqRef.current = null;
       setActingInteractionId(null);
       return false;
+    } finally {
+      finishSubmission();
     }
+    // The conversation already has the accepted result. Canvas refreshes can
+    // finish later or fail independently of the user's submitted answer.
+    try {
+      await onWorkflowRefresh?.();
+      if (workflowGeneration !== workflowGenerationRef.current) return true;
+      await onRuntimeRefresh?.();
+      if (workflowGeneration !== workflowGenerationRef.current) return true;
+      await onAssetsRefresh?.();
+    } catch (refreshError) {
+      if (workflowGeneration === workflowGenerationRef.current) {
+        setWorkflowRecovery(conversationRecoveryFromError("workflow", refreshError));
+      }
+    }
+    return true;
   }, [
-    actingInteractionId,
+    beginSubmission, actingInteractionId,
     blocksSubmission,
     markBrandCardStale,
     guidedAnswerBubbles,
@@ -1996,6 +2152,7 @@ export function useAgentCanvasChat({
       || retryingSourceTurnIdsRef.current.has(turnId)
     ) return false;
     const workflowGeneration = workflowGenerationRef.current;
+    const finishSubmission = beginSubmission();
     retryingSourceTurnIdsRef.current.add(turnId);
     setRetryingSourceTurnIds((current) => ({ ...current, [turnId]: "pending" }));
     try {
@@ -2009,11 +2166,12 @@ export function useAgentCanvasChat({
         createOperationKey(`chat-turn-retry-${turnId}`),
       );
       if (workflowGeneration !== workflowGenerationRef.current) return false;
-      trackAcceptedTurn(accepted);
+      trackAcceptedTurn({ ...accepted, retry_of_turn_id: accepted.retry_of_turn_id ?? turnId });
       setNotice(accepted.replayed ? "The existing recovery attempt is still in progress." : null);
       void refresh();
       return true;
     } catch (retryError) {
+      if (workflowGeneration !== workflowGenerationRef.current) return false;
       retryingSourceTurnIdsRef.current.delete(turnId);
       setRetryingSourceTurnIds((current) => {
         if (!(turnId in current)) return current;
@@ -2021,7 +2179,6 @@ export function useAgentCanvasChat({
         delete next[turnId];
         return next;
       });
-      if (workflowGeneration !== workflowGenerationRef.current) return false;
       if (
         isV2ApiError(retryError)
         && retryError.code
@@ -2034,8 +2191,10 @@ export function useAgentCanvasChat({
       }
       setNotice("The failed response could not be retried. Try again when ready.");
       return false;
+    } finally {
+      finishSubmission();
     }
-  }, [guidanceSession?.revision, onWorkflowRefresh, refresh, sending, trackAcceptedTurn, workflowId, workflowRevision]);
+  }, [beginSubmission, guidanceSession?.revision, onWorkflowRefresh, refresh, sending, trackAcceptedTurn, workflowId, workflowRevision]);
 
   const retryCapabilityActivity = useCallback((activity: ChatCapabilityActivityV2) => {
     if (activity.status !== "failed") return Promise.resolve(false);
@@ -2090,12 +2249,8 @@ export function useAgentCanvasChat({
     );
   }, [items]);
   const visibleGuidedInteraction = useMemo(() => {
-    // The refresh that follows a 202 can briefly expose the just-submitted
-    // interaction as closed (or leave it absent) while next-question is
-    // preparing the next stage. Keep the submitted form visible during that
-    // hand-off so the user gets a clear acknowledgement instead of a blank
-    // dock. Once a different authoritative interaction arrives, prefer it;
-    // the reconciliation effect clears the acknowledgement state.
+    // A refresh after a 202 can still return the previous form. Keep its
+    // submitted state until the next interaction arrives so it stays retired.
     const authoritativeInteraction = guidanceSession?.interaction ?? null;
     const interaction = submittedBrandFormInteraction
       && (!authoritativeInteraction
@@ -2136,8 +2291,10 @@ export function useAgentCanvasChat({
       hasGuidedProductionIntent,
       guidedInteraction: visibleGuidedInteraction,
       guidanceAwaiting: guidanceSession?.awaiting ?? null,
+      exportState,
       currentSessionActions,
-      continuations: Object.values(continuationsById),
+      continuations,
+      activeContinuation: production.continuation,
       turnsById,
       retryingSourceTurnIds,
       presentationStreams,
@@ -2146,6 +2303,7 @@ export function useAgentCanvasChat({
       sending,
       // Guided submission can precede the next Turn; keep feedback until authority releases its lock.
       agentWorking: presentationWorking,
+      submissionPending,
       postReadyCheckpoint,
       agentWaitingForModel,
       actingProposalId,
@@ -2168,6 +2326,7 @@ export function useAgentCanvasChat({
       failedDraft,
     },
     actions: {
+      beginSubmission,
       refresh,
       submit,
       selectProposal,

@@ -59,7 +59,7 @@ const SLOT_LABELS: ReadonlyArray<readonly [string, UiMessageKey]> = [
   ["campaign_non_goals", "Non-goals"],
 ];
 const SLOT_ORDER = new Map(SLOT_LABELS.map(([slotId], index) => [slotId, index]));
-const SLOT_LABEL_BY_ID = new Map(SLOT_LABELS);
+export const brandSlotLabels = new Map(SLOT_LABELS);
 
 // Guided answers carry the Brand stage only inside their interaction id.
 const BRAND_INTERACTION_STAGE = /_brand_([a-z-]+?)_\d+_/;
@@ -77,7 +77,7 @@ function slotRows(values: readonly BrandSlotValueV1[], stage: BrandStageV2): Bra
     ))
     .map((slot) => ({
       key: slot.slot_id,
-      label: SLOT_LABEL_BY_ID.get(slot.slot_id) ?? null,
+      label: brandSlotLabels.get(slot.slot_id) ?? null,
       fallbackLabel: slot.slot_id.replace(/^(brand|campaign)_/, "").replaceAll("_", " "),
       value: slot.value.trim(),
     }));

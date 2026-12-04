@@ -71,6 +71,19 @@ describe("DecisionBundleCard", () => {
     });
   });
 
+  it("keeps a multi-select question active until the user finishes choosing", () => {
+    const questions = [bundle.questions[1]!, bundle.questions[0]!];
+    render(<DecisionBundleCard bundle={{ ...bundle, questions }} pending={false} onApply={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Product" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Scene" }));
+    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Use this answer" }));
+    expect(screen.getByRole("radio", { name: "Calm" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Go to question 01/ }));
+    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
+  });
+
   it("offers a bundle skip through the structured skip action", () => {
     const onApply = vi.fn().mockResolvedValue(undefined);
     render(<DecisionBundleCard bundle={bundle} pending={false} onApply={onApply} />);

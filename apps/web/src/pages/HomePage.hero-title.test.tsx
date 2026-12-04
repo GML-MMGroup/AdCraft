@@ -62,13 +62,11 @@ describe("HomePage hero title", () => {
     expect(lines[2]?.querySelector("svg")).toBeNull();
   });
 
-  it("plays the bundled product film when no environment override is configured", () => {
+  it("places the film wall inside the first section above Recent Projects", () => {
     const view = render(<HomePage navigate={vi.fn()} />);
-
-    const media = view.container.querySelector<HTMLElement>(".home-product-hero__media");
-    expect(media?.querySelector("video")?.getAttribute("src")).toBe(
-      "/assets/home-hero-loop.mp4",
-    );
+    const hero = view.container.querySelector(".home-film-hero");
+    expect(hero?.contains(screen.getByRole("group", { name: "Film gallery" }))).toBe(true);
+    expect(hero?.nextElementSibling?.contains(screen.getByRole("heading", { name: "Recent Projects" }))).toBe(true);
   });
 
   it("uses the exported typography system while retaining the accent treatment", () => {

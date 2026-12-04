@@ -90,9 +90,11 @@ export function addProductSourceItem(
   item: ProductSourceDraftItem,
   inputKind: ProductSourceInputKind,
   maxAssetCount: number | null,
+  duplicates: "reject" | "ignore" = "reject",
 ): ProductSourceDraftItem[] {
   if (inputKind === "main") return [item];
   if (current.some((candidate) => candidate.key === item.key)) {
+    if (duplicates === "ignore") return [...current];
     throw new ProductSourceSelectionError("duplicate", "This Product source is already selected.");
   }
   if (maxAssetCount !== null && current.length >= maxAssetCount) {
@@ -139,6 +141,7 @@ export function validateProductSourceDraft(
 export function resolveProductSourceAssetVersions(
   current: readonly ProductSourceDraftItem[],
   uploadedByDraftKey: ReadonlyMap<string, ProductSourceUploadedIdentity>,
+  duplicates: "reject" | "ignore" = "reject",
 ): {
   assetVersions: GuidedProductAssetVersionRefV1[];
   pendingHandoffId: string | null;
@@ -166,12 +169,19 @@ export function resolveProductSourceAssetVersions(
       "The Product uploads returned conflicting pending handoffs.",
     );
   }
-  if (new Set(assetVersions.map((item) => `${item.asset_id}:${item.version_id}`)).size !== assetVersions.length) {
+  const seen = new Set<string>();
+  const uniqueVersions = assetVersions.filter(item => {
+    const key = `${item.asset_id}:${item.version_id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (duplicates === "reject" && uniqueVersions.length !== assetVersions.length) {
     throw new ProductSourceSelectionError("duplicate", "This Product source is already selected.");
   }
 
   return {
-    assetVersions,
+    assetVersions: uniqueVersions,
     pendingHandoffId: pendingHandoffIds.values().next().value ?? null,
   };
 }

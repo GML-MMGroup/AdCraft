@@ -169,12 +169,14 @@ describe("HomePage motion", () => {
     expect(loadObserver).toBeDefined();
     act(() => loadObserver?.setIntersection(recentSection as Element, { isIntersecting: true, ratio: 0 }));
     await waitFor(() => expect(recentSection?.querySelectorAll("[data-project-id][data-reveal-item]")).toHaveLength(4));
-    expect(IntersectionObserverMock.instances).toHaveLength(5);
+    const revealObservers = IntersectionObserverMock.instances.filter((observer) =>
+      observer !== loadObserver && (observer.observedTarget === recentSection || observer.observedTarget === discoverSection));
+    expect(revealObservers).toHaveLength(2);
 
-    const recentObserver = IntersectionObserverMock.instances.find(
+    const recentObserver = revealObservers.find(
       (observer) => observer.observedTarget === recentSection,
     );
-    const discoverObserver = IntersectionObserverMock.instances.find(
+    const discoverObserver = revealObservers.find(
       (observer) => observer.observedTarget === discoverSection,
     );
     act(() => recentObserver?.setIntersection(
@@ -239,8 +241,8 @@ describe("HomePage motion", () => {
     );
 
     const view = render(<HomePage navigate={vi.fn()} />);
-    expect(view.container.querySelector("video")).toBeNull();
-    expect(view.container.querySelector(".home-product-hero__poster")).toBeTruthy();
+    expect(view.container.querySelector("video[src]")).toBeNull();
+    expect(view.container.querySelector(".film-sphere__globe")).toBeTruthy();
 
     const recentSection = screen
       .getByRole("heading", { level: 2, name: "Recent Projects" })

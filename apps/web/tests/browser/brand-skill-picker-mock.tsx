@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { agentCanvasApi } from "../../src/api/agentCanvasApi.ts";
 import { normalizeBrandDecisionPanelV1 } from "../../src/features/agent-canvas/brand/brandDecisionNormalizers.ts";
 import type { BrandSkillSelectionRequest } from "../../src/features/agent-canvas/brand/brandDecisions.ts";
+import { AgentCanvasStyleSelector } from "../../src/features/agent-canvas/chat/AgentCanvasStyleSelector.tsx";
 import { BrandSkillPicker } from "../../src/features/agent-canvas/brand/BrandSkillPicker.tsx";
 import { BrandDecisionPanel } from "../../src/features/agent-canvas/brand/BrandDecisionPanel.tsx";
 import "../../src/styles/base.css";
@@ -56,6 +57,7 @@ function Harness() {
   const [open, setOpen] = useState(false);
   return <main style={{ width: "min(360px, 100%)", minHeight: "100vh" }}>
     <BrandDecisionPanel decisions={decisions} refreshing={false} onRefresh={() => {}} onChooseSkills={() => setOpen(true)} />
+    <AgentCanvasStyleSelector workflowId="personal-workflow" activeStyle={null} onWorkflowRefresh={() => {}} responseLocale="zh-CN" />
     <p data-testid="stage">{decisions.journey.stage}</p>
     {open ? <BrandSkillPicker decisions={decisions} responseLocale="zh-CN" onClose={() => setOpen(false)} onUpdated={setDecisions} onConversationRefresh={() => {}} /> : null}
   </main>;

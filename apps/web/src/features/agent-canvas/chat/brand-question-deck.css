@@ -1,0 +1,252 @@
+.brand-deck-message, .brand-deck-message-body { position: relative; min-width: 0; width: 100%; }
+.brand-deck-message-body[hidden] { display: none; }
+.brand-question-deck { width: 100%; min-width: 0; color: var(--text-primary); container-type: inline-size; }
+.brand-deck-heading, .brand-deck-reopen { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; }
+.brand-deck-heading { padding-right: 31px; }
+.brand-deck-heading svg { width: 16px; color: var(--brand); }
+.brand-deck-help { position: relative; }
+.brand-deck-help summary { display: grid; place-items: center; width: 24px; height: 27px; cursor: pointer; color: var(--text-secondary); }
+.brand-deck-help summary::-webkit-details-marker { display: none; }
+.brand-deck-help summary svg { width: 13px; color: inherit; }
+.brand-deck-help p { position: absolute; z-index: 4; top: 100%; left: -60px; width: min(200px,64cqw); margin: 0; border: 1px solid var(--border-strong); border-radius: 8px; padding: 9px 12px; background: var(--surface-raised); color: var(--text-primary); font-size: 12px; line-height: 1.6; }
+.brand-deck-heading > span, .brand-deck-reopen > span { margin-left: auto; color: var(--text-secondary); font-size: 11px; }
+.brand-deck-collapse, .brand-deck-reopen, .brand-deck-confirm {
+  border: 0; font: inherit; cursor: pointer; color: inherit; background: transparent;
+}
+.brand-deck-collapse { position: absolute; right: 0; top: 2px; z-index: 1; width: 28px; height: 28px; display: grid; place-items: center; color: var(--text-secondary); }
+.brand-deck-collapse svg, .brand-deck-reopen svg { width: 15px; height: 15px; }
+.brand-deck-reopen { width: 100%; border-block: 1px solid var(--border-default); padding: 10px 4px; }
+.brand-deck-tray {
+  --margin: clamp(28px, 10.5cqw, 58px);
+  box-sizing: border-box; display: grid; grid-template-columns: minmax(0,1fr); isolation: isolate;
+  position: relative; overflow: clip; width: 100%; padding: 8px var(--margin) 10px; margin-top: 3px;
+  /* The chat's reading position must not follow a card moving through the stack. */
+  overflow-anchor: none;
+  touch-action: pan-y pinch-zoom;
+}
+.brand-deck-tray:has(.brand-question-card:only-child) { --margin: 3px; }
+.brand-deck-tray[data-swiping] { cursor: grabbing; user-select: none; }
+.brand-question-card {
+  --slide: 0%;
+  --scale: 1;
+  --turn: 0deg;
+  grid-area: 1 / 1 / 2 / 2;
+  position: relative;
+  min-width: 0;
+  box-sizing: border-box;
+  transform: translateX(calc(var(--slide) + var(--deck-drag-x, 0px) * .6)) perspective(135cqw) rotateY(var(--turn)) scale(var(--scale));
+}
+.brand-question-card, .brand-card-surface {
+  border: 1px solid rgb(219 224 249 / 24%);
+  border-radius: 17px;
+  overflow: hidden;
+  color: #f4f2fb;
+  overflow-wrap: anywhere;
+  background: linear-gradient(145deg, rgb(64 70 91 / 88%), rgb(25 26 40 / 90%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 6px 16px rgb(6 7 22 / 32%);
+}
+.brand-question-card:not([data-offset="0"]) {
+  align-self: center;
+  height: 84%;
+}
+/* Offscreen questions still size the shared row so paging doesn't resize the chat. */
+.brand-question-card[data-offscreen] { visibility: hidden; }
+.brand-question-card[data-offset="-2"] { --slide: -29%; --scale: .78; --turn: 42deg; z-index: 1; }
+.brand-question-card[data-offset="-1"] { --slide: -14%; --scale: .90; --turn: 30deg; z-index: 2; }
+.brand-question-card[data-offset="1"] { --slide: 14%; --scale: .90; --turn: -30deg; z-index: 2; }
+.brand-question-card[data-offset="2"] { --slide: 29%; --scale: .78; --turn: -42deg; z-index: 1; }
+.brand-question-card[data-offset="0"] {
+  z-index: 3; transform: translateX(var(--deck-drag-x, 0px)) perspective(135cqw) rotateY(var(--deck-roll, 0deg));
+  border-color: rgb(228 234 255 / 48%) rgb(204 209 234 / 28%) rgb(183 192 220 / 23%);
+  box-shadow: 0 7px 18px rgb(6 7 22 / 38%);
+}
+.brand-card-face {
+  position: relative;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(140deg, #363543, #1a2024 68%, #181b20);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .brand-question-card[data-offset="0"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--card-art, none) center / cover;
+    opacity: .32;
+    pointer-events: none;
+  }
+  .brand-question-card[data-offset="0"] .brand-card-face {
+    background: linear-gradient(145deg, rgb(26 27 36 / 54%), rgb(19 23 27 / 82%) 72%);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+  }
+}
+.brand-question-card:not([data-offset="0"]) .brand-card-fields {
+  opacity: .42;
+  filter: blur(2px);
+}
+.brand-card-cover {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  align-content: space-between;
+  min-height: clamp(84px, 25cqw, 112px);
+  box-sizing: border-box;
+  padding: 8px 13px 9px;
+  gap: 6px;
+  cursor: grab;
+}
+.brand-card-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: calc(100% + 18px);
+  pointer-events: none;
+  z-index: -2;
+  -webkit-mask-image: linear-gradient(black 55%, transparent);
+  mask-image: linear-gradient(black 55%, transparent);
+}
+.brand-card-cover :is(h3, .brand-card-cover-title) {
+  position: relative;
+  width: 70%;
+  margin: 0;
+  color: #fff;
+  font: inherit;
+  font-weight: 650;
+  font-size: clamp(16px, 4.7cqw, 21px);
+  line-height: 1.35;
+  text-wrap: pretty;
+  text-shadow: 0 1px 5px rgb(10 10 20 / 44%);
+}
+.brand-card-cover :is(h3, .brand-card-cover-title)::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -7px -36px -7px -24px;
+  border-radius: 12px;
+  background: linear-gradient(90deg, rgb(19 20 28 / 70%) calc(100% - 34px), transparent);
+  filter: blur(8px);
+  pointer-events: none;
+}
+.brand-card-cover h3:focus { outline: none; }
+.brand-card-index { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: #fff; }
+.brand-card-index strong { font-size: 11px; line-height: 1.4; font-weight: 600; }
+.brand-card-cover:has(img) .brand-card-index strong { color: #242131; }
+.brand-card-index span {
+  margin-left: auto;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgb(20 19 37 / 62%);
+  font: 500 10px/1.4 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.brand-card-pick {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border: 0;
+  border-radius: inherit;
+  background: rgb(19 18 34 / 35%);
+  cursor: pointer;
+}
+.brand-card-fields { padding: 4px 9px 7px; }
+.brand-card-fields .agent-chat__brand-form-options { gap: 4px; }
+.brand-card-fields .agent-chat__brand-form-option {
+  grid-template-columns: minmax(0,1fr) 16px;
+  grid-template-areas: "copy mark";
+  align-items: center;
+  column-gap: 9px;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid rgb(224 230 252 / 14%);
+  border-top-color: rgb(233 237 255 / 25%);
+  border-radius: 9px;
+  background: linear-gradient(115deg, rgb(227 236 255 / 8%), transparent 72%), rgb(21 24 38 / 23%);
+}
+.brand-card-fields .agent-chat__brand-form-option-copy { grid-area: copy; gap: 1px; }
+.brand-card-fields .agent-chat__brand-form-option-copy strong { color: #f3f0fa; font-size: 13px; line-height: 1.45; }
+.brand-card-fields .agent-chat__brand-form-option-copy small { color: #d7d7e5; font-size: 11px; line-height: 1.4; }
+.brand-card-fields .agent-chat__brand-form-option-mark {
+  grid-area: mark;
+  margin: 0;
+  border-color: rgb(220 213 247 / 42%);
+  background: rgb(211 200 248 / 5%);
+}
+.brand-card-fields .agent-chat__brand-form-option.is-custom {
+  border-style: dashed;
+}
+
+@media (pointer: coarse) {
+  .brand-card-fields .agent-chat__brand-form-option { min-height: 44px; }
+}
+@media (hover: hover) {
+  .brand-card-fields .agent-chat__brand-form-option:is(:enabled, :has(input:enabled)):hover:not(.is-selected) {
+    background: rgb(221 231 255 / 13%);
+    border-color: rgb(228 236 255 / 40%);
+  }
+}
+:is(.brand-question-card, .question-card-dock) .brand-card-fields .agent-chat__brand-form-option.is-selected {
+  border: 1px solid rgb(206 202 255 / 68%);
+  background: rgb(175 165 235 / 20%);
+}
+.brand-card-fields .agent-chat__brand-form-option.is-selected .agent-chat__brand-form-option-mark {
+  background: #cec2f4;
+  border-color: #cec2f4;
+  color: #241e36;
+}
+.brand-card-fields .agent-chat__brand-form-custom-input { gap: 5px; margin: 5px 3px; }
+.brand-card-fields .agent-chat__brand-form-custom-input > span,
+.brand-card-fields .agent-chat__brand-form-custom-hint { color: #bcb7cc; font-size: 11px; }
+.brand-card-fields .agent-chat__brand-form-custom-input input {
+  padding: 9px 10px;
+  border: 1px solid var(--chat-glass-rim);
+  border-radius: 8px;
+  color: #f3f0fa;
+  background: rgb(12 13 25 / 45%);
+  font: inherit;
+  font-size: 14px;
+  touch-action: auto;
+  user-select: text;
+}
+.brand-card-fields .agent-chat__brand-form-custom-input input::placeholder { color: #aea8c0; }
+.brand-card-fields .agent-chat__decision-dock-field-error { color: #ffbcbf; }
+.brand-card-use-answer {
+  display: block;
+  margin: 7px 3px 0 auto;
+  padding: 6px 10px;
+  border: 1px solid var(--chat-glass-rim);
+  border-radius: 7px;
+  color: #f3edff;
+  background: rgb(190 176 235 / 15%);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.brand-card-use-answer:disabled { opacity: .48; cursor: default; }
+.brand-card-fields .agent-chat__brand-form-option:has(input:focus-visible),
+.brand-card-fields input[type="text"]:focus-visible {
+  outline: 2px solid #c3b7ec;
+  outline-offset: 1px;
+}
+.brand-deck-confirm svg { width: 15px; height: 15px; }
+.brand-deck-confirm { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 7px 12px; margin: 9px auto 0; font-size: 12px; font-weight: 600; border-radius: 7px; background: var(--brand); color: var(--text-inverse); }
+.brand-deck-confirm:disabled { background: transparent; color: var(--text-secondary); opacity: .74; cursor: default; }
+.brand-deck-error { color: var(--error); font-size: 12px; }
+.brand-deck-message :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .brand-question-card { --deck-drag-x: 0px; --deck-roll: 0deg; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .brand-deck-tray:not([data-swiping]) .brand-question-card { transition: transform 300ms cubic-bezier(.2,.7,.2,1); }
+}
+.brand-card-fields button.agent-chat__brand-form-option { font: inherit; text-align: start; color: inherit; }
+.brand-card-fields .agent-chat__brand-form-option-copy em {
+  margin-inline-start: 6px; color: #d6caee; font-size: 10px; line-height: 1.4; font-weight: 500; font-style: normal;
+}
+.brand-card-fields .agent-chat__brand-form-option:has(input[type="checkbox"]) .agent-chat__brand-form-option-mark { border-radius: 3px; }
+.brand-card-fields .agent-chat__brand-form-option:disabled { cursor: default; }
+.brand-card-fields .agent-chat__brand-form-option:focus-visible { outline: 2px solid #c3b7ec; outline-offset: 1px; }
+.question-option-arrow { grid-area: mark; width: 16px; height: 16px; color: #d7d7e5; }
+.question-card-actions { padding: 4px 9px 8px; }
+.question-card-actions > span { display: block; color: var(--text-secondary); font-size: 11px; }
+.question-card-actions .brand-deck-confirm { margin-block: 2px 0; }

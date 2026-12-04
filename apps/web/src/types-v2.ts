@@ -2723,6 +2723,7 @@ export interface ChatCapabilityActivityV2 extends CapabilityIdentityV2 {
   turn_id: string;
   /** The persisted workflow step, independent of the role executing it. */
   journey_stage?: string | null;
+  document_id?: string | null;
   status: "working" | "completed" | "failed" | "superseded";
   sequence: number;
   started_at: string;
@@ -3937,6 +3938,7 @@ export type AgentContinuationDeliveryStatusV2 =
 
 export interface AgentCanvasContinuationV2 {
   continuation_id: string;
+  operation?: string | null;
   delivery_status: AgentContinuationDeliveryStatusV2;
   attempt_count: number;
   next_attempt_at: string | null;

@@ -3587,7 +3587,7 @@ function normalizeChatProposalCardV2(value: unknown, path: string): ChatProposal
 function normalizeChatCapabilityActivityV2(value: unknown, path: string): ChatCapabilityActivityV2 {
   const record = expectRecord(value, path);
   forbidUnknownFields(record, [
-    "item_type", "activity_id", "turn_id", "journey_stage", "capability_id", "capability_display_name", "operation", "status",
+    "item_type", "activity_id", "turn_id", "journey_stage", "document_id", "capability_id", "capability_display_name", "operation", "status",
     "sequence", "started_at", "finished_at", "message", "error_code", "elapsed_ms", "attempt_stage",
     "retryable", "validation_paths", "operation_policy_id", "suggested_actions", "completion_mode", "warning_code",
     "actionable_failure",
@@ -3604,6 +3604,9 @@ function normalizeChatCapabilityActivityV2(value: unknown, path: string): ChatCa
     turn_id: expectNonEmptyString(record.turn_id, `${path}.turn_id`),
     ...(record.journey_stage == null ? {} : {
       journey_stage: expectNonEmptyString(record.journey_stage, `${path}.journey_stage`),
+    }),
+    ...(record.document_id == null ? {} : {
+      document_id: expectNonEmptyString(record.document_id, `${path}.document_id`),
     }),
     capability_id: expectLiteral(record.capability_id, AGENT_CAPABILITY_IDS, `${path}.capability_id`),
     capability_display_name: expectNonEmptyString(
@@ -3960,6 +3963,7 @@ function normalizeAgentCanvasContinuationV2(
   const deliveryStatus = record.delivery_status ?? record.status;
   return {
     continuation_id: expectNonEmptyString(record.continuation_id, `${path}.continuation_id`),
+    operation: nullableStringWithDefault(record.operation, `${path}.operation`),
     delivery_status: expectLiteral(
       deliveryStatus,
       new Set<AgentCanvasContinuationV2["delivery_status"]>([
@@ -4345,6 +4349,9 @@ export function normalizeAgentCanvasChatTimelineV2(
           capability_display_name: capabilityDisplayName,
           ...(entry.metadata.journey_stage == null ? {} : {
             journey_stage: expectNonEmptyString(entry.metadata.journey_stage, `${path}.items.metadata.journey_stage`),
+          }),
+          ...(entry.metadata.document_id == null ? {} : {
+            document_id: expectNonEmptyString(entry.metadata.document_id, `${path}.items.metadata.document_id`),
           }),
           status,
           sequence: entry.sequence_no,

@@ -31,12 +31,9 @@ describe("AgentCanvasPage chrome", () => {
       "utf8",
     );
 
-    expect(canvasCss).toMatch(
-      /\.agent-canvas-toolbar \{[\s\S]*?color: #dedede;[\s\S]*?background: #151515;[\s\S]*?border: 1px solid #353535;/,
-    );
-    expect(canvasCss).toMatch(
-      /\.agent-canvas-toolbar__run \{[\s\S]*?color: #111 !important;[\s\S]*?background: #e7e7e7 !important;/,
-    );
+    expect(canvasCss).toContain("--workflow-shell: #121212");
+    expect(canvasCss).toMatch(/\.agent-canvas-board \{[^}]*background: var\(--workflow-board\)/);
+    expect(canvasCss).toMatch(/\.workflow-rail \{[^}]*grid-area: rail/);
     expect(canvasCss).toMatch(
       /\.agent-canvas-node-picker \{[\s\S]*?background: #1d1d1d;[\s\S]*?border: 1px solid #3a3a3a;/,
     );
@@ -99,19 +96,10 @@ describe("AgentCanvasPage chrome", () => {
     expect(canvasCss).not.toContain("var(--topbar-height) - 16px");
   });
 
-  it("tracks responsive content padding without horizontal overflow or a mobile gap", () => {
-    const baseCss = readFileSync(resolve(process.cwd(), "src/styles/base.css"), "utf8");
-    const canvasCss = readFileSync(
-      resolve(process.cwd(), "src/features/agent-canvas/agent-canvas-page.css"),
-      "utf8",
-    );
-
-    expect(canvasCss).toMatch(
-      /@media \(max-width: 900px\)[\s\S]*?\.agent-canvas-page,[\s\S]*?\.agent-canvas-state[\s\S]*?margin: 0 -18px -48px -80px;/,
-    );
-    expect(baseCss).toMatch(
-      /@media \(max-width: 620px\)[\s\S]*?:root \{[\s\S]*?--topbar-height: 64px;/,
-    );
+  it("anchors the conversation drawer to the full board without allocating it a canvas column", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/features/agent-canvas/agent-canvas-page.css"), "utf8");
+    expect(css).toContain('grid-template: "rail board"');
+    expect(css).toMatch(/\.agent-canvas-page > \.agent-chat-drawer-viewport\s*\{[^}]*grid-area: board;[^}]*position: absolute;[^}]*inset: 0;/);
   });
 
   it("keeps backend edges selectable and animates only the selected monochrome dash", () => {

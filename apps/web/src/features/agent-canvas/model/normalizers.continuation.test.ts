@@ -44,6 +44,7 @@ describe("continuation runtime wait metadata", () => {
     expect(timelineWith(fields).continuations[0]).toMatchObject({
       continuation_id: "continuation-1",
       delivery_status: "completed",
+      operation: "next_action",
       attempt_count: 0,
     });
   });

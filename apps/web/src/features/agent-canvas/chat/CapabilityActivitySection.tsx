@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useUiLocale } from "../../../i18n/locale.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import type { UiMessageKey } from "../../../i18n/uiMessages.ts";
@@ -8,6 +8,7 @@ import type {
   ChatCapabilityActivityV2,
 } from "../../../types-v2.ts";
 import { AgentCapabilityIdentity } from "./AgentCapabilityIdentity.tsx";
+import { ScriptCheckpointDisclosure } from "./ScriptCheckpointDisclosure.tsx";
 import {
   activityActionableFailure,
   canRetryFailureInScope,
@@ -100,6 +101,7 @@ export function formatActivityDuration(elapsedMs: number | null): string | null 
 
 export function CapabilityActivityRow({
   activity,
+  readCheckpoint,
   displayName = activity.capability_display_name,
   turn,
   retrying = false,
@@ -108,6 +110,7 @@ export function CapabilityActivityRow({
   onReviseRequest,
 }: {
   activity: ChatCapabilityActivityV2;
+  readCheckpoint?: (documentId: string, stage: string) => Promise<string>;
   displayName?: string;
   turn?: AgentCanvasChatTurnV2 | null;
   retrying?: boolean;
@@ -131,6 +134,7 @@ export function CapabilityActivityRow({
   const stage = activityStageLabel(activity, turn, retrying);
   const stageLabel = completionMessage ? null : t(stage);
   const duration = formatActivityDuration(activity.elapsed_ms);
+  const { document_id: documentId, journey_stage: journeyStage } = activity;
   const rawBody = activity.presentation_text
     ?? (activity.status === "superseded"
       ? `${activity.capability_display_name} was superseded by later progress`
@@ -149,23 +153,19 @@ export function CapabilityActivityRow({
     || activity.status === "failed"
     || fallbackWarning;
 
-  return (
-    <section
-      className={`agent-chat__activity is-${activity.status}${compact ? " is-compact" : ""}`}
-      role="status"
-      aria-label={completionMessage ? name : locale.startsWith("zh") ? `${name} ${stageLabel}` : activityAriaLabel(name, stage)}
-    >
+  function renderHeader(label: ReactNode) {
+    return (
       <header className="agent-chat__activity-header">
         {compact ? (
           <div className="agent-chat__compact-capability-heading">
-            <strong>{name}</strong>
+            <strong>{label}</strong>
             {stageLabel ? <> <span>{stageLabel}</span></> : null}
           </div>
         ) : (
           <AgentCapabilityIdentity
             capabilityId={activity.capability_id}
             displayName={displayName}
-            label={name}
+            label={label}
             detail={stageLabel}
             motionState={resolveAgentRoleMotionState({
               status: activity.status,
@@ -176,6 +176,23 @@ export function CapabilityActivityRow({
         )}
         {duration ? <time>{duration}</time> : null}
       </header>
+    );
+  }
+
+  return (
+    <section
+      className={`agent-chat__activity is-${activity.status}${compact ? " is-compact" : ""}`}
+      role="status"
+      aria-label={completionMessage ? name : locale.startsWith("zh") ? `${name} ${stageLabel}` : activityAriaLabel(name, stage)}
+    >
+      {completionMessage && readCheckpoint && documentId && journeyStage ? (
+        <ScriptCheckpointDisclosure
+          key={`${documentId}:${journeyStage}`}
+          loadText={() => readCheckpoint(documentId, journeyStage)}
+          name={name}
+          renderHeader={renderHeader}
+        />
+      ) : renderHeader(name)}
       {hasActivityContent ? (
         <div className="agent-chat__activity-content">
           {body ? <p>{body}</p> : null}

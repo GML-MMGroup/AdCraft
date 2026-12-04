@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
 import type { RouteName } from "../types";
@@ -12,6 +12,8 @@ import {
   V2_AUTHORING_CONFLICT_RESOLVED_EVENT,
   type V2AuthoringConflictResolution,
 } from "../api/v2AuthoringConflictEvents.ts";
+import { useOptionalApp } from "../AppContextValue";
+import { useTranslation } from "../i18n/useTranslation";
 import { LanguageSwitcher } from "./LanguageSwitcher.tsx";
 import { useLocale, localeText } from "../i18n/locale.tsx";
 
@@ -109,10 +111,11 @@ export function Layout({ children, workflowControls }: LayoutProps) {
         <header className="topbar">
           <Link className="brand" to="/" aria-label="AdCraft home" onClick={closeAccountMenu}>
             <picture className="brand-picture">
-              <source media="(max-width: 620px)" srcSet="/brand/adcraft-icon.webp" />
+              <source media={isWorkflowRoute ? "all" : "(max-width: 620px)"} srcSet="/brand/adcraft-icon.webp" />
               <img className="brand-logo" src="/brand/adcraft-logo-wordmark.webp" alt="AdCraft" />
             </picture>
           </Link>
+          {isWorkflowRoute && <WorkflowProjectTitle />}
           <div className={`api-chip ${badgeState === "online" ? "is-online" : badgeState === "offline" || badgeState === "unconfigured" ? "is-offline" : badgeState === "partial" ? "is-partial" : ""}`} title={badgeTitle}>
             {badgeLabel}
           </div>
@@ -131,24 +134,28 @@ export function Layout({ children, workflowControls }: LayoutProps) {
           <div className="top-actions">
             {workflowControls}
             <LanguageSwitcher />
-            <Link className="ghost-btn" to="/?guide=1" onClick={closeAccountMenu}>
-              <TutorialIcon />
-              <span>{labels.tutorial}</span>
-            </Link>
-            <button
-              className="avatar-btn"
-              aria-label={labels.account.menu}
-              aria-expanded={accountOpen}
-              onClick={() => setAccountOpen((value) => !value)}
-            >
-              A
-            </button>
-            <div className={`account-menu ${accountOpen ? "is-open" : ""}`}>
-              <Link to="/projects" onClick={closeAccountMenu}>{labels.account.allProjects}</Link>
-              <Link to="/assets" onClick={closeAccountMenu}>{labels.account.myAssets}</Link>
-              <Link to="/api-space" onClick={closeAccountMenu}>{labels.account.apiSpace}</Link>
-              <button type="button" onClick={signOutDemo}>{labels.account.signOut}</button>
-            </div>
+            {!isWorkflowRoute && (
+              <>
+                <Link className="ghost-btn" to="/?guide=1" onClick={closeAccountMenu}>
+                  <TutorialIcon />
+                  <span>{labels.tutorial}</span>
+                </Link>
+                <button
+                  className="avatar-btn"
+                  aria-label={labels.account.menu}
+                  aria-expanded={accountOpen}
+                  onClick={() => setAccountOpen((value) => !value)}
+                >
+                  A
+                </button>
+                <div className={`account-menu ${accountOpen ? "is-open" : ""}`}>
+                  <Link to="/projects" onClick={closeAccountMenu}>{labels.account.allProjects}</Link>
+                  <Link to="/assets" onClick={closeAccountMenu}>{labels.account.myAssets}</Link>
+                  <Link to="/api-space" onClick={closeAccountMenu}>{labels.account.apiSpace}</Link>
+                  <button type="button" onClick={signOutDemo}>{labels.account.signOut}</button>
+                </div>
+              </>
+            )}
           </div>
         </header>
 
@@ -158,6 +165,14 @@ export function Layout({ children, workflowControls }: LayoutProps) {
       </div>
     </>
   );
+}
+
+function WorkflowProjectTitle() {
+  const app = useOptionalApp();
+  const t = useTranslation();
+  const project = app?.savedProjects.find(item => item.project_id === app.activeProjectId);
+  const name = project?.name && project.name !== "Untitled Project" ? project.name : t("Untitled Project");
+  return <span className="workflow-project-title" title={name}>{name}</span>;
 }
 
 export function LayoutRoute() {
@@ -194,9 +209,10 @@ function routePath(route: Exclude<RouteName, "api-space">) {
 }
 
 
-export function PrimaryNavigation({ clearGlass = true, placement = "global" }: {
+export function PrimaryNavigation({ clearGlass = true, placement = "global", assetsItem }: {
   clearGlass?: boolean;
-  placement?: "global" | "brand";
+  placement?: "global" | "workflow";
+  assetsItem?: ReactNode;
 }) {
   const { locale } = useLocale();
   const labels = locale === "zh-CN" ? localeText.zh : localeText.en;
@@ -211,8 +227,10 @@ export function PrimaryNavigation({ clearGlass = true, placement = "global" }: {
     label: navLabels[item.route] ?? item.label,
   }));
   return (
-<nav className={`floating-rail${placement === "brand" ? " floating-rail--brand" : " floating-rail--global"}${clearGlass ? " floating-rail--clear-glass" : ""}`} aria-label="Primary navigation">
-        {localizedItems.map((item) => (
+<nav className={`floating-rail${placement === "workflow" ? " floating-rail--workflow" : " floating-rail--global"}${clearGlass ? " floating-rail--clear-glass" : ""}`} aria-label="Primary navigation">
+        {localizedItems.map((item) => item.route === "assets" && assetsItem ? (
+          <Fragment key={item.route}>{assetsItem}</Fragment>
+        ) : (
           <NavLink
             key={item.route}
             className={({ isActive }) => `rail-item${clearGlass ? " clear-glass-control" : ""} ${isActive ? "is-active" : ""}`}

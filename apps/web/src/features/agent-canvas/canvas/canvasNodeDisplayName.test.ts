@@ -24,6 +24,13 @@ describe("canvasNodeDisplayName", () => {
     }
   });
 
+  it("shows the selected character's name with its number and phase", () => {
+    const source = node("character", { occurrence_id: "character-1", character_phase: "turnaround" });
+    source.execution_mode = "source_only";
+    source.structured_content = { subject_identity: "小宇" };
+    expect(canvasNodeDisplayName(source, zh)).toBe("小宇 · 角色 1 · 三视图");
+  });
+
   it("preserves character numbers when a sibling is deleted, nodes move, or generation is retried", () => {
     const third = node("character", { occurrence_id: "character-3", character_phase: "main" });
     const first = node("character", { occurrence_id: "character-1", character_phase: "main" });
