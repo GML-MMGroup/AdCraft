@@ -33,6 +33,8 @@ https://github.com/user-attachments/assets/87cb7ef2-9d69-40c9-b310-6c3c3b2cc066
 
 ## 📰 News
 
+- **[2026-12-03]** 🏠 Added the AdCraft landing page, where you can browse the ad showcase, start a new project, or resume an existing one.
+- **[2026-11-29]** ✂️ Edit your ad in the integrated Cutia timeline, reorder and trim shots, adjust subtitles, and add the exported video to the canvas.
 - **[2026-10-16]** 🎬 Brand Professional mode is now live.
 - **[2026-09-16]** ⚙️ Improved the deployment workflow and creation pipeline stability.
 - **[2026-08-28]** ✨ Added Style Skill capabilities and optimized Agent conversation node generation.
