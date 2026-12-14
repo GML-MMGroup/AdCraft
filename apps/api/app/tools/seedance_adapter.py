@@ -153,6 +153,8 @@ def _seedance_manifest_content_item(item: SeedanceMediaInputV1) -> dict[str, Any
 
 
 def _seedance_wire_role(item: SeedanceMediaInputV1) -> str:
+    if item.media_type == "video":
+        return "reference_video"
     return "reference_image" if item.media_type == "image" else item.input_role
 
 

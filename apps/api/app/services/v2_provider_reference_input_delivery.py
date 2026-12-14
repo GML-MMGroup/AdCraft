@@ -5,7 +5,7 @@ import base64
 import hashlib
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from collections.abc import Mapping
 
 from pydantic import BaseModel, Field, ValidationError
@@ -936,6 +936,15 @@ class V2ProviderReferenceInputDeliveryService:
             _first_mapping_string(metadata, "public_url")
             or input_snapshot.access_descriptor.media_url
         )
+        base_url = self._settings.provider_asset_public_base_url
+        if (
+            input_snapshot.media_type == "video"
+            and base_url
+            and not is_provider_compatible_public_url(public_url or "")
+        ):
+            asset_id = quote(version.asset_id, safe="")
+            version_id = quote(version.version_id, safe="")
+            public_url = f"{base_url.rstrip('/')}/api/v2/assets/{asset_id}/content?v={version_id}"
         url_input_type = f"{input_snapshot.media_type}_url"
         if (
             public_url

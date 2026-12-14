@@ -197,6 +197,7 @@ class Settings:
     v2_provider_rate_limit_reduced_image_jobs: int = 2
     v2_provider_rate_limit_reduced_video_jobs: int = 1
     seedance_25_storyboard_reference_max_dimension: int = 320
+    provider_asset_public_base_url: str | None = None
     v2_provider_reference_max_data_url_bytes: int = 4 * 1024 * 1024
     v2_provider_reference_total_data_url_bytes: int = 8 * 1024 * 1024
     v2_recommended_catalog_root: Path = Path("assets/catalogs/recommended")
@@ -508,6 +509,7 @@ class Settings:
                 cls.v2_provider_rate_limit_reduced_video_jobs,
             ),
             seedance_25_storyboard_reference_max_dimension=_read_seedance_25_storyboard_dimension(),
+            provider_asset_public_base_url=os.getenv("PROVIDER_ASSET_PUBLIC_BASE_URL") or None,
             v2_provider_reference_max_data_url_bytes=_read_int(
                 "V2_PROVIDER_REFERENCE_MAX_DATA_URL_BYTES",
                 cls.v2_provider_reference_max_data_url_bytes,
