@@ -19,6 +19,7 @@ from app.schemas.agent_canvas import (
 from app.services.agent_canvas_assets import AgentCanvasAssetService
 from app.services.agent_canvas_bindings import AgentCanvasBindingService
 from app.services.agent_canvas_nodes import AgentCanvasNodeService
+from app.services.agent_trace import V2AgentTraceWriter
 from app.services.canvas_remake import (
     MatchPlan,
     digest,
@@ -139,10 +140,7 @@ class RemakePreparation:
         }
         claimed = self.save(node, state, generation_prompt=None)
         try:
-            duration, aspect, times, plan = self.analyze(
-                items, node.summary_prompt or "", request.locale
-            )
-            validate_observations(plan, images=len(items) - 1, frames=len(times), duration=duration)
+            duration, aspect, times, plan = self.analyze_node(claimed, items, request.locale)
             if media_identity(self.references(claimed)) != inputs:
                 raise failure("remake_changed", "The connected references changed during analysis.")
             state = {
@@ -201,6 +199,45 @@ class RemakePreparation:
             generation_prompt=prompt,
             **fields,
         )
+
+    def analyze_node(
+        self, node: CanvasNodeV2, items: list[ResolvedMediaInputSnapshotV2], locale: str
+    ) -> tuple[float, str, list[float], MatchPlan]:
+        started = datetime.now(timezone.utc)
+        trace = V2AgentTraceWriter(self.settings.media_data_dir, node.workflow_id)
+        error_code = "remake_analysis_failed"
+        output = None
+        try:
+            duration, aspect, times, plan = self.analyze(items, node.summary_prompt or "", locale)
+            validate_observations(plan, images=len(items) - 1, frames=len(times), duration=duration)
+            output = {"frame_times": times, "plan": plan.model_dump(mode="json")}
+            error_code = None
+            return duration, aspect, times, plan
+        except V2PersistenceError as exc:
+            error_code = exc.code
+            raise
+        finally:
+            finished = datetime.now(timezone.utc)
+            trace.append(
+                agent="video_agent",
+                model=VISION_MODEL,
+                prompt=node.summary_prompt or "",
+                output=output,
+                error=error_code,
+                started_at=started,
+                finished_at=finished,
+                duration_ms=round((finished - started).total_seconds() * 1000),
+                metadata={
+                    "trace_role": "skill",
+                    "core_agent": "video_agent",
+                    "skill_id": "viral-product-remake",
+                    "skill_name": "Viral Video Remake",
+                    "skill_source_path": "agent/video-skills/viral-product-remake/1.0.0/references/video.md",
+                    "node_id": node.node_id,
+                    "inputs": media_identity(items),
+                    "response_locale": locale,
+                },
+            )
 
     def analyze(
         self, items: list[ResolvedMediaInputSnapshotV2], direction: str, locale: str
