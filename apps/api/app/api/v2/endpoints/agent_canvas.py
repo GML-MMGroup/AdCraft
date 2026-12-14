@@ -31,6 +31,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, StreamingResponse
 
 from app.services.agent_runtime_recovery import require_agent_runtime_ready
+from app.services.canvas_remake_preparation import PrepareRemake, RemakePreparation
 from app.services.agent_canvas_run_preflight import AgentCanvasRunPreflight
 from app.services.local_runtime_statistics import LocalRuntimeStatisticsService
 from app.services.project_permanent_deletion import ProjectPermanentDeletionService
@@ -1474,7 +1475,7 @@ def create_agent_canvas_runtime(
         runtime_repository,
         event_repository,
         run_snapshots=run_snapshots,
-        eligibility_validator=AgentCanvasRunPreflight(model_resolution).validate,
+        eligibility_validator=AgentCanvasRunPreflight(model_resolution, binding_service).validate,
         blank_prompt_eligibility_validator=lambda node: _validate_reference_only_run(
             node,
             bindings=binding_service,
@@ -2550,6 +2551,63 @@ def get_node(
         return runtime.editing_responses.project_snapshot_node(workflow, node)
     except V2PersistenceError as error:
         raise _persistence_http_error(error) from error
+
+
+def get_remake_preparation(
+    runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RemakePreparation:
+    return RemakePreparation(
+        settings,
+        runtime.assets,
+        runtime.bindings,
+        runtime.nodes,
+        ProviderModelCatalogService(ProviderModelRepository(runtime.database)),
+    )
+
+
+@router.post("/workflows/{workflow_id}/nodes/{node_id}/remake", response_model=CanvasNodeV2)
+def prepare_remake(
+    workflow_id: str,
+    node_id: str,
+    request: PrepareRemake,
+    response: Response,
+    runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
+    preparation: Annotated[RemakePreparation, Depends(get_remake_preparation)],
+) -> CanvasNodeV2:
+    try:
+        node = preparation.prepare(runtime.workflows.get_node(workflow_id, node_id), request)
+        response.headers["ETag"] = workflow_etag(
+            workflow_id, runtime.workflows.get_workflow(workflow_id).revision
+        )
+        return node
+    except V2PersistenceError as error:
+        raise _persistence_http_error(error) from error
+
+
+@router.get(
+    "/workflows/{workflow_id}/nodes/{node_id}/remake/{plan_id}/frames/{frame}",
+    response_class=Response,
+)
+def preview_remake_frame(
+    workflow_id: str,
+    node_id: str,
+    plan_id: str,
+    frame: int,
+    runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
+    preparation: Annotated[RemakePreparation, Depends(get_remake_preparation)],
+) -> Response:
+    try:
+        data = preparation.preview(runtime.workflows.get_node(workflow_id, node_id), plan_id, frame)
+        return Response(
+            data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=300"}
+        )
+    except V2PersistenceError as error:
+        raise _persistence_http_error(error) from error
+    except ValueError as error:
+        raise _http_error(
+            "remake_inputs_invalid", 422, "The source frame could not be decoded."
+        ) from error
 
 
 @router.patch(
@@ -4464,6 +4522,13 @@ def local_runtime_statistics(
 
 def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
     status_code = {
+        "remake_inputs_invalid": 422,
+        "remake_choice_invalid": 422,
+        "remake_busy": 409,
+        "remake_changed": 409,
+        "remake_not_ready": 409,
+        "remake_vision_unavailable": 503,
+        "remake_analysis_failed": 502,
         "brand_skill_selection_required": 409,
         "brand_skill_selection_invalid": 422,
         "brand_stage_action_mismatch": 409,
