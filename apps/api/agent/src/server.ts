@@ -1,4 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
+import { matchRemake } from "./remake-vision.js";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import type {
@@ -162,6 +163,27 @@ export function createAgentRuntimeServer(options: ServerOptions) {
         pi_version: "0.81.1",
         active_runs: activeRuns.size,
       });
+      return;
+    }
+    if (incoming.method === "POST" && url.pathname === "/internal/v1/remake-vision") {
+      if (options.mode !== "real" || activeRuns.size >= maxConcurrentRuns) {
+        json(response, 503, { code: "remake_vision_unavailable" });
+        return;
+      }
+      const controller = new AbortController();
+      const id = "remake-" + randomUUID();
+      activeRuns.set(id, { controller });
+      const timeout = setTimeout(() => controller.abort(), 110000);
+      response.on("close", () => controller.abort());
+      try {
+        const result = await matchRemake(await readJson(incoming, maxRequestBytes), controller.signal);
+        json(response, 200, result);
+      } catch {
+        if (!response.destroyed) json(response, 502, { code: "remake_vision_failed" });
+      } finally {
+        clearTimeout(timeout);
+        activeRuns.delete(id);
+      }
       return;
     }
     if (incoming.method === "POST" && url.pathname === "/internal/v1/agent-runs") {

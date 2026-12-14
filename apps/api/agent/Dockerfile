@@ -21,6 +21,7 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/skills ./skills
 COPY --from=build /app/src/generated/*.json ./dist/src/generated/
 COPY --from=build /app/skills ./dist/skills
+COPY agent/video-skills/viral-product-remake ./dist/video-skills/viral-product-remake
 ENV AGENT_RUNTIME_HOST=0.0.0.0 NODE_ENV=production
 EXPOSE 8765
 CMD ["node", "dist/src/main.js"]
