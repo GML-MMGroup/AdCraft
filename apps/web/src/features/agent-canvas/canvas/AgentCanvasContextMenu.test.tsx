@@ -41,6 +41,8 @@ describe("AgentCanvasContextMenu", () => {
     expect(screen.queryByRole("menuitem", { name: "Add Image node" })).toBeNull();
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Add node" }));
+    const editing = screen.getByRole("menuitem", { name: "Add Editing node" });
+    expect(editing.querySelector(".agent-canvas-node-icon")?.getAttribute("data-icon-source")).toBe("/imgs/node-icons/scissors.svg");
     fireEvent.click(screen.getByRole("menuitem", { name: "Add Script node" }));
 
     expect(onCreateNode).toHaveBeenCalledWith("script", { x: 84, y: 132 });

@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath, URL } from "node:url";
 import react from "@vitejs/plugin-react";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { API_METADATA_CACHE_CONTROL, isVersionedAgentIconRequest, isVersionedAssetContentRequest, mediaCacheControl, VERSIONED_AGENT_ICON_CACHE_CONTROL } from "./mediaCachePolicy";
 import { resolveBackendOrigin } from "./src/config/devServer.ts";
 import { agentRoleRetryPlugin } from "./agentRoleRetryPlugin.ts";
@@ -11,11 +11,18 @@ const FRONTEND_PORT = 5189;
 const BACKEND_ORIGIN = resolveBackendOrigin(process.env.BACKEND_ORIGIN);
 
 type ProxyWithResponseEvents = {
-  on(event: "proxyRes", listener: (proxyResponse: IncomingMessage, request: IncomingMessage) => void): void;
+  on(event: "proxyRes", listener: (proxyResponse: IncomingMessage, request: IncomingMessage, response: ServerResponse) => void): void;
 };
 
 function configureApiMetadataProxy(proxy: ProxyWithResponseEvents) {
-  proxy.on("proxyRes", (proxyResponse, request) => {
+  proxy.on("proxyRes", (proxyResponse, request, response) => {
+    if (proxyResponse.headers["content-type"]?.startsWith("text/event-stream")) {
+      // An interrupted upstream stream closes without 'end'. Finish the browser
+      // response too so EventSource can reconnect and replay missed events.
+      proxyResponse.once("close", () => {
+        if (!proxyResponse.complete && !response.destroyed && !response.writableEnded) response.end();
+      });
+    }
     if (isVersionedAssetContentRequest(request.url ?? "")) {
       proxyResponse.headers["cache-control"] = mediaCacheControl(request.url ?? "");
       delete proxyResponse.headers.pragma;

@@ -1,4 +1,4 @@
-import { translateUi, type MessageValues, type UiMessageKey } from "../../../i18n/uiMessages.ts";
+import { translateUi, uiMessages, type MessageValues, type UiMessageKey } from "../../../i18n/uiMessages.ts";
 import type { CanvasNodeV2 } from "../../../types-v2.ts";
 import { canvasNodeIdentity } from "./canvasNodeIdentity.ts";
 import { projectCharacterNodePresentation } from "./characterNodePresentation.ts";
@@ -9,6 +9,22 @@ const english: Translate = (key, values) => translateUi("en-US", key, values);
 
 /** Labels use persisted creative identity, never canvas position, array order, or run state. */
 export function canvasNodeDisplayName(node: CanvasNodeV2, t: Translate = english): string {
+  // The remake dialog persists the title in the locale used to create the node.
+  if (node.creative_role === "general_video"
+    && (node.title === "Remake a video" || node.title === uiMessages["Remake a video"])) {
+    return t("Remake a video");
+  }
+  if (node.creative_role === "general_video") {
+    const { remake_index: index, remake_count: count, remake_source: source } = node.structured_content ?? {};
+    if (typeof index === "number" && typeof count === "number" && Number.isSafeInteger(index)
+      && Number.isSafeInteger(count) && index >= 0 && index < count) {
+      return t(source ? "Reference {index}/{count}" : "Remake {index}/{count}", { index: index + 1, count });
+    }
+    if (node.title === "Final video" && node.metadata?.source_export_id) return t("Final video");
+  }
+  if (node.creative_role === "editing" && (node.title === "Assemble remake" || node.title === uiMessages["Assemble remake"])) {
+    return t("Assemble remake");
+  }
   const number = canvasNodeIdentity(node)?.number ?? null;
   const character = projectCharacterNodePresentation(node);
   if (character) {

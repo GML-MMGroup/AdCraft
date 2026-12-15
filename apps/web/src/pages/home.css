@@ -191,6 +191,18 @@
   }
 }
 
+.home-product-hero__remake {
+  pointer-events: auto;
+  min-height: 44px;
+  padding: 0 14px;
+  margin-inline-start: 8px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
 .home-product-hero__create-stage {
   width: fit-content;
   margin: 0 auto;

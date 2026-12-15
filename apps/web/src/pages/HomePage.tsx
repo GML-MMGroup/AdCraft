@@ -55,6 +55,7 @@ export function HomePage({ navigate }: { navigate: AppNavigate }) {
       )}
       interactions={{
         createProject: () => void createProject(),
+        openRemake: () => navigate("workflow", { state: { startNewProject: true, openVideoRemake: true } }),
         openPreview: () => setModalOpen(true),
         closePreview: () => setModalOpen(false),
       }}

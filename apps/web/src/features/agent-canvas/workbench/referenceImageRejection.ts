@@ -3,7 +3,7 @@ import type { AgentCanvasWorkflowV2, ProviderResolvedMediaInputAuditV2 } from ".
 export const REFERENCE_IMAGE_REJECTION_MESSAGE = "The provider flagged a reference image as possibly containing a real person. The provider may be mistaken; you can retry a few times.";
 export const REFERENCE_IMAGE_REJECTION_LABEL = "Reference image flagged by the provider as possibly containing a real person";
 
-export function referenceImageRejection(message: string): { contentIndex: number | null } | null {
+export function referencePrivacyRejection(message: string): { mediaType: "video" | "image"; contentIndex: number | null } | null {
   // Never classify text from the user's submitted prompt as a provider error.
   const detail = message.split(/\r?\npayload=/, 1)[0] ?? "";
   const responseBody = detail.match(/^response_body=(.+)$/m)?.[1];
@@ -13,15 +13,17 @@ export function referenceImageRejection(message: string): { contentIndex: number
       error?: { code?: unknown; message?: unknown; param?: unknown };
     }).error;
     if (typeof error?.code !== "string" || !error.code.endsWith(".PrivacyInformation")
-      || typeof error.message !== "string" || !/input image.*may contain real person/i.test(error.message)) return null;
+      || typeof error.message !== "string") return null;
+    const mediaType = /input (image|video)\b.*may contain (?:a )?real person/i.exec(error.message)?.[1]?.toLowerCase();
+    if (mediaType !== "image" && mediaType !== "video") return null;
     const param = typeof error.param === "string" ? error.param : "";
     const index = /^content\[(\d+)\]$/.exec(param)?.[1]
-      ?? /input image\s+['"]?content\[(\d+)\]/i.exec(error.message)?.[1];
+      ?? /input (?:image|video)\s+['"]?content\[(\d+)\]/i.exec(error.message)?.[1];
     // Seedance sends one text item, followed by the resolved media inputs.
     // Other providers need their own request-order mapping before highlighting.
     const contentIndex = /^provider=volcengine\s*$/m.test(detail) && index !== undefined
       && Number.isSafeInteger(Number(index)) ? Number(index) : null;
-    return { contentIndex };
+    return { mediaType, contentIndex };
   } catch {
     return null;
   }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { agentCanvasApi, isV2ApiError } from "../../../api/agentCanvasApi.ts";
 import { createOperationKey } from "../../../api/operationKey.ts";
@@ -19,6 +19,7 @@ import {
   normalizeProjectAssetSummaryV2,
 } from "../model/normalizers.ts";
 import { isSourceOnlyNode } from "../model/nodeExecutionMode.ts";
+import { nodeRunActivity } from "../model/nodeRunActivity.ts";
 import { runnableDraftParameterMigrations } from "../model/providerModels.ts";
 import { AGENT_CANVAS_SSE_EVENT_TYPES } from "./eventTypes.ts";
 import {
@@ -39,6 +40,12 @@ import {
 } from "./runtimeRefreshIdentity.ts";
 
 const NON_TERMINAL_RUNTIME_REFRESH_WINDOW_MS = 120;
+const ACTIVE_RUN_CHECK_INTERVAL_MS = 5_000;
+
+function runtimeHasActiveWork(snapshot: CanvasRuntimeSnapshotV2) {
+  return Boolean(snapshot.active_execution_id || snapshot.working_node_ids.length
+    || snapshot.queued_node_ids.length || snapshot.waiting_node_ids.length);
+}
 
 type RuntimeCallbacks = {
   applyWorkflow: (workflow: AgentCanvasWorkflowV2) => void;
@@ -231,15 +238,46 @@ export function useAgentCanvasRuntime(
     terminalReconcileTimersRef.current.set(key, timer);
   }, [refreshRuntime, refreshWorkflow]);
 
-  useEffect(() => {
-    if (!awaitingAcknowledgement) return;
-    // A delayed/lost SSE event must not leave local Run feedback stuck forever.
-    const timer = window.setInterval(() => {
-      void refreshRuntime();
+  // An acknowledged run can still miss its terminal event on a silent SSE connection.
+  const hasActiveRun = Boolean(workflow?.nodes.some(nodeRunActivity)
+    || (runtime?.workflow_id === workflowId && runtimeHasActiveWork(runtime)));
+  const syncRunOutputs = useEffectEvent((snapshot: CanvasRuntimeSnapshotV2 | null) => {
+    // The stream can start after one clip finished but before the rest of the batch.
+    // Fetch the workflow (including assets) if the canvas missed a result.
+    if (!snapshot || !runtimeHasActiveWork(snapshot) || snapshot.events_cursor > cursorRef.current
+      || workflow?.nodes.some(node => nodeRunActivity(node) && (
+        snapshot.ready_node_ids.includes(node.node_id) || snapshot.failed_node_ids.includes(node.node_id)
+      ))) {
       void refreshWorkflow();
-    }, 2_000);
-    return () => window.clearInterval(timer);
-  }, [awaitingAcknowledgement, refreshRuntime, refreshWorkflow]);
+    }
+  });
+  useEffect(() => {
+    if (!awaitingAcknowledgement && !hasActiveRun) return;
+    let cancelled = false;
+    const checkRun = async () => {
+      if (runtimeRefreshRef.current || workflowRefreshRef.current) return;
+      if (awaitingAcknowledgement) {
+        void refreshRuntime();
+        void refreshWorkflow();
+        return;
+      }
+      const snapshot = await refreshRuntime();
+      if (cancelled || activeWorkflowIdRef.current !== workflowId) return;
+      syncRunOutputs(snapshot);
+    };
+    const onVisible = () => {
+      if (!document.hidden) void checkRun();
+    };
+    const timer = window.setInterval(checkRun, awaitingAcknowledgement ? 2_000 : ACTIVE_RUN_CHECK_INTERVAL_MS);
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", checkRun);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", checkRun);
+    };
+  }, [awaitingAcknowledgement, hasActiveRun, refreshRuntime, refreshWorkflow, workflowId]);
 
   const refreshAssets = useCallback(async (event?: CanvasRuntimeEventV2) => {
     if (!workflowId) return;
@@ -577,6 +615,28 @@ export function useAgentCanvasRuntime(
     }
   }, [refreshRuntime, t, workflow, workflowId]);
 
+  const runRemakeBatch = useCallback(async (nodes: CanvasNodeV2[], operationId: string) => {
+    if (!workflowId || !nodes.length) throw new Error("No active Agent Canvas workflow.");
+    const feedback = nodes.map(node => beginRun(node));
+    const queueError = "The node could not be queued. Refresh the workflow and try again.";
+    try {
+      if (feedback.some(item => !item)) throw new Error(queueError);
+      const accepted = await agentCanvasApi.runAgentCanvas(workflowId, {
+        scope: "selected_nodes", source_action: "node_run", retry_failed: false,
+        node_ids: nodes.map(node => node.node_id),
+        expected_node_revisions: Object.fromEntries(nodes.map(node => [node.node_id, node.revision])),
+      }, operationId);
+      const queued = new Set([...accepted.accepted_node_ids, ...accepted.joined_node_ids]);
+      if (!nodes.every(node => queued.has(node.node_id))) throw new Error(queueError);
+      feedback.forEach(item => item?.accept(accepted.execution_id));
+    } catch (error) {
+      feedback.forEach(item => item?.finish());
+      throw error;
+    }
+    // An accepted batch must not be resubmitted because a read failed.
+    await Promise.allSettled([refreshRuntime(), refreshWorkflow()]);
+  }, [beginRun, refreshRuntime, refreshWorkflow, workflowId]);
+
   const runNode = useCallback(async (
     node: CanvasNodeV2,
     options: { retryFailed?: boolean } = {},
@@ -651,6 +711,7 @@ export function useAgentCanvasRuntime(
       refreshAssets,
       runAll,
       runNode,
+      runRemakeBatch,
       beginNodeRun: beginPreparation,
       cancelRun,
       clearAutoRunNotice: () => setAutoRunNotice(null),

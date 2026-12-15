@@ -136,6 +136,19 @@ export function VideoIcon(props: IconProps) {
   );
 }
 
+export function VideoRemakeIcon(props: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" color="#ff5226" aria-hidden="true" {...props}>
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M11.3 2c.5 4.7-6.8 7-6.8 12a7.5 7.5 0 0 0 15 0c0-2.5-1.3-5-3.1-6.5.2 1.8-.7 3.3-1.8 4 .8-4.3-.8-7.2-3.3-9.5Z
+           M9.6 11.5a.5.5 0 0 1 .75-.43l5.3 3.05a.5.5 0 0 1 0 .86l-5.3 3.05a.5.5 0 0 1-.75-.43Z"
+      />
+    </svg>
+  );
+}
+
 export function SendIcon(props: IconProps) {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" {...props}>

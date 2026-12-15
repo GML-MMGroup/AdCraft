@@ -23,6 +23,16 @@ describe("HomePage hero title", () => {
 
   afterEach(() => cleanup());
 
+  it("lets the remake button receive clicks over the film sphere and open the workflow tool", () => {
+    const navigate = vi.fn();
+    render(<HomePage navigate={navigate} />);
+    expect(styles).toMatch(/\.home-product-hero__remake\s*\{[^}]*pointer-events:\s*auto;/);
+    screen.getByRole("button", { name: "Remake a video" }).click();
+    expect(navigate).toHaveBeenCalledWith("workflow", {
+      state: { startNewProject: true, openVideoRemake: true },
+    });
+  });
+
   it("renders the brand statement as three deliberate lines", () => {
     render(<HomePage navigate={vi.fn()} />);
 

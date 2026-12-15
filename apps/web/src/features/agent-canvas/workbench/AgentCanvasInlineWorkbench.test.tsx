@@ -545,6 +545,57 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(screen.getByRole("alert").textContent).toContain("SetLimitExceeded");
   });
 
+  it("identifies a video privacy rejection separately from an image rejection", () => {
+    const node = makeNode("video", "failed");
+    const runtime = failedRuntime(node);
+    runtime.error = { ...runtime.error!, message: privacyError(1).replace("input image", "input video") };
+    renderWorkbench(node, { runtime });
+    expect(screen.getByRole("alert").textContent).toContain("reference video as possibly containing a real person");
+  });
+
+  it.each(["15.2", "10"])("explains a %s second reference limit in both languages without exposing the request", limit => {
+    const node = makeNode("video", "failed");
+    const runtime = failedRuntime(node);
+    runtime.error = { ...runtime.error!, message: [
+      "media_api_failed:",
+      "provider=volcengine",
+      "status=400",
+      `response_body=${JSON.stringify({ error: {
+        code: "InvalidParameter", param: "content[1]",
+        message: "The parameter `content[1]` specified in the request is not valid: the parameter video duration (seconds) specified in the request must be less than or equal to " + limit + " for model doubao-seedance-2-0-fast in r2v. Request id: private-request",
+      } })}`,
+      'payload={"prompt":"private prompt"}',
+    ].join("\n") };
+    const props = renderWorkbench(node, { runtime });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(`Trim the reference video to ${limit} seconds or less`);
+    expect(alert.textContent).not.toMatch(/private|provider settings|response_body/);
+    props.view.rerender(<LocaleProvider initialLocale="zh-CN"><AgentCanvasInlineWorkbench {...props} /></LocaleProvider>);
+    expect(screen.getByRole("alert").textContent).toBe(`参考视频过长。当前模型最多支持 ${limit} 秒。请在「爆款视频复刻」中分段复刻，或裁剪后重新上传。`);
+    expect(props.onRun).not.toHaveBeenCalled();
+  });
+
+  it("does not interpret a duration limit in the submitted prompt as a provider error", () => {
+    const node = makeNode("video", "failed");
+    const runtime = failedRuntime(node);
+    runtime.error = { ...runtime.error!, message: 'media_api_failed:\nstatus=500\nresponse_body=Unavailable\npayload={"prompt":"video duration (seconds) specified in the request must be less than or equal to 15.2 for model X in r2v."}' };
+    renderWorkbench(node, { runtime });
+    expect(screen.getByRole("alert").textContent).not.toMatch(/15\.2|Trim the reference video|prompt/);
+  });
+
+  it("shows the provider's reference resolution limit without exposing the request payload", () => {
+    const node = makeNode("video", "failed");
+    const runtime = failedRuntime(node);
+    runtime.error = {
+      ...runtime.error!,
+      message: "media_api_failed:\nstatus=400\nresponse_body=The parameter video pixel count specified in the request must be greater than or equal to 407696 for the model.\npayload=private prompt",
+    };
+    renderWorkbench(node, { runtime });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("407696");
+    expect(alert.textContent).not.toContain("private prompt");
+  });
+
   it.each(["image", "video"] as const)("summarizes a wrapped %s quota rejection without rendering the provider payload", (type) => {
     const node = makeNode(type);
     const runtime = failedRuntime(node);

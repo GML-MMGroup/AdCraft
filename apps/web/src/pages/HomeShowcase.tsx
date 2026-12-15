@@ -43,6 +43,7 @@ type RevealSection = {
 
 type HomeShowcaseInteractions = {
   createProject: () => void;
+  openRemake?: () => void;
   openPreview: () => void;
   closePreview: () => void;
 };
@@ -360,6 +361,11 @@ export function HomeShowcase({
               <span className="home-product-hero__create home-product-hero__create--static" data-home-typography-region="heroAction">
                 <CreateProjectButtonContent label={labels.createProject} />
               </span>
+            )}
+            {isInteractive && interactions?.openRemake && (
+              <button type="button" className="home-product-hero__remake" onClick={interactions.openRemake}>
+                {locale === "zh-CN" ? "爆款视频复刻" : "Remake a video"}
+              </button>
             )}
           </div>
         </div>

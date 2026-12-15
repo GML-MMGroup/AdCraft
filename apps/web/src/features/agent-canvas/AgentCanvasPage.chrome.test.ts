@@ -4,6 +4,15 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("AgentCanvasPage chrome", () => {
+  it("shares the left toolbar remake action and dialog across brand and personal workflows", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/features/agent-canvas/AgentCanvasPageSurface.tsx"), "utf8");
+    const rail = source.match(/<aside className="workflow-rail"[\s\S]*?<\/aside>/)?.[0] ?? "";
+    expect(rail).toMatch(/className="agent-canvas-toolbar"[\s\S]*?aria-label=\{t\("Remake"\)\}[\s\S]*?openRemake\(true\)/);
+    expect(source).not.toContain("personalMode &&");
+    expect(source).toContain('{(submittingRemake || searchParams.get("tool") === "video-remake") && (');
+    expect(source.match(/openRemake\(true\)/g)).toHaveLength(1);
+  });
+
   it("hides the React Flow attribution panel", () => {
     const source = readFileSync(
       resolve(process.cwd(), "src/features/agent-canvas/AgentCanvasPageSurface.tsx"),

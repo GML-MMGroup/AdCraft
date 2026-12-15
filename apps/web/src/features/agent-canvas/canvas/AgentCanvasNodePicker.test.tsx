@@ -23,7 +23,7 @@ describe("AgentCanvasNodePicker", () => {
       "/imgs/node-icons/picture.svg",
       "/imgs/node-icons/video.svg",
       "/imgs/node-icons/audio.svg",
-      "/imgs/node-icons/video.svg",
+      "/imgs/node-icons/scissors.svg",
     ]);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Add Script node" }));

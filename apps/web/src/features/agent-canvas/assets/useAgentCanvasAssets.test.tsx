@@ -232,11 +232,12 @@ describe("useAgentCanvasAssets", () => {
     await waitFor(() => expect(result.current.loading).toBe(false));
     const file = new File(["image"], "product.png", { type: "image/png" });
     let receipts: Awaited<ReturnType<typeof result.current.uploadFilesWithReceipts>> = [];
+    const onUploadProgress = vi.fn();
 
     await act(async () => {
       receipts = await result.current.uploadFilesWithReceipts(
         [file],
-        { semanticRole: "product_main" },
+        { semanticRole: "product_main", onUploadProgress },
         ["product-upload-stable-1"],
       );
     });
@@ -245,6 +246,7 @@ describe("useAgentCanvasAssets", () => {
       "workflow-1",
       expect.any(FormData),
       "product-upload-stable-1",
+      onUploadProgress,
     );
     expect(receipts[0]).toMatchObject({
       pending_handoff_id: "handoff-product-1",

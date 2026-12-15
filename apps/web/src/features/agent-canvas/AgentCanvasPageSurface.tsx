@@ -1,3 +1,5 @@
+import { beginUpload } from "../../api/uploadProgress.ts";
+import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ConnectionEffectContext } from "./canvas/connection-effects/connectionEffectContext.ts";
 import { canvasConnectionColor } from "./canvas/connection-effects/connectionColor.ts";
@@ -21,6 +23,7 @@ import {
 } from "@xyflow/react";
 import {
   lazy,
+  startTransition,
   Suspense,
   useCallback,
   useContext,
@@ -44,6 +47,7 @@ import {
   PauseIcon,
   PlayIcon,
   PlusIcon,
+  VideoRemakeIcon,
 } from "../../icons.tsx";
 import type {
   AgentCanvasWorkflowV2,
@@ -87,7 +91,7 @@ import {
   computeAgentCanvasAutoLayout,
   enabledNodeLayoutEdges,
 } from "./canvas/canvasAutoLayout.ts";
-import { canvasAuthoringErrorMessage } from "./canvas/canvasErrorMessage.ts";
+import { canvasAuthoringErrorMessage, localizeCanvasError } from "./canvas/canvasErrorMessage.ts";
 import { useCanvasPointerSpotlight } from "./canvas/canvasPointerSpotlight.ts";
 import {
   createCanvasEdgeZoomController,
@@ -176,6 +180,8 @@ import { ScenePromptFailureNoticeHost } from "./notifications/ScenePromptFailure
 const nodeTypes = { agentCanvas: AgentCanvasNodeRenderer };
 const edgeTypes = { [AGENT_CANVAS_EDGE_TYPE]: AgentCanvasEdge };
 
+const VideoRemakeDialog = lazy(() => import("./remake/VideoRemakeDialog").then(module => ({ default: module.VideoRemakeDialog })));
+
 const AgentAssetBrowser = lazy(() => import("./assets/AgentAssetBrowser.tsx").then((module) => ({
   default: module.AgentAssetBrowser,
 })));
@@ -239,8 +245,11 @@ export function AgentCanvasPage() {
   const reserveRevealNodeIdsRef = useRef<(nodeIds: readonly string[]) => void>(() => undefined);
   const releaseRevealNodeIdsRef = useRef<(nodeIds: readonly string[]) => void>(() => undefined);
   const immediateRevealNodeIdsRef = useRef(new Set<string>());
+  const [submittingRemake, setSubmittingRemake] = useState(false);
+  const [remakeProgress, setRemakeProgress] = useState("");
   useLayoutEffect(() => {
     immediateRevealNodeIdsRef.current.clear();
+    setSubmittingRemake(false);
   }, [workflow?.workflow_id]);
   const runtimeCallbacks = useMemo(() => ({
     applyWorkflow,
@@ -283,6 +292,13 @@ export function AgentCanvasPage() {
   } = live.actions;
   const [nodes, setNodes] = useNodesState<AgentCanvasFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const openRemake = (open: boolean) => setSearchParams(current => {
+    const next = new URLSearchParams(current);
+    if (open) next.set("tool", "video-remake");
+    else next.delete("tool");
+    return next;
+  }, { replace: true });
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [addMenu, setAddMenu] = useState<"hover" | "pinned" | null>(null);
   const addMenuOpen = addMenu !== null;
@@ -603,9 +619,9 @@ export function AgentCanvasPage() {
     const node = workflow?.nodes.find((candidate) => candidate.node_id === nodeId);
     if (node) void runNode(node, { retryFailed }).catch((error) => {
       reportProviderBalanceError(error);
-      setSurfaceError(error instanceof Error ? error.message : t("Node run failed."));
+      setSurfaceError(error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Node run failed."));
     });
-  }, [runNode, workflow?.nodes]);
+  }, [runNode, t, workflow?.nodes]);
 
   const openEditing = useCallback((nodeId: string) => {
     setEditingNodeId(nodeId);
@@ -674,6 +690,7 @@ export function AgentCanvasPage() {
       setSurfaceError(t("Only image files can be attached as prompt references."));
       return;
     }
+    const batch = beginUpload(imageFiles);
     setSurfaceError(null);
     try {
       const startOrder = workflow.bindings.filter((binding) => (
@@ -692,6 +709,7 @@ export function AgentCanvasPage() {
           workflow.workflow_id,
           formData,
           createOperationKey("node-reference-upload"),
+          batch.file(index),
         );
         if (!uploaded.asset.version_id) {
           throw new Error(`Uploaded image ${uploaded.asset.display_name} has no immutable AssetVersion.`);
@@ -711,8 +729,10 @@ export function AgentCanvasPage() {
       await refreshWorkflow();
     } catch (error) {
       setSurfaceError(error instanceof Error ? error.message : t("Reference upload failed."));
+    } finally {
+      batch.finish();
     }
-  }, [createBinding, refreshWorkflow, session.state.selectedNode, workflow]);
+  }, [createBinding, refreshWorkflow, session.state.selectedNode, t, workflow]);
 
   const saveImageToLibrary = useCallback(async (
     assetId: string,
@@ -1232,7 +1252,7 @@ export function AgentCanvasPage() {
     try {
       await createCanvasNode(createDefaultCanvasNodeRequest(nodeType, position));
     } catch (error) {
-      setSurfaceError(error instanceof Error ? error.message : t("The node could not be created."));
+      setSurfaceError(error instanceof Error ? canvasAuthoringErrorMessage(error) : t("The node could not be created."));
     }
   }, [canvasCenter, createCanvasNode, t, workflow]);
 
@@ -1482,6 +1502,7 @@ export function AgentCanvasPage() {
     ? workflow.nodes.find((node) => node.node_id === connectedNodeMenu.anchorNodeId) ?? null
     : null;
   const running = Boolean(live.state.runtime?.active_execution_id);
+  const noticeError = canvasMediaUpload.error || surfaceError || session.state.authoringError || live.state.runtimeError;
   const empty = workflow.nodes.length === 0;
   const resumeBrandChat = brandDecisions?.workflow_id === workflow.workflow_id
     && (openedWorkflow?.hadNodes || brandDecisions.journey.stage !== "brand-memory")
@@ -1490,6 +1511,36 @@ export function AgentCanvasPage() {
 
   return (
     <div className={`agent-canvas-page${chatCollapsed ? " is-chat-collapsed" : ""}${brandDecisions ? " is-brand-mode" : ""}`}>
+      {(submittingRemake || searchParams.get("tool") === "video-remake") && (
+        <Suspense fallback={null}>
+          <VideoRemakeDialog key={workflow.workflow_id} workflow={workflow} actions={session.actions}
+            origin={() => canvasCenter() ?? { x: 180, y: 160 }}
+            onDraftReady={node => { focusNode(node.node_id); openRemake(false); }}
+            onClose={() => openRemake(false)}
+            // Commit the route and submission state together so a failed request keeps the same retry draft.
+            onProgress={setRemakeProgress}
+            onSubmissionChange={state => startTransition(() => {
+              setRemakeProgress("");
+              setSubmittingRemake(state === "pending");
+              if (state !== "submitted") openRemake(state === "failed");
+            })}
+            onGenerate={async (node, batch) => {
+              if (batch) {
+                setSelectedNodeId(node.node_id);
+                void flowRef.current?.fitView({
+                  nodes: [...batch.nodes, node].map(item => ({ id: item.node_id })),
+                  // Leave room for the final video to appear to the right of Editing.
+                  padding: { left: "12%", right: "39%", y: "14%" },
+                  maxZoom: 1, duration: reducedMotionPreference() ? 0 : 420,
+                });
+                await live.actions.runRemakeBatch(batch.nodes, batch.operationId);
+              } else {
+                focusNode(node.node_id);
+                await runNode(node);
+              }
+            }} />
+        </Suspense>
+      )}
       <ScenePromptFailureNoticeHost nodes={workflow.nodes} runtime={live.state.runtime}
         onInspect={nodeId => { setSelectedNodeId(nodeId); focusCanvasNode(nodeId); }} />
       <aside className="workflow-rail" aria-label={t("Workspace tools")}>
@@ -1517,6 +1568,19 @@ export function AgentCanvasPage() {
               />
             ) : null}
           </div>
+          <button
+            type="button"
+            aria-label={t("Remake")}
+            title={t("Remake a video")}
+            aria-haspopup="dialog"
+            disabled={submittingRemake}
+            onClick={() => {
+              setAddMenu(null);
+              openRemake(true);
+            }}
+          >
+            <VideoRemakeIcon /><span>{t("Remake")}</span>
+          </button>
           <div className="agent-canvas-toolbar__layout">
             <button
               ref={layoutButtonRef}
@@ -1566,7 +1630,7 @@ export function AgentCanvasPage() {
               disabled={live.state.runPending || !hasRunnableDraft}
               onClick={() => void runAll().catch((error) => {
                 reportProviderBalanceError(error);
-                setSurfaceError(error instanceof Error ? error.message : t("Run could not start."));
+                setSurfaceError(error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Run could not start."));
               })}
             >
               <PlayIcon /><span>{t("Run all")}</span>
@@ -1782,7 +1846,7 @@ export function AgentCanvasPage() {
           <div className="agent-canvas-notice" role="status">{session.history.notice}</div>
         ) : null}
 
-        {!session.history.notice && (canvasMediaUpload.error || surfaceError || session.state.authoringError || live.state.runtimeError) ? (
+        {!session.history.notice && noticeError ? (
           <button
             type="button"
             className="agent-canvas-notice"
@@ -1792,11 +1856,11 @@ export function AgentCanvasPage() {
               clearAuthoringError();
             }}
           >
-            {canvasMediaUpload.error || surfaceError || session.state.authoringError || live.state.runtimeError}
+            {localizeCanvasError(noticeError, t)}
           </button>
         ) : null}
 
-        {live.state.runAdmissionNotice ? (
+        {live.state.runAdmissionNotice && !canvasMediaUpload.uploading && !submittingRemake ? (
           <button
             type="button"
             className="agent-canvas-notice agent-canvas-notice--info"
@@ -1807,13 +1871,13 @@ export function AgentCanvasPage() {
           </button>
         ) : null}
 
-        {canvasMediaUpload.uploading ? (
+        {submittingRemake || canvasMediaUpload.uploading ? (
           <div className="agent-canvas-notice agent-canvas-notice--info" role="status">
-            {t("Uploading media and adding it to the canvas…")}
+            {submittingRemake ? remakeProgress || t("Preparing video generation…") : t("Uploading media and adding it to the canvas…")}
           </div>
         ) : null}
 
-        {live.state.autoRunNotice && !canvasMediaUpload.uploading ? (
+        {live.state.autoRunNotice && !canvasMediaUpload.uploading && !submittingRemake ? (
           <button
             type="button"
             className="agent-canvas-notice agent-canvas-notice--info"

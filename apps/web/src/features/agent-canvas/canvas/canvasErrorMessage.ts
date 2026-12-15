@@ -1,4 +1,19 @@
 import { isV2ApiError } from "../../../api/agentCanvasApi.ts";
+import type { ModelDefaultPurpose } from "../../../api/providerRegistry.ts";
+import { uiMessages, type UiMessageKey } from "../../../i18n/uiMessages.ts";
+import type { useTranslation } from "../../../i18n/useTranslation.ts";
+
+const MISSING_DEFAULT = {
+  image: "No default image model is configured. Choose one in API Space → Default models.",
+  video: "No default video model is configured. Choose one in API Space → Default models.",
+  audio: "No default audio model is configured. Choose one in API Space → Default models.",
+  text: "No default text model is configured. Choose one in API Space → Default models.",
+  agent: "No default Agent model is configured. Choose one in API Space → Default models.",
+} satisfies Record<ModelDefaultPurpose, UiMessageKey>;
+
+export function localizeCanvasError(message: string, t: ReturnType<typeof useTranslation>): string {
+  return Object.hasOwn(uiMessages, message) ? t(message as UiMessageKey) : message;
+}
 
 const FRIENDLY_ERRORS: Record<string, string> = {
   canvas_binding_cycle: "This connection would create a dependency cycle.",
@@ -14,8 +29,6 @@ const FRIENDLY_ERRORS: Record<string, string> = {
   provider_reference_delivery_unavailable: "The provider cannot currently receive this reference.",
   upstream_inputs_not_ready: "Required upstream nodes must be Ready before this node can run.",
   world_setting_projection_unavailable: "World Setting context is temporarily unavailable. Retry this node.",
-  model_not_configured: "No default model is configured for this node type.",
-  model_default_not_configured: "No default model is configured for this node type.",
   model_not_found: "The selected model is no longer in the local catalog.",
   model_unavailable: "The selected model is currently unavailable.",
   model_capability_mismatch: "The selected model cannot run this node with its current inputs.",
@@ -39,6 +52,12 @@ const FRIENDLY_ERRORS: Record<string, string> = {
 export function canvasAuthoringErrorMessage(error: unknown): string {
   if (!isV2ApiError(error)) {
     return error instanceof Error ? error.message : "The canvas operation could not be completed.";
+  }
+  if (error.code === "model_default_not_configured" || error.code === "model_not_configured") {
+    const key = error.details.default_key;
+    return typeof key === "string" && Object.hasOwn(MISSING_DEFAULT, key)
+      ? MISSING_DEFAULT[key as ModelDefaultPurpose]
+      : "No default model is configured for this node type. Choose one in API Space → Default models.";
   }
   if (error.code === "binding_model_incompatible") {
     const models = Array.isArray(error.details.compatible_model_ids)

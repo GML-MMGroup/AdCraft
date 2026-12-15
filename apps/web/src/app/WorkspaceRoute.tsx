@@ -5,6 +5,7 @@ import { WorkspaceProvider } from "./WorkspaceProvider";
 
 type WorkspaceRouteState = {
   startNewProject?: boolean;
+  openVideoRemake?: boolean;
 };
 
 export function WorkspaceRoute() {
@@ -16,6 +17,7 @@ export function WorkspaceRoute() {
   const newProjectRouteRef = useRef<string | null>(
     state?.startNewProject === true ? location.pathname : null,
   );
+  const openVideoRemake = useRef(state?.openVideoRemake === true);
   const routeStateConsumedRef = useRef(false);
   if (
     newProjectRouteRef.current
@@ -25,7 +27,7 @@ export function WorkspaceRoute() {
   }
   const startWithNewProject = newProjectRouteRef.current !== null;
   const handleProjectCreated = useCallback((createdProjectId: string) => {
-    void navigate(`/workflow/${encodeURIComponent(createdProjectId)}`, {
+    void navigate({ pathname: `/workflow/${encodeURIComponent(createdProjectId)}`, search: openVideoRemake.current ? "?tool=video-remake" : "" }, {
       replace: true,
       state: null,
     });

@@ -1,3 +1,4 @@
+import { uploadForm } from "./uploadProgress.ts";
 import type {
   AdRequest,
   AgentConversation,
@@ -319,7 +320,11 @@ function formatDetailObjectMessage(detail: unknown) {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(joinUrl(API_BASE_URL, path), {
+  const url = joinUrl(API_BASE_URL, path);
+  if (init?.method === "POST" && init.body instanceof FormData) {
+    return parseResponse<T>(await uploadForm(url, new Headers(init.headers), init.body, undefined, init.signal));
+  }
+  const response = await fetch(url, {
     ...init,
     headers: {
       ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),

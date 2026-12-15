@@ -1,3 +1,4 @@
+import { UploadProgressHost } from "./components/UploadProgress";
 import { useTranslation } from "./i18n/useTranslation";
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useNavigate } from "react-router-dom";
@@ -77,6 +78,7 @@ function AppRoutes() {
 export default function App() {
   return (
     <LocaleProvider>
+      <UploadProgressHost />
       <BrowserRouter>
         <AppRoutes />
       </BrowserRouter>
