@@ -88,6 +88,16 @@ class AgentCanvasAssetService:
         self._renditions = rendition_service or V2AssetRenditionService(data_dir)
         self._on_version_published = on_version_published
 
+    def find_uploaded_asset(
+        self, workflow_id: str, idempotency_key: str
+    ) -> ProjectAssetSummaryV2 | None:
+        """Return the original verified upload, even if a later version exists."""
+        asset_id = _stable_identifier("asset", workflow_id, idempotency_key)
+        version_id = f"version_{asset_id}"
+        if self._assets.find_version(asset_id=asset_id, version_id=version_id) is None:
+            return None
+        return self.resolve_target_asset_version(workflow_id, asset_id, version_id)
+
     def upload_bytes(
         self,
         workflow_id: str,

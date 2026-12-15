@@ -58,6 +58,16 @@ async function start(adapter?: AgentModelAdapter, options: Record<string, unknow
 }
 
 describe("agent runtime server", () => {
+  it.each(["vision", "script"])("keeps the %s remake endpoint available alongside the other mode", async kind => {
+    const baseUrl = await start();
+    const response = await fetch(`${baseUrl}/internal/v1/remake-${kind}`, {
+      method: "POST",
+      headers: { authorization: "Bearer test-token" },
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ code: `remake_${kind}_unavailable` });
+  });
+
   it("protects health and run endpoints with internal auth", async () => {
     const baseUrl = await start();
     const denied = await fetch(`${baseUrl}/internal/v1/health`);
