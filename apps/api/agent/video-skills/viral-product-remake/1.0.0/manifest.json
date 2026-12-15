@@ -1,0 +1,31 @@
+{
+  "skill_id": "viral-product-remake",
+  "version": "1.0.0",
+  "display_name": "爆款视频复刻",
+  "description": "根据原片动作、运镜和节奏，识别并替换人物、商品、道具或场景。",
+  "content_locale": "zh-CN",
+  "category": "commercial-craft",
+  "tags": [
+    "爆款复刻",
+    "产品替换",
+    "角色替换"
+  ],
+  "supported_use_cases": [
+    "参考视频复刻",
+    "产品替换",
+    "角色替换"
+  ],
+  "preview": {
+    "kind": "none",
+    "summary": "根据原片动作、运镜和节奏，识别并替换人物、商品、道具或场景。"
+  },
+  "display_order": 35,
+  "files": {
+    "SKILL.md": "af617751792aabe7aa8e512ede29b09d7541b6932e6ce9944da1032588852aa8",
+    "references/video.md": "50eaa2d6a68f68ad585187d786c204244d978f11c610b41c47abe2c7321fdb95"
+  },
+  "role_guidance": {
+    "video": "references/video.md",
+    "quick_media": "references/video.md"
+  }
+}

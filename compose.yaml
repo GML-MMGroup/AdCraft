@@ -32,6 +32,7 @@ services:
     environment:
       HOME: /tmp
       MEDIA_DATA_DIR: /app/data
+      PROVIDER_ASSET_PUBLIC_BASE_URL: ${PROVIDER_ASSET_PUBLIC_BASE_URL:-}
       FINAL_COMPOSITION_SUBTITLE_FONT_PATH: /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
       LOCAL_SETTINGS_ALLOWED_ORIGINS: "http://127.0.0.1:${ADCRAFT_PORT},http://localhost:${ADCRAFT_PORT}"
       AGENT_RUNTIME_BASE_URL: http://agent:8765

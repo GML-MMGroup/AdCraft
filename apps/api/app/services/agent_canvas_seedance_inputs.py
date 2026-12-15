@@ -57,7 +57,8 @@ class AgentCanvasSeedanceInputCompiler:
         # Grounded video prompts are rebuilt from the saved node prompt and the
         # typed grounding plan so generic identity diagnostics cannot leak into
         # the provider-facing request.
-        prompt_source = None if grounding_plan is not None else compiled_prompt
+        is_remake = "remake" in node.structured_content
+        prompt_source = None if grounding_plan is not None or is_remake else compiled_prompt
         prompt = str(prompt_source or node.generation_prompt or "").strip()
         if not prompt:
             raise ValueError("v2_video_prompt_empty")
@@ -80,7 +81,22 @@ class AgentCanvasSeedanceInputCompiler:
         )
         text_inputs = self._compile_text_inputs(resolved_inputs)
         media_inputs = self._compile_media_inputs(delivered_media, grounding_plan=grounding_plan)
-        media_inputs = _with_reference_purposes(node, media_inputs, grounding_plan)
+        remake = node.structured_content.get("remake")
+        if remake is not None:
+            delivered = [
+                [i.media_type, i.asset_id, i.version_id]
+                for kind in ("video", "image", "audio")
+                for i in media_inputs
+                if i.media_type == kind
+            ]
+            if (
+                not isinstance(remake, dict)
+                or remake.get("stage") != "ready"
+                or remake.get("inputs") != delivered
+            ):
+                raise ValueError("The delivered references differ from the analyzed remake inputs.")
+        if not is_remake:
+            media_inputs = _with_reference_purposes(node, media_inputs, grounding_plan)
         if grounding_plan is not None:
             _validate_grounding_manifest_inputs(grounding_plan, media_inputs)
         authored_story = node.structured_content.get("storyboard_content")
@@ -112,7 +128,7 @@ class AgentCanvasSeedanceInputCompiler:
             ),
             has_storyboard=has_storyboard,
         )
-        if character_prompt:
+        if character_prompt and not is_remake:
             compiled_prompt = f"{compiled_prompt}\n\n{character_prompt}"
         compiled_prompt = apply_video_subtitle_control(compiled_prompt, node.parameters)
         manifest = SeedanceInputManifestV1(

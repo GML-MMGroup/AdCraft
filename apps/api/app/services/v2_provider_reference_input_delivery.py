@@ -5,12 +5,13 @@ import base64
 import hashlib
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from collections.abc import Mapping
 
 from pydantic import BaseModel, Field, ValidationError
 
 from app.core.config import Settings, get_settings
+from app.tools.ark_reference_files import ArkReferenceUploadError, upload_reference_video
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.database import create_v2_database
 from app.persistence.errors import V2PersistenceError
@@ -583,6 +584,10 @@ class V2ProviderReferenceInputDeliveryService:
                     input_snapshot,
                     version,
                     delivery_modes,
+                    upload_local_video=(
+                        context.provider_protocol == "ark_video"
+                        and self._settings.media_mode.strip().lower() == "real"
+                    ),
                     thumbnail_prop_reference=(
                         target_role == "storyboard_sequence"
                         and context.target_capability == "image"
@@ -811,6 +816,7 @@ class V2ProviderReferenceInputDeliveryService:
         *,
         blur_storyboard_grid: bool = False,
         thumbnail_prop_reference: bool = False,
+        upload_local_video: bool = False,
     ) -> V2DeliveredProviderReference | V2ReferenceInputDeliveryFailure:
         if blur_storyboard_grid:
             if "data_url" not in delivery_modes:
@@ -936,6 +942,15 @@ class V2ProviderReferenceInputDeliveryService:
             _first_mapping_string(metadata, "public_url")
             or input_snapshot.access_descriptor.media_url
         )
+        base_url = self._settings.provider_asset_public_base_url
+        if (
+            input_snapshot.media_type == "video"
+            and base_url
+            and not is_provider_compatible_public_url(public_url or "")
+        ):
+            asset_id = quote(version.asset_id, safe="")
+            version_id = quote(version.version_id, safe="")
+            public_url = f"{base_url.rstrip('/')}/api/v2/assets/{asset_id}/content?v={version_id}"
         url_input_type = f"{input_snapshot.media_type}_url"
         if (
             public_url
@@ -948,6 +963,31 @@ class V2ProviderReferenceInputDeliveryService:
                 input_type=url_input_type,  # type: ignore[arg-type]
                 input_value=public_url,
                 source="public_url",
+            )
+        if (
+            input_snapshot.media_type == "video"
+            and upload_local_video
+            and "video_url" in delivery_modes
+        ):
+            storage = StorageAdapter(self._data_dir)
+            if not storage.content_exists(version.storage_key, version.sha256):
+                return _canvas_delivery_failure(input_snapshot, "local_video_missing_or_changed")
+            try:
+                url = upload_reference_video(
+                    self._settings,
+                    storage.resolve_local_path(version.storage_key),
+                    version.mime_type,
+                )
+            except ArkReferenceUploadError as error:
+                return _canvas_delivery_failure(input_snapshot, str(error))
+            if not is_provider_compatible_public_url(url):
+                return _canvas_delivery_failure(input_snapshot, "ark_files_download_url_invalid")
+            return _canvas_delivered(
+                input_snapshot,
+                version,
+                input_type="video_url",
+                input_value=url,
+                source="provider_upload",
             )
         if input_snapshot.media_type != "image":
             return _canvas_delivery_failure(input_snapshot, "media_requires_remote_transport")
