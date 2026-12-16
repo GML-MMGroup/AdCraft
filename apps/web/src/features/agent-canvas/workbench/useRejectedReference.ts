@@ -3,7 +3,7 @@ import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 import type { AgentCanvasWorkflowV2, CanvasNodeV2, NodeRuntimeV2, ProviderInputManifestAuditV2 } from "../../../types-v2.ts";
 import { inputManifestAuditFromEvent } from "../runtime/inputManifestAudit.ts";
 import { mediaExecutionError } from "./mediaExecutionError.ts";
-import { referenceImageRejection, rejectedReferenceBindingId } from "./referenceImageRejection.ts";
+import { referencePrivacyRejection, rejectedReferenceBindingId } from "./referenceImageRejection.ts";
 
 export function useRejectedReference(
   workflow: AgentCanvasWorkflowV2,
@@ -14,13 +14,13 @@ export function useRejectedReference(
 ): string | null {
   const error = running || !["image", "video", "audio"].includes(node.node_type)
     ? null : mediaExecutionError(node, runtime);
-  const rejection = error ? referenceImageRejection(error.message) : null;
+  const rejection = error ? referencePrivacyRejection(error.message) : null;
   const executionId = error && runtime?.error === error ? runtime.execution_id
     : error ? node.latest_attempt?.execution_id : null;
   const manifestId = error && runtime?.error === error ? runtime.input_manifest_id : null;
   const nodeId = node.node_id;
   const workflowId = workflow.workflow_id;
-  const contentIndex = rejection?.contentIndex ?? null;
+  const contentIndex = rejection?.mediaType === "image" ? rejection.contentIndex : null;
   const [recoveredManifest, setRecoveredManifest] = useState<ProviderInputManifestAuditV2 | null>(null);
   const matches = (manifest: ProviderInputManifestAuditV2 | null) => Boolean(manifest
     && executionId && manifest.execution_id === executionId && manifest.node_id === nodeId

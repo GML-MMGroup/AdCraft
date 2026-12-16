@@ -19,6 +19,7 @@ import type {
   ProjectAssetSummaryV2,
 } from "../../../types-v2.ts";
 import { buildAgentCanvasPreRevealLayout } from "../canvas/agentCanvasPreRevealLayout.ts";
+import { canvasAuthoringErrorMessage } from "../canvas/canvasErrorMessage.ts";
 import { useAgentCanvasHistory } from "../history/useAgentCanvasHistory.ts";
 import { AgentCanvasAuthoringQueue } from "./authoringQueue.ts";
 import { assertValidCanvasBindingWrite } from "./bindingWriteValidation.ts";
@@ -115,7 +116,7 @@ export function useAgentCanvasSession() {
   if (!queueRef.current) {
     queueRef.current = new AgentCanvasAuthoringQueue({
       onError(error) {
-        setAuthoringError(error instanceof Error ? error.message : "Canvas update failed.");
+        setAuthoringError(error instanceof Error ? canvasAuthoringErrorMessage(error) : "Canvas update failed.");
       },
     });
   }

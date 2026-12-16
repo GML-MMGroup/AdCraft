@@ -30,6 +30,7 @@ export interface GuidedInteractionCardProps {
   pendingProductMainHandoff?: ProductMainHandoff | null;
   onClearProductMainHandoff?: () => void;
   onProjectsRefresh?: () => Promise<boolean> | void;
+  questionTitle?: string;
   conceptRoleName?: string | null;
   treatmentSubstep?: string | null;
 }
@@ -51,6 +52,7 @@ export function GuidedInteractionCard({
   pendingProductMainHandoff = null,
   onClearProductMainHandoff,
   onProjectsRefresh,
+  questionTitle,
   conceptRoleName = null,
   treatmentSubstep = null,
 }: GuidedInteractionCardProps) {
@@ -84,7 +86,7 @@ export function GuidedInteractionCard({
   }
 
   if (interaction.content.content_kind === "concept_choice" && interaction.content.capability_id === "brand_creative-route") {
-    return <BrandCreativeRoute key={interaction.interaction_id} interaction={interaction} pending={pending}
+    return <BrandCreativeRoute questionTitle={questionTitle} key={interaction.interaction_id} interaction={interaction} pending={pending}
       disabled={disabled} issue={issue} onSubmit={onSubmit} />;
   }
 
@@ -101,6 +103,7 @@ export function GuidedInteractionCard({
         onConfirmOption={onConfirmConceptOption}
         onSelectCustom={onSelectConceptCustom}
         onSubmitCustom={onSubmitCustom}
+        questionTitle={questionTitle}
         roleName={conceptRoleName}
         treatmentSubstep={treatmentSubstep}
       />

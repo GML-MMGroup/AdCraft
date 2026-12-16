@@ -97,9 +97,40 @@ class _ProposalSelectionSubmissionService:
         if proposal.workflow_id != workflow_id:
             raise _error("proposal_not_found", "Concept proposal was not found.")
         source_turn = self._conversations.get_turn(proposal.turn_id)
+        action_request: dict[str, object] = {
+            "proposal_id": proposal_id,
+            "action": action.model_dump(mode="json", exclude_none=True),
+        }
+        if guided_submission is not None:
+            action_request["guided_submission"] = guided_submission
         storyboard_identity: StoryboardSelectionIdentityV1 | None = None
         storyboard_ids: StoryboardSelectionIdsV1 | None = None
         if proposal.capability_id == "storyboard_design":
+            # A lost response can be retried after the referenced image has
+            # changed. Replay the stored selection under the queue's existing
+            # identity checks, without re-snapshotting the live canvas.
+            if proposal.materialization is not None and source_turn.request.get("media_references"):
+                previous = self._conversations.get_turn_by_idempotency_key(idempotency_key)
+                if (
+                    previous is not None
+                    and previous.turn_kind == "proposal_action"
+                    and previous.workflow_id == workflow_id
+                    and previous.turn_id == proposal.materialization.turn_id
+                    and previous.request == action_request
+                ):
+                    self._materializations.queue(
+                        self._load_envelope(proposal.materialization.materialization_id),
+                        action_request=action_request,
+                        idempotency_key=idempotency_key,
+                    )
+                    return ChatTurnAcceptedV2(
+                        workflow_id=workflow_id,
+                        conversation_id=previous.conversation_id,
+                        message_id=None,
+                        turn_id=previous.turn_id,
+                        events_cursor=self._materializations.events_cursor(workflow_id),
+                        replayed=True,
+                    )
             storyboard_identity = self._storyboard_identity(proposal, action)
             storyboard_ids = derive_storyboard_selection_ids(storyboard_identity)
             turn_id = storyboard_ids.action_turn_id
@@ -131,12 +162,6 @@ class _ProposalSelectionSubmissionService:
             storyboard_identity=storyboard_identity,
             storyboard_ids=storyboard_ids,
         )
-        action_request: dict[str, object] = {
-            "proposal_id": proposal_id,
-            "action": action.model_dump(mode="json", exclude_none=True),
-        }
-        if guided_submission is not None:
-            action_request["guided_submission"] = guided_submission
         self._materializations.queue(
             envelope,
             action_request=action_request,
@@ -195,12 +220,29 @@ class _ProposalSelectionSubmissionService:
                 "Every required Proposal reference must be accepted.",
             )
         snapshots = []
-        if self._reference_snapshot is not None:
+        if self._reference_snapshot is not None and accepted:
+            request = self._conversations.get_turn(proposal.turn_id).request
+            pinned = {
+                ("node", ref["node_id"])
+                if ref["node_id"]
+                else ("image_asset", ref["asset_id"]): ref["version_id"]
+                for ref in request.get("media_references") or ()
+            }
             for reference in accepted:
                 source_revision, asset_version_id = self._reference_snapshot(
                     proposal.workflow_id,
                     reference,
                 )
+                expected = pinned.get((reference.source_kind, reference.source_id))
+                if expected is not None and expected != asset_version_id:
+                    raise _error(
+                        "media_reference_stale",
+                        "A selected media version changed. Select it again.",
+                    )
+                # Ordinary node bindings follow future outputs. Only explicit
+                # chat selections carry an immutable version through execution.
+                if reference.source_kind == "node":
+                    asset_version_id = expected
                 try:
                     snapshots.append(
                         ProposalReferenceSnapshotV1(

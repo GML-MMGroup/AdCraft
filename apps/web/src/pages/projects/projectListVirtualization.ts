@@ -1,8 +1,7 @@
-export const PROJECT_CARD_HEIGHT = 292;
 export const PROJECT_GRID_GAP = 16;
 export const PROJECT_GRID_MIN_CARD_WIDTH = 220;
 export const PROJECT_VIRTUAL_OVERSCAN_ROWS = 1;
-export const PROJECT_GRID_ROW_HEIGHT = PROJECT_CARD_HEIGHT + PROJECT_GRID_GAP;
+const PROJECT_CARD_MIN_HEIGHT = 176;
 
 export type VirtualProjectWindow = {
   startRow: number;
@@ -22,19 +21,24 @@ export function getProjectGridColumnCount(
   return Math.max(1, Math.floor((width + gap) / (minCardWidth + gap)));
 }
 
+export function getProjectCardHeight(width: number, columnCount: number) {
+  const cardWidth = (width - (columnCount - 1) * PROJECT_GRID_GAP) / columnCount;
+  return Math.max(PROJECT_CARD_MIN_HEIGHT, Math.round(cardWidth * 3 / 5));
+}
+
 export function getVirtualProjectWindow({
   itemCount,
   columnCount,
   scrollTop,
   viewportHeight,
-  rowHeight = PROJECT_GRID_ROW_HEIGHT,
+  rowHeight,
   overscanRows = PROJECT_VIRTUAL_OVERSCAN_ROWS,
 }: {
   itemCount: number;
   columnCount: number;
   scrollTop: number;
   viewportHeight: number;
-  rowHeight?: number;
+  rowHeight: number;
   overscanRows?: number;
 }): VirtualProjectWindow {
   const safeItemCount = Math.max(0, Math.floor(itemCount));

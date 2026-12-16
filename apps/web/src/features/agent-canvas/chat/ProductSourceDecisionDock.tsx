@@ -9,6 +9,7 @@ import type {
   GuidedReferenceCandidateV2,
 } from "../../../types-v2.ts";
 import { useAgentCanvasAssets } from "../assets/useAgentCanvasAssets.ts";
+import { QuestionOption } from "./QuestionCard";
 import { DecisionDockFrame } from "./DecisionDockFrame.tsx";
 import type { DecisionDockIssue } from "./decisionDockIssue.ts";
 import { ProductSourceAssetPicker } from "./ProductSourceAssetPicker.tsx";
@@ -86,6 +87,15 @@ export function ProductSourceDecisionDock({
   if (!content) return null;
   const sourceRole = content.source_role ?? "product";
   const genericSource = sourceRole !== "product";
+  const duplicates = genericSource ? "ignore" : "reject";
+  const context = productSourceCopy(interaction.context, t);
+  const prompt = productSourceCopy(content.prompt, t);
+  const repeatsSourceChoice = genericSource && context === t(sourceRole === "character"
+    ? "Choose whether to upload or generate the Character source."
+    : "Choose whether to upload or generate the Scene source.");
+  const redundantPrompt = genericSource
+    ? prompt === t("Provide one or more existing images, or ask the Agent to design this asset.")
+    : content.input_kind === "main" && (prompt === t("Provide one Product Main image.") || prompt === t("Choose one Product main image."));
   const sourceScope = genericSource ? { source_role: sourceRole, occurrence_id: content.occurrence_id ?? null } : {};
 
   const validationIssue = validateProductSourceDraft(
@@ -158,7 +168,7 @@ export function ProductSourceDecisionDock({
           pendingHandoffId: receipt.pending_handoff_id,
         }] as const;
       }));
-      const resolved = resolveProductSourceAssetVersions(selected, uploadedByDraftKey);
+      const resolved = resolveProductSourceAssetVersions(selected, uploadedByDraftKey, duplicates);
       const accepted = await onSubmit({
         submission_kind: "product_source",
         expected_interaction_revision: interaction.revision,
@@ -218,7 +228,7 @@ export function ProductSourceDecisionDock({
       && (pendingProductMainHandoff.assetId !== draft.assetId
         || pendingProductMainHandoff.versionId !== draft.versionId)
     ) onClearProductMainHandoff?.();
-    updateSelected(() => addProductSourceItem(selected, draft, content.input_kind, content.max_asset_count));
+    updateSelected(() => addProductSourceItem(selected, draft, content.input_kind, content.max_asset_count, duplicates));
   };
 
   const selectLibraryAsset = (candidate: GuidedReferenceCandidateV2, catalog: SourceLibraryIdentity) => {
@@ -229,7 +239,7 @@ export function ProductSourceDecisionDock({
       previewUrl: candidate.preview_url,
       catalog,
     });
-    updateSelected(() => addProductSourceItem(selected, draft, content.input_kind, content.max_asset_count));
+    updateSelected(() => addProductSourceItem(selected, draft, content.input_kind, content.max_asset_count, duplicates));
   };
 
   const selectFiles = (files: File[]) => {
@@ -242,48 +252,32 @@ export function ProductSourceDecisionDock({
         createOperationKey("guided-product-upload"),
         previewUrl,
       );
-      return addProductSourceItem(next, draft, content.input_kind, content.max_asset_count);
+      return addProductSourceItem(next, draft, content.input_kind, content.max_asset_count, duplicates);
     }, selected));
   };
 
   return (
-    <DecisionDockFrame
+    <DecisionDockFrame cover="product" className="agent-chat__decision-dock--product-source"
       title={content.source_label ? `${productSourceCopy(interaction.title, t)} · ${content.source_label}` : productSourceCopy(interaction.title, t)}
-      context={productSourceCopy(interaction.context, t)}
+      context={repeatsSourceChoice ? undefined : context}
       pending={busy}
       issue={effectiveIssue ? {
         ...effectiveIssue,
         summary: productSourceCopy(effectiveIssue.summary, t, genericSource),
         detail: effectiveIssue.detail ? productSourceCopy(effectiveIssue.detail, t, genericSource) : null,
       } : null}
-      footerSummary={choice === "upload" ? selectionSummary : t(genericSource ? "The Agent will design and generate this asset" : "The Agent will prepare a Product source")}
+      footerSummary={choice === "upload" ? selectionSummary : genericSource ? null : t("The Agent will prepare a Product source")}
       submitLabel={t(genericSource ? (choice === "upload" ? "Use selected images" : "Let the Agent design") : (choice === "upload" ? "Use selected Product" : "Generate Product"))}
       submitDisabled={!canSubmit}
       onSubmit={() => { void submit(); }}
     >
       <fieldset className="agent-chat__product-source" disabled={busy}>
-        <legend>{productSourceCopy(content.prompt, t)}</legend>
-        {genericSource ? <p>{t("One image is used as-is; multiple images are combined in the selected order.")}</p> : null}
-        <div className="agent-chat__product-source-choices">
-          <label>
-            <input
-              type="radio"
-              name={`${interaction.interaction_id}-source-choice`}
-              checked={choice === "upload"}
-              onChange={() => setChoice("upload")}
-            />
-            <span>{t(genericSource ? "Use existing images" : "Use uploaded Product source")}</span>
-          </label>
-          <label>
-            <input
-              type="radio"
-              name={`${interaction.interaction_id}-source-choice`}
-              aria-label={t(genericSource ? "Agent design and generation" : "Generate Product source")}
-              checked={choice === "generate"}
-              onChange={() => setChoice("generate")}
-            />
-            <span>{t(genericSource ? "Agent design and generation" : "Generate Product source")}</span>
-          </label>
+        {!redundantPrompt && <legend>{prompt}</legend>}
+        <div className="agent-chat__brand-form-options" role="radiogroup" aria-label={prompt}>
+          <QuestionOption name={`${interaction.interaction_id}-source-choice`} checked={choice === "upload"}
+            title={t(genericSource ? "Use existing images" : "Use uploaded Product source")} onChange={() => setChoice("upload")} />
+          <QuestionOption name={`${interaction.interaction_id}-source-choice`} checked={choice === "generate"}
+            title={t(genericSource ? "Agent design and generation" : "Generate Product source")} onChange={() => setChoice("generate")} />
         </div>
         {choice === "upload" ? (
           <ProductSourceAssetPicker

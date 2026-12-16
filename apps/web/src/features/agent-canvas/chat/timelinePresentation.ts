@@ -212,6 +212,20 @@ export function localizeTimelinePresentationItem(
   return content ? withLocalizedContent(presentation.item, content) : presentation.item;
 }
 
+// The server checks availability on every read without revising the original message.
+function refreshMediaAvailability(current: ChatTimelineItemV2, incoming: ChatTimelineItemV2): ChatTimelineItemV2 {
+  if (current.item_type !== "message" || incoming.item_type !== "message"
+    || current.message_id !== incoming.message_id || current.speaker !== "user"
+    || !incoming.metadata?.media_references?.length) return current;
+
+  const unavailable = incoming.metadata.unavailable_media_version_ids;
+  if (unavailable === current.metadata?.unavailable_media_version_ids) return current;
+  const metadata = { ...current.metadata };
+  if (unavailable === undefined) delete metadata.unavailable_media_version_ids;
+  else metadata.unavailable_media_version_ids = unavailable;
+  return { ...current, metadata };
+}
+
 export function mergeTimelinePresentationItems(
   current: ReadonlyMap<string, ChatTimelinePresentationViewItemV2>,
   incoming: readonly ChatTimelinePresentationViewItemV2[],
@@ -223,11 +237,9 @@ export function mergeTimelinePresentationItems(
       merged.set(item.presentation_key, item);
       return;
     }
+    const sameRevision = item.presentation_revision === previous.presentation_revision;
     const incomingIsNewer = item.presentation_revision > previous.presentation_revision
-      || (
-        item.presentation_revision === previous.presentation_revision
-        && item.item.sequence > previous.item.sequence
-      );
+      || (sameRevision && item.item.sequence > previous.item.sequence);
     const retained = incomingIsNewer ? item : previous;
     const sourceEntryIds = [...new Set([
       ...previous.source_entry_ids,
@@ -235,6 +247,9 @@ export function mergeTimelinePresentationItems(
     ])];
     merged.set(item.presentation_key, {
       ...retained,
+      item: sameRevision && item.item.sequence === previous.item.sequence
+        ? refreshMediaAvailability(previous.item, item.item)
+        : retained.item,
       source_entry_ids: sourceEntryIds,
     });
   });

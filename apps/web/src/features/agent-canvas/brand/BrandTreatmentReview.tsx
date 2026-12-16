@@ -14,7 +14,8 @@ const STEP_ORDER = ["hook", "story", "character", "scene", "visual", "camera", "
 const REVIEW_LOAD_TIMEOUT_MS = 15_000;
 type ReviewSection = "overview" | "foundation" | "execution" | typeof STEP_ORDER[number];
 
-export function BrandTreatmentReview({ workflowId, responseLocale = "en-US", onClose, onConfirmed, onProductionRefresh }: {
+export function BrandTreatmentReview({ workflowId, responseLocale = "en-US", onClose, onConfirmed, onProductionRefresh, onSubmissionStart }: {
+  onSubmissionStart?: () => () => void;
   workflowId: string; responseLocale?: string; onClose: () => void; onConfirmed: () => void | Promise<void>; onProductionRefresh?: () => void | Promise<void>;
 }) {
   const t = useTranslation(responseLocale);
@@ -102,6 +103,7 @@ export function BrandTreatmentReview({ workflowId, responseLocale = "en-US", onC
     && /^[a-f0-9]{64}$/.test(document.content_digest) && !panel?.treatment_locked && !needsRefresh && !editing && !locked;
   async function confirm() {
     if (!canConfirm || !document || inFlight.current) return;
+    const finishSubmission = onSubmissionStart?.();
     inFlight.current = true; setPendingAction("confirming"); setError("");
     try {
       await agentCanvasApi.brandLockTreatment(workflowId, document.content_digest);
@@ -123,7 +125,11 @@ export function BrandTreatmentReview({ workflowId, responseLocale = "en-US", onC
           ? t("Production state changed. Refresh was attempted; restore the state and retry. The current review and digest were kept.")
           : t("Confirmation or production handoff is not complete. The current review is kept; restore the state and retry the same version."));
       }
-    } finally { inFlight.current = false; if (mounted.current) setPendingAction(null); }
+    } finally {
+      finishSubmission?.();
+      inFlight.current = false;
+      if (mounted.current) setPendingAction(null);
+    }
   }
   return createPortal(
     <dialog ref={dialog} className="brand-treatment-review" aria-labelledby={headingId}

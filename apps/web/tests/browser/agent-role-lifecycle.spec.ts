@@ -70,9 +70,11 @@ test("terminal outcomes stop motion and a retry creates a new working task", asy
 });
 
 test("three character occurrences keep Main and Turnaround state independent", async ({ page }) => {
+  await page.clock.install();
   await page.goto(URL);
   const role = page.locator(character);
   await page.getByRole("button", { name: "Media success" }).click();
+  await expect(role.getByTestId("agent-role-animation-frame")).toHaveAttribute("data-motion-state", "idle");
   await page.getByRole("button", { name: "Occurrence 2 Turnaround" }).click();
   await expect(page.getByTestId("lifecycle-occurrence")).toHaveText("character-2");
   await expect(page.getByTestId("lifecycle-character-phase")).toHaveText("turnaround");
@@ -98,5 +100,7 @@ test("three character occurrences keep Main and Turnaround state independent", a
   await page.getByRole("button", { name: "Occurrence 1 Main" }).click();
   await expect(page.getByTestId("lifecycle-occurrence")).toHaveText("character-1");
   await expect(page.getByTestId("lifecycle-phase")).toHaveText("completed");
+  // Reconcile the previous occurrence's pending Turn on the next chat poll.
+  await page.clock.fastForward(5_000);
   await expect(role.getByTestId("agent-role-animation-frame")).toHaveAttribute("data-motion-state", "idle");
 });

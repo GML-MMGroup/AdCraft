@@ -36,7 +36,7 @@ it("requires a click, replaces authority, keeps confirmed details and permanentl
   expect(api.brandNextQuestion).not.toHaveBeenCalled();
   expect(h.result.current.blocksSubmission("old")).toBe(true);
   await act(async () => { await h.result.current.refresh(); });
-  expect(api.brandNextQuestion).toHaveBeenCalledExactlyOnceWith("w");
+  expect(api.brandNextQuestion).toHaveBeenCalledExactlyOnceWith("w", { retryFailed: true });
   expect(h.onDecisions).toHaveBeenCalledExactlyOnceWith(panel);
   expect(h.onSession).toHaveBeenCalledExactlyOnceWith(session);
   expect(panel.treatment_steps).toEqual([{ step_key: "hook", selected_label: "Retained Hook", detail: "Confirmed design" }]);

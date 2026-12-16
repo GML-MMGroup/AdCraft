@@ -27,6 +27,11 @@ const arkImageModel = {
       default: null,
     },
   ],
+  image_resolution_capabilities: {
+    parameter_modes: ["size"], size_options: ["1024x1024", "1536x1024"],
+    resolution_options: [], aspect_ratio_options: [], sizes_by_aspect_ratio: {},
+    pixel_bounds: null, default_parameters: {},
+  },
   reference_policy: {
     modes: [
       {
@@ -49,6 +54,14 @@ const openAiImageModel = {
   transport_kind: "openai_images_native",
   release_tier: "optional",
   conformance_status: "unverified",
+};
+
+const unverifiedRouterModel = {
+  ...openAiImageModel,
+  model_ref: "openrouter:unverified-image",
+  provider_id: "openrouter",
+  provider_model_id: "unverified-image",
+  display_name: "Unverified Router Image",
 };
 
 const retiredArkTextModel = {
@@ -103,6 +116,7 @@ async function installRoutes(page: Page) {
         body: JSON.stringify({
           items: [
             provider("volcengine_ark", "Volcengine Ark"),
+            provider("openrouter", "OpenRouter"),
             provider("openai", "OpenAI"),
             provider("litellm", "LiteLLM"),
           ],
@@ -126,8 +140,8 @@ async function installRoutes(page: Page) {
 
     if (url.pathname === "/api/v1/models") {
       const providerId = url.searchParams.get("provider");
-      const purpose = url.searchParams.get("purpose");
-      let items = [arkImageModel, openAiImageModel, retiredArkTextModel];
+      const purpose = url.searchParams.get("purpose") ?? url.searchParams.get("node_type");
+      let items = [arkImageModel, openAiImageModel, unverifiedRouterModel, retiredArkTextModel];
       if (providerId) items = items.filter((model) => model.provider_id === providerId);
       if (purpose) items = items.filter((model) => model.capability === purpose);
       await route.fulfill({
@@ -153,16 +167,18 @@ test("uses backend model eligibility on API Space without exposing transport pro
 
   await expect(page.getByRole("heading", { name: "API Space" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Volcengine Ark provider settings" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "OpenAI provider settings" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "OpenAI provider settings" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "LiteLLM provider settings" })).toHaveCount(0);
 
-  const openAi = page.getByRole("region", { name: "OpenAI provider settings" });
-  await expect(openAi.getByText("0 available / 1 discovered models")).toBeVisible();
+  const router = page.getByRole("region", { name: "OpenRouter provider settings" });
+  await expect(router.getByText("0 available / 1 discovered models")).toBeVisible();
 
   const imageDefault = page.getByLabel("Image default model");
   await expect(imageDefault).toHaveValue(arkImageModel.model_ref);
   await expect(imageDefault.locator("option", { hasText: "Doubao Seedream 4.0" })).toHaveCount(1);
   await expect(imageDefault.locator("option", { hasText: "GPT Image 2" })).toHaveCount(0);
+
+  await expect(imageDefault.locator("option", { hasText: "Unverified Router Image" })).toHaveCount(0);
 
   const textDefault = page.getByLabel("Text default model");
   await expect(textDefault).toHaveValue("");
@@ -170,13 +186,18 @@ test("uses backend model eligibility on API Space without exposing transport pro
   expect(requests.providerMutations).toEqual([]);
 });
 
-test("renders Agent Canvas controls from backend descriptors and reference policy", async ({ page }) => {
+test("renders supported image sizes without exposing reference policy metadata", async ({ page }) => {
   const requests = await installRoutes(page);
-  await page.goto("/tests/browser/agent-canvas-manual-prompt-mock.html?provider=1");
+  await page.goto("/tests/browser/agent-canvas-manual-prompt-mock.html?modelCache=1");
+  await page.getByRole("button", { name: "Open image", exact: true }).click();
 
-  await expect(page.getByLabel("Resolution")).toBeVisible();
-  await expect(page.getByText("Native reference slots", { exact: true })).toBeVisible();
-  await expect(page.getByText("Product · Scene", { exact: true })).toBeVisible();
-  await expect(page.getByText("2 images maximum", { exact: true })).toBeVisible();
+  const size = page.getByLabel("Size", { exact: true });
+  await size.click();
+  const menu = page.getByRole("listbox", { name: "Size" });
+  await expect(menu.getByRole("option")).toHaveText(["auto", "1024x1024 (1:1)", "1536x1024 (3:2)"]);
+  await menu.getByRole("option", { name: "1536x1024" }).click();
+  await expect(size).toHaveText("1536x1024 (3:2)");
+  await expect(page.getByRole("button", { name: "Choose asset references" })).toBeEnabled();
+  await expect(page.getByText(/Native reference slots|Product · Scene|2 images maximum/)).toHaveCount(0);
   expect(requests.providerMutations).toEqual([]);
 });

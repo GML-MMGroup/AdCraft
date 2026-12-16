@@ -1,10 +1,18 @@
 import { once } from "node:events";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAgentRuntimeServer } from "../src/server.js";
 import type { AgentModelAdapter, EventSink } from "../src/runtime.js";
 import type { AgentRunRequest } from "../src/generated/agent-runtime.js";
+import { loadRuntimeManifest } from "../src/manifest.js";
+import { AgentOperationFailure } from "../src/operation-recovery.js";
+import { AgentPromptInputProjectionError } from "../src/prompt-input-projection.js";
+import {
+  PythonInternalClient,
+  PythonInternalUnavailableError,
+} from "../src/python-internal-client.js";
 
 const servers: Array<ReturnType<typeof createAgentRuntimeServer>> = [];
 
@@ -12,18 +20,22 @@ const request: AgentRunRequest = {
   protocol_version: "1",
   run_id: "arun_test",
   request_id: "req_test",
-  agent_name: "front_desk",
-  operation: "workflow_creation",
+  contract_digest: loadRuntimeManifest().contract_digest,
+  context_snapshot_id: "context_test",
+  agent_name: "video_agent",
+  operation: "workflow_conversation",
   deadline_at: new Date(Date.now() + 5 * 60_000).toISOString(),
-  model_policy_id: "front_desk.workflow_creation.v1",
+  model_policy_id: "video_agent.workflow_conversation.v1",
   context: {
-    operation: "workflow_creation",
+    context_kind: "workflow_conversation",
+    conversation_id: "conversation_test",
     user_input: "Create a product launch workflow.",
+    workflow_id: "adwf_v2_test",
   },
   policy: {
     max_turns: 4,
     max_tool_calls: 4,
-    max_handoffs: 1,
+    max_handoffs: 0,
     timeout_seconds: 2,
     max_input_bytes: 4096,
     max_output_bytes: 4096,
@@ -58,6 +70,80 @@ async function start(adapter?: AgentModelAdapter, options: Record<string, unknow
 }
 
 describe("agent runtime server", () => {
+  it.each(["vision", "script"])("keeps the %s remake endpoint available alongside the other mode", async kind => {
+    const baseUrl = await start();
+    const response = await fetch(`${baseUrl}/internal/v1/remake-${kind}`, {
+      method: "POST",
+      headers: { authorization: "Bearer test-token" },
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ code: `remake_${kind}_unavailable` });
+  });
+
+  it.each([false, true])("accepts a complete 4 MiB UTF-8 request (explicit budget: %s)", async (explicitBudget) => {
+    const inputLimit = 4_194_304;
+    const run = vi.fn(async (_request: AgentRunRequest) => ({}));
+    const baseUrl = await start({ run });
+    const payload = {
+      ...request,
+      operation: "brand_treatment_step",
+      context: { operation: "brand_treatment_step", user_input: "" },
+      policy: explicitBudget ? { ...request.policy, max_input_bytes: inputLimit } : undefined,
+    };
+    const remaining = inputLimit - Buffer.byteLength(JSON.stringify(payload));
+    payload.context.user_input = "场".repeat(Math.floor(remaining / 3)) + "x".repeat(remaining % 3);
+    const body = JSON.stringify(payload);
+    expect(Buffer.byteLength(body)).toBe(inputLimit);
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST", headers: { authorization: "Bearer test-token", "content-type": "application/json" }, body,
+    });
+    const content = await response.text();
+    expect(response.status).toBe(200);
+    expect(content).toContain('"event_type":"run_completed"');
+    expect(run).toHaveBeenCalledOnce();
+    expect((run.mock.calls[0]?.[0].context as { user_input: string }).user_input).toBe(payload.context.user_input);
+  });
+
+  it("reports an oversized HTTP request before calling the adapter", async () => {
+    const run = vi.fn(async () => ({}));
+    const baseUrl = await start({ run });
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST", headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+      body: JSON.stringify({ ...request, context: { operation: "brand_treatment_step", user_input: "x".repeat(4_194_304) } }),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "agent_run_budget_exceeded" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("continues to enforce an explicitly smaller per-run input budget", async () => {
+    const run = vi.fn(async () => ({}));
+    const baseUrl = await start({ run });
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST", headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+      body: JSON.stringify({
+        ...request, operation: "brand_treatment_step",
+        context: { operation: "brand_treatment_step", user_input: "x".repeat(4096) },
+      }),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "agent_run_budget_exceeded" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("classifies an expired small request as a deadline failure before model submission", async () => {
+    const run = vi.fn(async () => ({}));
+    const baseUrl = await start({ run });
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+      body: JSON.stringify({ ...request, deadline_at: "2000-01-01T00:00:00.000Z" }),
+    });
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ code: "agent_deadline_exceeded" });
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("protects health and run endpoints with internal auth", async () => {
     const baseUrl = await start();
     const denied = await fetch(`${baseUrl}/internal/v1/health`);
@@ -96,6 +182,24 @@ describe("agent runtime server", () => {
       expect.objectContaining({ event_type: "run_started" }),
       expect.objectContaining({ event_type: "run_completed" }),
     ]);
+  });
+
+  it("rejects a request built against a different contract digest", async () => {
+    const baseUrl = await start();
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        contract_digest: "0".repeat(64),
+      }),
+    });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "agent_contract_mismatch" });
   });
 
   it("cancels a running request without emitting two terminal events", async () => {
@@ -174,7 +278,8 @@ describe("agent runtime server", () => {
         ...request,
         run_id: "arun_deadline",
         request_id: "req_deadline",
-        deadline_at: new Date(Date.now() + 20).toISOString(),
+        // Allow HTTP admission to finish before the in-flight deadline fires.
+        deadline_at: new Date(Date.now() + 500).toISOString(),
       }),
     });
     const events = (await response.text())
@@ -186,6 +291,283 @@ describe("agent runtime server", () => {
       event_type: "run_failed",
       payload: { code: "agent_deadline_exceeded" },
     });
+  });
+
+  it.each([
+    "agent_provider_timeout",
+    "agent_provider_transport_failed",
+    "agent_model_capability_mismatch",
+    "agent_prompt_not_found",
+    "agent_prompt_contract_mismatch",
+    "agent_required_skill_missing",
+    "agent_skill_context_budget_exceeded",
+    "agent_optional_skill_not_allowed",
+    "agent_protocol_mismatch",
+    "agent_structured_output_invalid",
+    "acceptance_model_trace_invalid",
+    "acceptance_model_trace_unsafe",
+    "acceptance_model_replay_forbidden",
+    "acceptance_model_replay_miss",
+    "acceptance_model_replay_mismatch",
+    "acceptance_model_replay_unused",
+    "agent_contract_validation_failed",
+  ])("preserves typed adapter failure %s", async (code) => {
+    const adapter: AgentModelAdapter = {
+      async run() {
+        throw new Error(code);
+      },
+    };
+    const baseUrl = await start(adapter);
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        run_id: `arun_${code}`,
+        request_id: `req_${code}`,
+      }),
+    });
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as {
+        event_type: string;
+        payload: { code: string };
+      });
+
+    expect(events.at(-1)).toMatchObject({
+      event_type: "run_failed",
+      payload: { code },
+    });
+  });
+
+  it("reports an unreachable Python API as a retryable runtime outage", async () => {
+    const adapter: AgentModelAdapter = {
+      async run() {
+        throw new PythonInternalUnavailableError(true);
+      },
+    };
+    const baseUrl = await start(adapter);
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        run_id: "arun_python_unreachable",
+        request_id: "req_python_unreachable",
+      }),
+    });
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as {
+        event_type: string;
+        payload: { code: string; retryable: boolean };
+      });
+
+    expect(events.at(-1)).toMatchObject({
+      event_type: "run_failed",
+      payload: {
+        code: "agent_runtime_unavailable",
+        retryable: true,
+        audit: {
+          failure_boundary: "runtime_config_unreachable",
+          model_submission_count: 0,
+          response_activity_observed: false,
+        },
+      },
+    });
+  });
+
+  it.each(["partial", "oversized"])("classifies a %s runtime-config response", async (bodyKind) => {
+    let destroyConfigBody: (() => void) | undefined;
+    const backend = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      if (bodyKind === "oversized") {
+        response.end(JSON.stringify({ padding: "x".repeat(65_536) }));
+      } else {
+        destroyConfigBody = () => response.destroy();
+        response.write('{"protocol_version":');
+      }
+    });
+    backend.listen(0, "127.0.0.1");
+    await once(backend, "listening");
+    servers.push(backend);
+    const address = backend.address() as AddressInfo;
+    let configHeadersReceived = false;
+    const client = new PythonInternalClient({
+      baseUrl: `http://127.0.0.1:${address.port}`,
+      internalToken: "internal-token",
+      fetchImpl: async (input, init) => {
+        const response = await fetch(input, init);
+        configHeadersReceived = true;
+        destroyConfigBody?.();
+        return response;
+      },
+    });
+    const adapter: AgentModelAdapter = {
+      async run(runRequest) {
+        await client.runtimeSource(
+          "llm-default",
+          runRequest.run_id,
+          runRequest.agent_name,
+          runRequest.operation,
+          runRequest.model_policy_id,
+          "siliconflow:zai-org/GLM-5.2",
+        );
+        throw new Error("Unexpected model submission.");
+      },
+    };
+    const baseUrl = await start(adapter);
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        run_id: `arun_config_${bodyKind}`,
+        request_id: `req_config_${bodyKind}`,
+      }),
+    });
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event_type: string; payload: unknown });
+
+    expect(configHeadersReceived).toBe(true);
+    expect(events.filter((event) => event.event_type === "run_failed")).toHaveLength(1);
+    expect(events.at(-1)).toMatchObject({
+      event_type: "run_failed",
+      payload: bodyKind === "oversized" ? {
+        code: "agent_protocol_mismatch",
+        retryable: false,
+      } : {
+        code: "agent_runtime_unavailable",
+        retryable: true,
+        audit: {
+          failure_boundary: "runtime_config_unreachable",
+          model_submission_count: 0,
+          response_activity_observed: false,
+        },
+      },
+    });
+  });
+
+  it("sanitizes an untyped context input failure as a generic runtime failure", async () => {
+    const adapter: AgentModelAdapter = {
+      async run() {
+        throw new Error("agent_context_input_missing");
+      },
+    };
+    const baseUrl = await start(adapter);
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        run_id: "arun_untyped_context_input",
+        request_id: "req_untyped_context_input",
+        context: {
+          context_kind: "workflow_conversation",
+          conversation_id: "conversation_untyped_context_input",
+          workflow_id: "adwf_v2_untyped_context_input",
+          user_input: "Continue the current workflow.",
+        },
+      }),
+    });
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as {
+        event_type: string;
+        payload: { code: string };
+      });
+
+    expect(events.at(-1)).toMatchObject({
+      event_type: "run_failed",
+      payload: { code: "agent_runtime_unavailable" },
+    });
+  });
+
+  it("preserves a typed context input failure with bounded diagnostics", async () => {
+    const diagnostic = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const adapter: AgentModelAdapter = {
+      async run() {
+        throw new AgentPromptInputProjectionError(
+          "agent_context_input_missing",
+          "StoryboardSegmentAuthoringContextV2",
+          "storyboard-segment-narrative-goal-v1",
+        );
+      },
+    };
+    const baseUrl = await start(adapter);
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        run_id: "arun_typed_context_input",
+        request_id: "req_typed_context_input",
+        context: {
+          context_kind: "workflow_conversation",
+          conversation_id: "conversation_typed_context_input",
+          workflow_id: "adwf_v2_typed_context_input",
+          user_input: "Sensitive prompt content must not enter diagnostics.",
+        },
+      }),
+    });
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as {
+        event_type: string;
+        payload: {
+          code: string;
+          retryable: boolean;
+          audit: Record<string, unknown>;
+        };
+      });
+
+    expect(events.at(-1)).toMatchObject({
+      event_type: "run_failed",
+      payload: {
+        code: "agent_context_input_missing",
+        retryable: false,
+        audit: {
+          attempt_stage: "initial",
+          operation: "workflow_conversation",
+          context_contract_name: "StoryboardSegmentAuthoringContextV2",
+          projection_id: "storyboard-segment-narrative-goal-v1",
+        },
+      },
+    });
+    expect(
+      events.filter((item) =>
+        ["run_failed", "run_cancelled", "run_completed"].includes(
+          item.event_type,
+        ),
+      ),
+    ).toHaveLength(1);
+    expect(diagnostic).toHaveBeenCalledOnce();
+    const serialized = String(diagnostic.mock.calls[0]?.[0]);
+    expect(serialized).toContain('"stable_error_code":"agent_context_input_missing"');
+    expect(serialized).not.toContain("Sensitive prompt content");
+    expect(serialized).not.toContain("stack");
+    diagnostic.mockRestore();
   });
 
   it("enforces a bounded cognitive concurrency pool", async () => {
@@ -222,6 +604,10 @@ describe("agent runtime server", () => {
         ...request,
         run_id: "arun_pool_two",
         request_id: "req_pool_two",
+        context: {
+          ...request.context,
+          conversation_id: "conversation_pool_two",
+        },
       }),
     });
     await fetch(`${baseUrl}/internal/v1/agent-runs/arun_pool_one/cancel`, {
@@ -238,6 +624,129 @@ describe("agent runtime server", () => {
     expect(await second.json()).toMatchObject({ code: "agent_run_capacity_exceeded" });
   });
 
+  it("allows two conversations by default and rejects a third active run", async () => {
+    let entered = 0;
+    let bothEntered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      bothEntered = resolve;
+    });
+    const adapter: AgentModelAdapter = {
+      async run(_request: AgentRunRequest, signal: AbortSignal) {
+        entered += 1;
+        if (entered === 2) bothEntered();
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("cancel", "AbortError")),
+          );
+        });
+        return {};
+      },
+    };
+    const baseUrl = await start(adapter);
+    const active = ["one", "two"].map((suffix) =>
+      fetch(`${baseUrl}/internal/v1/agent-runs`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          ...request,
+          run_id: `arun_default_${suffix}`,
+          request_id: `req_default_${suffix}`,
+          context: {
+            ...request.context,
+            conversation_id: `conversation_${suffix}`,
+          },
+        }),
+      }),
+    );
+    await started;
+    const third = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        run_id: "arun_default_three",
+        request_id: "req_default_three",
+        context: {
+          ...request.context,
+          conversation_id: "conversation_three",
+        },
+      }),
+    });
+    await Promise.all(
+      ["one", "two"].map((suffix) =>
+        fetch(`${baseUrl}/internal/v1/agent-runs/arun_default_${suffix}/cancel`, {
+          method: "POST",
+          headers: { authorization: "Bearer test-token" },
+        }),
+      ),
+    );
+    await Promise.all(active);
+
+    expect(third.status).toBe(503);
+    expect(await third.json()).toMatchObject({
+      code: "agent_run_capacity_exceeded",
+    });
+  });
+
+  it("rejects concurrent runs for the same conversation", async () => {
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const adapter: AgentModelAdapter = {
+      async run(_request: AgentRunRequest, signal: AbortSignal) {
+        entered();
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("cancel", "AbortError")),
+          );
+        });
+        return {};
+      },
+    };
+    const baseUrl = await start(adapter);
+    const first = fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        run_id: "arun_conversation_one",
+        context: { ...request.context, conversation_id: "conversation_one" },
+      }),
+    });
+    await started;
+    const second = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        ...request,
+        run_id: "arun_conversation_two",
+        request_id: "req_conversation_two",
+        context: { ...request.context, conversation_id: "conversation_one" },
+      }),
+    });
+    await fetch(`${baseUrl}/internal/v1/agent-runs/arun_conversation_one/cancel`, {
+      method: "POST",
+      headers: { authorization: "Bearer test-token" },
+    });
+    await first;
+
+    expect(second.status).toBe(409);
+    expect(await second.json()).toMatchObject({ code: "agent_run_conflict" });
+  });
+
   it("fails with one terminal event when the event byte budget is exceeded", async () => {
     const adapter: AgentModelAdapter = {
       async run(_request: AgentRunRequest, _signal: AbortSignal, emit: EventSink) {
@@ -245,7 +754,7 @@ describe("agent runtime server", () => {
           protocol_version: "1",
           seq: 0,
           run_id: "arun_test",
-          agent_name: "front_desk",
+          agent_name: "video_agent",
           event_type: "output_delta",
           created_at: new Date().toISOString(),
           payload: { text: "x".repeat(1000) },
@@ -275,7 +784,7 @@ describe("agent runtime server", () => {
           protocol_version: "1",
           seq: 0,
           run_id: "arun_event_budget",
-          agent_name: "front_desk",
+          agent_name: "video_agent",
           event_type: "output_delta",
           created_at: new Date().toISOString(),
           payload: { text: "x".repeat(1000) },
@@ -342,6 +851,182 @@ describe("agent runtime server", () => {
       event_type: "run_failed",
       payload: { code: "agent_structured_output_invalid" },
     });
+  });
+
+  it("preserves provider credential failures from the internal broker", async () => {
+    const adapter: AgentModelAdapter = {
+      async run() {
+        throw new Error("provider_credentials_missing");
+      },
+    };
+    const baseUrl = await start(adapter);
+    const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(request),
+    });
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as {
+        event_type: string;
+        payload: { code?: string; audit?: Record<string, unknown> };
+      });
+
+    expect(events.at(-1)).toMatchObject({
+      event_type: "run_failed",
+      payload: {
+        code: "provider_credentials_missing",
+        audit: {
+          attempt_stage: "initial",
+          failure_boundary: "operation_preparation",
+          model_submission_count: 0,
+          operation: "workflow_conversation",
+          response_activity_observed: false,
+          retryable: false,
+          terminal_code: "provider_credentials_missing",
+        },
+      },
+    });
+  });
+
+  it("writes a bounded diagnostic for a structured submission rejection", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const adapter: AgentModelAdapter = {
+      async run() {
+        throw new Error("agent_structured_output_invalid");
+      },
+    };
+    const baseUrl = await start(adapter);
+    try {
+      await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          ...request,
+          run_id: "arun_diagnostic",
+          context: {
+            ...request.context,
+            user_input: "Private prompt that must not reach diagnostics.",
+          },
+        }),
+      });
+
+      const diagnostic = warning.mock.calls
+        .map(([entry]) => String(entry))
+        .find((entry) => entry.includes("agent_structured_submission_rejected"));
+      expect(diagnostic).toContain("arun_diagnostic");
+      expect(diagnostic).toContain("video_agent");
+      expect(diagnostic).toContain("workflow_conversation");
+      expect(diagnostic).toContain("agent_structured_output_invalid");
+      expect(diagnostic).toContain("structured_submission");
+      expect(diagnostic).not.toContain("Private prompt");
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it.each([
+    ["agent_provider_timeout", "Agent provider request timed out.", 504, "APIConnectionTimeoutError", "ETIMEDOUT"],
+    ["agent_provider_insufficient_balance", "The Agent provider has insufficient balance or credits. Please top up your account or switch to another model provider.", 402, "APIError", "insufficient_balance"],
+  ] as const)("emits one sanitized terminal provider diagnostic and failure audit for %s", async (code, message, httpStatus, exceptionClass, errorCode) => {
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const adapter: AgentModelAdapter = {
+      async run() {
+        throw new AgentOperationFailure(
+          code,
+          "Private prompt /tmp/private Authorization: Bearer private-key",
+          false,
+          "initial",
+          {
+            provider: "siliconflow",
+            model_ref: "siliconflow:zai-org/GLM-5.2",
+            structured_transport: "non_streaming_tool_call",
+            thinking_format: "zai",
+            reasoning_control: "enable_thinking",
+            reasoning_mode: "deep",
+            enable_thinking: true,
+            thinking_budget_tokens: 2048,
+            deadline_seconds: 300,
+            max_output_tokens: 3072,
+            started_at: "2026-08-10T00:00:00.000Z",
+            finished_at: "2026-08-10T00:00:01.000Z",
+            duration_ms: 1000,
+            transport_retry_count: 0,
+            structured_attempt_count: 1,
+            operation_policy_id: "agent.proposal.v1",
+            operation_class: "proposal",
+            effective_timeout_ms: 295000,
+            request_bytes: 128,
+            schema_bytes: 256,
+            response_activity_observed: false,
+            attempt_stage: "initial",
+            safe_exception_class: exceptionClass,
+            safe_error_code: errorCode,
+            http_status: httpStatus,
+            provider_trace_id: "trace-safe-123",
+          },
+        );
+      },
+    };
+    const baseUrl = await start(adapter);
+    try {
+      const response = await fetch(`${baseUrl}/internal/v1/agent-runs`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-token",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ ...request, run_id: "arun_provider_diagnostic" }),
+      });
+      const events = (await response.text())
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as {
+          event_type: string;
+          payload: Record<string, unknown>;
+        });
+      const failed = events.filter((item) => item.event_type === "run_failed");
+
+      expect(failed).toHaveLength(1);
+      expect(failed[0]?.payload).toMatchObject({
+        code,
+        message,
+        retryable: false,
+        audit: {
+          failure_boundary: "provider",
+          model_submission_count: 1,
+          operation: "workflow_conversation",
+          operation_policy_id: "agent.proposal.v1",
+          effective_timeout_ms: 295000,
+          response_activity_observed: false,
+          retryable: false,
+          safe_exception_class: exceptionClass,
+          safe_error_code: errorCode,
+          terminal_code: code,
+        },
+      });
+      const serializedPayload = JSON.stringify(failed[0]?.payload);
+      expect(serializedPayload).not.toContain("private-key");
+      expect(serializedPayload).not.toContain("/tmp/private");
+      expect(serializedPayload).not.toContain("Authorization");
+      const entries = diagnostic.mock.calls
+        .map(([entry]) => String(entry))
+        .filter((entry) => entry.includes("agent_provider_terminal_failure"));
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toContain("trace-safe-123");
+      expect(entries[0]).not.toContain("private-key");
+      expect(entries[0]).not.toContain("/tmp/private");
+      expect(entries[0]).not.toContain("Authorization");
+    } finally {
+      diagnostic.mockRestore();
+    }
   });
 
   it("separates bounded runtime audit from the completed business value", async () => {

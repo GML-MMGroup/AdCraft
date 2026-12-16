@@ -3,11 +3,13 @@ import { guidedInteractionCopy } from "./guidedInteractionCopy.ts";
 import { useId, useMemo, useRef, useState } from "react";
 
 import type {
+  GuidedBrandFormRowV1,
   GuidedInteractionSubmitRequestV1,
   GuidedInteractionV1,
 } from "../../../types-v2.ts";
-import { DecisionDockFrame } from "./DecisionDockFrame.tsx";
-import { BRAND_STAGE_LABELS } from "../brand/brandStageLabels.ts";
+import { QuestionDeck } from "./QuestionDeck";
+import { QuestionOption, QuestionOptions } from "./QuestionCard";
+import { brandSlotLabels } from "./brandFormSummary";
 import type { DecisionDockIssue } from "./decisionDockIssue.ts";
 
 export type BrandFormAnswer = {
@@ -59,26 +61,9 @@ export function BrandFormInteraction({
   const [submitted, setSubmitted] = useState(false);
   const submittedState = submitted || interaction.status === "submitted";
   const fieldIdBase = useId();
-  const rowRefs = useRef(new Map<string, HTMLElement>());
+  const focusCustom = useRef<string | null>(null);
 
-  const answeredCount = useMemo(
-    () => content?.rows.filter((row) => answerIsComplete(row, answers[row.question_id])).length ?? 0,
-    [answers, content],
-  );
   if (!content) return null;
-
-  const firstUnansweredIndex = content.rows.findIndex((row) => !answerIsComplete(row, answers[row.question_id]));
-  const firstUnanswered = firstUnansweredIndex >= 0 ? content.rows[firstUnansweredIndex]! : null;
-
-  // Scroll only the dock body; scrollIntoView would also scroll the clipped
-  // overlay and panel ancestors and shift the whole card out of place.
-  const jumpToRow = (questionId: string) => {
-    const row = rowRefs.current.get(questionId);
-    const body = row?.closest(".agent-chat__decision-dock-body");
-    if (!row || !body) return;
-    body.scrollBy?.({ top: row.getBoundingClientRect().top - body.getBoundingClientRect().top, behavior: "smooth" });
-    row.querySelector<HTMLInputElement>("input[type=radio]:not(:disabled)")?.focus({ preventScroll: true });
-  };
 
   const complete = content.rows.length > 0 && content.rows.every((row) => answerIsComplete(row, answers[row.question_id]));
   const canSubmit = complete
@@ -135,124 +120,77 @@ export function BrandFormInteraction({
     if (accepted) setSubmitted(true);
   };
 
-  return (
-    <DecisionDockFrame
-      className={`agent-chat__decision-dock--brand-form${content.rows.some(row => row.options.filter(option => option.option_id !== row.custom_option_id).length > 3) ? " is-expanded" : ""}`}
-      title={content.title}
-      eyebrow={t(BRAND_STAGE_LABELS[content.stage])}
-      meta={t("{count} questions", { count: content.rows.length })}
-      context={[copy(content.instructions), t("You can view your selected options in the left panel.")].filter(Boolean).join(" ")}
-      pending={pending || submittedState || disabled}
-      issue={issue}
-      footerSummary={(
-        <>
-          {t("{count} of {total} answered", { count: answeredCount, total: content.rows.length })}
-          {firstUnanswered && !submittedState ? (
-            <button
-              type="button"
-              className="agent-chat__brand-form-jump"
-              onClick={() => jumpToRow(firstUnanswered.question_id)}
-            >
-              {t("Go to question {number}", { number: String(firstUnansweredIndex + 1).padStart(2, "0") })}
-            </button>
-          ) : null}
-        </>
-      )}
-      submitLabel={t("Confirm entire form")}
-      submitDisabled={!canSubmit}
-      onSubmit={() => void submit()}
-    >
-      <div className="agent-chat__brand-form" data-testid="brand-form">
-        <div className="agent-chat__brand-form-table" role="table" aria-label={copy(content.title ?? interaction.title)}>
-          {content.rows.map((row, rowIndex) => {
-            const answer = answers[row.question_id];
-            const rowIssue = issue?.fieldId === row.question_id ? issue : null;
-            const errorId = `${fieldIdBase}-${row.question_id}-error`;
-            const customSelected = answer?.selectedOptionId === row.custom_option_id;
-            const customLabel = copy(row.options.find((option) => option.option_id === row.custom_option_id)?.label || t("Custom"));
-            // Unselected prefills stay visible as editable drafts; otherwise the
-            // field only appears once Custom is chosen.
-            const showCustomInput = customSelected || row.prefill_value != null || Boolean(rowIssue);
-            return (
-              <section
-                className={`agent-chat__brand-form-row${answerIsComplete(row, answer) ? " is-answered" : ""}`}
-                key={row.question_id}
-                role="row"
-                ref={(element) => {
-                  if (element) rowRefs.current.set(row.question_id, element);
-                  else rowRefs.current.delete(row.question_id);
-                }}
-              >
-                <div className="agent-chat__brand-form-prompt" role="rowheader">
-                  <span className="agent-chat__brand-form-row-number">{String(rowIndex + 1).padStart(2, "0")}</span>
-                  <strong>{copy(row.prompt)}</strong>
-                  {row.required ? <em>{t("Required")}</em> : null}
-                </div>
-                <div className="agent-chat__brand-form-options" role="radiogroup" aria-label={copy(row.prompt)}>
-                  {row.options.filter((option) => option.option_id !== row.custom_option_id).map((option) => {
-                    const selected = answer?.selectedOptionId === option.option_id;
-                    return (
-                      <label
-                        className={`agent-chat__brand-form-option${selected ? " is-selected" : ""}`}
-                        key={option.option_id}
-                      >
-                        <input
-                          type="radio"
-                          name={`${interaction.interaction_id}-${row.question_id}`}
-                          value={option.option_id}
-                          checked={selected}
-                          disabled={pending || submittedState || disabled}
-                          onChange={() => updateAnswer(row.question_id, option.option_id)}
-                        />
-                        <span className="agent-chat__brand-form-option-mark" aria-hidden="true">✓</span>
-                        <span className="agent-chat__brand-form-option-copy">
-                          <strong>{option.label}</strong>
-                          {option.why ? <small>{option.why}</small> : null}
-                        </span>
-                      </label>
-                    );
-                  })}
-                  <label className={`agent-chat__brand-form-option is-custom${customSelected ? " is-selected" : ""}`}>
-                    <input
-                      type="radio"
-                      name={`${interaction.interaction_id}-${row.question_id}`}
-                      value={row.custom_option_id}
-                      checked={customSelected}
-                      disabled={pending || submittedState || disabled}
-                      onChange={() => updateAnswer(row.question_id, row.custom_option_id)}
-                    />
-                    <span className="agent-chat__brand-form-option-mark" aria-hidden="true">✓</span>
-                    <span className="agent-chat__brand-form-option-copy">
-                      <strong>{customLabel}</strong>
-                      <small>{t("Describe the direction you want to keep.")}</small>
-                    </span>
-                  </label>
-                </div>
-                {showCustomInput ? <label className="agent-chat__brand-form-custom-input">
-                  <span>{t("Custom content")}</span>
-                  <input
-                    aria-label={t("Custom content: {prompt}", { prompt: copy(row.prompt) })}
-                    aria-describedby={rowIssue ? errorId : undefined}
-                    aria-invalid={rowIssue ? "true" : undefined}
-                    type="text"
-                    value={answer?.customText ?? ""}
-                    placeholder={t("Submitted only when Custom is selected")}
-                    disabled={pending || submittedState || disabled || (row.prefill_value == null && !customSelected)}
-                    onChange={(event) => updateCustomText(row.question_id, event.target.value)}
-                  />
-                  {!customSelected && answer?.customText.trim() ? (
-                    <small className="agent-chat__brand-form-custom-hint">
-                      {t("Select “{option}” to submit this text.", { option: customLabel })}
-                    </small>
-                  ) : null}
-                  {rowIssue ? <small id={errorId} className="agent-chat__decision-dock-field-error">{copy(rowIssue.summary)}</small> : null}
-                </label> : null}
-              </section>
-            );
-          })}
-        </div>
-        {submittedState ? <p className="agent-chat__brand-form-status" role="status">{t("Confirmed. Preparing the next stage.")}</p> : null}
-      </div>
-    </DecisionDockFrame>
-  );
+  const renderFields = (row: GuidedBrandFormRowV1, advance?: () => void) => {
+    const answer = answers[row.question_id];
+    const rowIssue = issue?.fieldId === row.question_id ? issue : null;
+    const errorId = `${fieldIdBase}-${row.question_id}-error`;
+    const customSelected = answer?.selectedOptionId === row.custom_option_id;
+    const customLabel = copy(row.options.find((option) => option.option_id === row.custom_option_id)?.label || t("Custom"));
+    // Unselected prefills stay visible as editable drafts; otherwise the
+    // field only appears once Custom is chosen.
+    const showCustomInput = customSelected || row.prefill_value != null || Boolean(rowIssue);
+    return <>
+      <QuestionOptions label={copy(row.prompt)}>
+        {row.options.filter((option) => option.option_id !== row.custom_option_id).map((option) => {
+          const selected = answer?.selectedOptionId === option.option_id;
+          return <QuestionOption key={option.option_id} name={`${interaction.interaction_id}-${row.question_id}`}
+            title={option.label} description={option.why} value={option.option_id} checked={selected}
+            disabled={pending || submittedState || disabled} onClick={selected ? advance : undefined}
+            onChange={() => { updateAnswer(row.question_id, option.option_id); advance?.(); }} />;
+        })}
+        <QuestionOption custom name={`${interaction.interaction_id}-${row.question_id}`}
+          title={customLabel} value={row.custom_option_id} checked={customSelected}
+          disabled={pending || submittedState || disabled} onChange={() => {
+            focusCustom.current = row.question_id;
+            updateAnswer(row.question_id, row.custom_option_id);
+          }} />
+      </QuestionOptions>
+      {showCustomInput ? <label className="agent-chat__brand-form-custom-input">
+        <span>{t("Custom content")}</span>
+        <input
+          aria-label={t("Custom content: {prompt}", { prompt: copy(row.prompt) })}
+          aria-describedby={rowIssue ? errorId : undefined}
+          aria-invalid={rowIssue ? "true" : undefined}
+          type="text"
+          ref={node => {
+            if (node && customSelected && focusCustom.current === row.question_id) {
+              focusCustom.current = null;
+              node.focus({ preventScroll: true });
+            }
+          }}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
+              && customSelected && answer?.customText.trim() && advance) {
+              event.preventDefault();
+              advance();
+            }
+          }}
+          value={answer?.customText ?? ""}
+          placeholder={t(customSelected ? "Type your answer" : "Submitted only when Custom is selected")}
+          disabled={pending || submittedState || disabled || (row.prefill_value == null && !customSelected)}
+          onChange={(event) => updateCustomText(row.question_id, event.target.value)}
+        />
+        {!customSelected && answer?.customText.trim() ? (
+          <small className="agent-chat__brand-form-custom-hint">
+            {t("Select “{option}” to submit this text.", { option: customLabel })}
+          </small>
+        ) : null}
+        {rowIssue ? <small id={errorId} className="agent-chat__decision-dock-field-error">{copy(rowIssue.summary)}</small> : null}
+      </label> : null}
+      {customSelected && advance && <button type="button" className="brand-card-use-answer"
+        disabled={!answer?.customText.trim() || pending || submittedState || disabled} onClick={advance}>
+        {t("Use this answer")}
+      </button>}
+    </>;
+  };
+
+  return <QuestionDeck title={copy(content.title)} instructions={copy(content.instructions)} rows={content.rows}
+    testId="brand-form" renderFields={renderFields} labelFor={row => {
+      const label = brandSlotLabels.get(row.slot_id);
+      return label && t(label);
+    }}
+    answered={content.rows.map(row => answerIsComplete(row, answers[row.question_id]))}
+    issue={issue} pending={pending} status={submittedState ? t("Confirmed. Preparing the next stage.") : undefined}
+    confirmLabel={t(content.stage === "brand-memory" ? "Confirm brand details" : "Confirm entire form")}
+    canSubmit={canSubmit} onConfirm={() => void submit()} />;
 }

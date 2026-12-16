@@ -59,6 +59,20 @@ class ModelSelectionService:
         self._automatic_routing = automatic_routing or AutomaticModelRoutingService()
 
     def validate_authoring(self, node: CanvasNodeV2) -> SelectedModelV1 | None:
+        # A ready media reference already has its output. Resolving a model here
+        # would require an unrelated generator just to attach an uploaded file.
+        # Run admission independently calls validate_selection, even for Ready nodes.
+        if (
+            node.node_type in {"image", "video", "audio"}
+            and node.status == "ready"
+            and node.output_asset_id
+            and node.latest_attempt is None
+            and node.model_selection_mode == "default"
+            and node.model_ref is None
+            and not node.generation_prompt
+            and not node.parameters
+        ):
+            return None
         return self.validate_selection(
             node_type=node.node_type,
             model_selection_mode=node.model_selection_mode,
@@ -135,10 +149,7 @@ class ModelSelectionService:
         defaults = self._catalog.get_default_records()
         default = defaults.get(default_key)
         if default is None:
-            raise _model_error(
-                "model_default_not_configured",
-                "No installation default is configured for this node type.",
-            )
+            raise missing_default_model_error(default_key)
         preferred = self._record(default.model_ref)
         if default.selection_mode != "automatic":
             return preferred
@@ -326,6 +337,14 @@ def _parameter_value_matches(descriptor: object, value: object) -> bool:
     if maximum is not None and value > maximum:
         return False
     return True
+
+
+def missing_default_model_error(default_key: str) -> V2PersistenceError:
+    return _model_error(
+        "model_default_not_configured",
+        "No installation default is configured for this node type.",
+        default_key=default_key,
+    )
 
 
 def _model_error(code: str, message: str, **details: object) -> V2PersistenceError:

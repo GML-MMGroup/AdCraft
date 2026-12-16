@@ -10,7 +10,10 @@ export function releaseWorkflowRefreshNodeFromEvent(
   const guidedEditing = event.event_type === "guided_editing_updated"
     || event.event_type === "editing_prepared"
     || event.event_type === "guided_editing_ready";
-  if (event.event_type !== "node_created" && !guidedEditing) return;
+  // Accepting existing images commits the source node directly, including character and scene sources.
+  if (event.event_type !== "node_created"
+    && event.event_type !== "guided_product_source_materialized"
+    && !guidedEditing) return;
   const nodeId = event.node_id
     ?? (guidedEditing && typeof event.payload?.editing_node_id === "string"
       ? event.payload.editing_node_id

@@ -162,7 +162,7 @@ class AgentCanvasCompositionRenderer:
 
         snapshot = V2MediaToolchainCapabilityService(self._settings).snapshot()
         return {
-            "contract": "agent-canvas-composition-renderer-v3",
+            "contract": "agent-canvas-composition-renderer-v4",
             "ffmpeg_fingerprint": snapshot.ffmpeg_fingerprint,
             "ffprobe_fingerprint": snapshot.ffprobe_fingerprint,
             "video_encoder": self._encoder or snapshot.selected_video_encoder,
@@ -233,9 +233,16 @@ class AgentCanvasCompositionRenderer:
                 trim,
                 geometry,
                 "setsar=1",
-                f"fps={fps:.6f}",
-                "format=yuv420p",
             ]
+            # FFmpeg 7.1 can drop the last source frame at EOF. Give fps one
+            # lookahead frame only when we know where to discard the padding.
+            known_end = entry.trim_end_seconds is not None or probe.duration_seconds is not None
+            if known_end:
+                video_filters.append("tpad=stop_mode=clone:stop=1")
+            video_filters.append(f"fps={fps:.6f}")
+            if known_end:
+                video_filters.append(f"trim=duration={duration:.6f}")
+            video_filters.append("format=yuv420p")
             if entry.transition == "fade" and entry.transition_duration_seconds > 0:
                 fade_start = max(duration - entry.transition_duration_seconds, 0.0)
                 video_filters.append(

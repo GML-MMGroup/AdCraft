@@ -15,6 +15,7 @@ const fixture = vi.hoisted(() => ({
       project_id: "project-1",
       workflow_id: "workflow-1",
       name: "Summer launch",
+      mode: "brand",
       is_favorite: false,
       updated_at: "2026-07-24T08:00:00Z",
       cover_asset_id: null,
@@ -69,6 +70,33 @@ describe("ProjectsPage batch selection", () => {
     vi.restoreAllMocks();
   });
 
+  it("opens the cover picker from the new card without navigating or showing a mode badge", () => {
+    renderPage();
+    expect(screen.getByRole("heading", { name: "Summer launch" })).toBeTruthy();
+    expect(screen.queryByText("Brand")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Change cover for Summer launch" }));
+    expect(screen.getByRole("dialog", { name: "Summer launch" })).toBeTruthy();
+    expect(fixture.openProject).not.toHaveBeenCalled();
+  });
+
+  it("offers favorite and trash actions directly without opening the project", () => {
+    const navigate = vi.fn();
+    render(<ProjectsPage navigate={navigate} />);
+
+    const add = screen.getByRole("button", { name: "Add Summer launch to favorites" });
+    const remove = screen.getByRole("button", { name: "Remove Winter launch from favorites" });
+    expect(add.getAttribute("aria-pressed")).toBe("false");
+    expect(remove.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(add);
+    fireEvent.click(remove);
+    expect(fixture.toggleProjectFavorite).toHaveBeenNthCalledWith(1, fixture.savedProjects[0]);
+    expect(fixture.toggleProjectFavorite).toHaveBeenNthCalledWith(2, fixture.savedProjects[1]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Move Winter launch to trash" }));
+    expect(fixture.moveProjectToTrash).toHaveBeenCalledWith("project-2");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("enters selection mode without making New Project selectable", () => {
     const view = renderPage();
 
@@ -76,6 +104,7 @@ describe("ProjectsPage batch selection", () => {
     expect(screen.getByRole("button", { name: "Select all" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Done" })).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: "Select New Project" })).toBeNull();
+    expect(view.container.querySelector(".project-card-action")).toBeNull();
 
     fireEvent.click(view.container.querySelector('[data-project-id="project-1"] .project-card-open') as HTMLElement);
 

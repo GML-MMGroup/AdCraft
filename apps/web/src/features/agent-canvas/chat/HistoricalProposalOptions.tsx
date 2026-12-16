@@ -1,3 +1,4 @@
+import { ConfirmIcon } from "../../../icons.tsx";
 import type { CapabilityProposalOptionV2 } from "../../../types-v2.ts";
 
 const OPTION_MARKERS = ["A", "B", "C", "D"] as const;
@@ -23,7 +24,7 @@ export function HistoricalProposalOptions({
               {OPTION_MARKERS[index] ?? String(index + 1)}
             </span>
             <span className="agent-chat__historical-option-copy">
-              <strong>{option.title}</strong>
+              <strong>{option.title}{selected && <ConfirmIcon />}</strong>
               <span>{option.public_summary}</span>
             </span>
           </article>

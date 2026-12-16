@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useUiLocale } from "../../../i18n/locale.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import type { UiMessageKey } from "../../../i18n/uiMessages.ts";
@@ -8,12 +8,14 @@ import type {
   ChatCapabilityActivityV2,
 } from "../../../types-v2.ts";
 import { AgentCapabilityIdentity } from "./AgentCapabilityIdentity.tsx";
+import { ScriptCheckpointDisclosure } from "./ScriptCheckpointDisclosure.tsx";
 import {
   activityActionableFailure,
   canRetryFailureInScope,
   failureUserAction,
 } from "./actionableFailure.ts";
 import { resolveAgentRoleMotionState } from "./agent-role-animation/resolveAgentRoleMotionState.ts";
+import { turnMediaReferenceMessage } from "./conversationRecovery.ts";
 import { capabilityDisplayName } from "./capabilityDisplayName.ts";
 
 const SCRIPT_COMPLETION_MESSAGES: Record<string, UiMessageKey> = {
@@ -100,6 +102,7 @@ export function formatActivityDuration(elapsedMs: number | null): string | null 
 
 export function CapabilityActivityRow({
   activity,
+  readCheckpoint,
   displayName = activity.capability_display_name,
   turn,
   retrying = false,
@@ -108,6 +111,7 @@ export function CapabilityActivityRow({
   onReviseRequest,
 }: {
   activity: ChatCapabilityActivityV2;
+  readCheckpoint?: (documentId: string, stage: string) => Promise<string>;
   displayName?: string;
   turn?: AgentCanvasChatTurnV2 | null;
   retrying?: boolean;
@@ -124,13 +128,15 @@ export function CapabilityActivityRow({
     : capabilityDisplayName(activity.capability_id, displayName, locale);
   const [technicalDetailsOpen, setTechnicalDetailsOpen] = useState(false);
   const actionableFailure = activityActionableFailure(activity, turn);
-  const retryable = canRetryFailureInScope(actionableFailure, "turn");
+  const mediaMessage = activity.status === "failed" ? turnMediaReferenceMessage(turn, activity.error_code) : null;
+  const retryable = !mediaMessage && canRetryFailureInScope(actionableFailure, "turn");
   const canRevise = failureUserAction(actionableFailure) === "revise";
-  const errorCode = turn?.operation_failure?.code ?? activity.error_code;
-  const errorMessage = turn?.operation_failure?.message ?? activity.message;
+  const errorCode = turn?.operation_failure?.code ?? activity.error_code ?? (mediaMessage ? turn?.error_code : null);
+  const errorMessage = turn?.operation_failure?.message ?? activity.message ?? (mediaMessage ? turn?.error_message : null);
   const stage = activityStageLabel(activity, turn, retrying);
   const stageLabel = completionMessage ? null : t(stage);
   const duration = formatActivityDuration(activity.elapsed_ms);
+  const { document_id: documentId, journey_stage: journeyStage } = activity;
   const rawBody = activity.presentation_text
     ?? (activity.status === "superseded"
       ? `${activity.capability_display_name} was superseded by later progress`
@@ -149,23 +155,19 @@ export function CapabilityActivityRow({
     || activity.status === "failed"
     || fallbackWarning;
 
-  return (
-    <section
-      className={`agent-chat__activity is-${activity.status}${compact ? " is-compact" : ""}`}
-      role="status"
-      aria-label={completionMessage ? name : locale.startsWith("zh") ? `${name} ${stageLabel}` : activityAriaLabel(name, stage)}
-    >
+  function renderHeader(label: ReactNode) {
+    return (
       <header className="agent-chat__activity-header">
         {compact ? (
           <div className="agent-chat__compact-capability-heading">
-            <strong>{name}</strong>
+            <strong>{label}</strong>
             {stageLabel ? <> <span>{stageLabel}</span></> : null}
           </div>
         ) : (
           <AgentCapabilityIdentity
             capabilityId={activity.capability_id}
             displayName={displayName}
-            label={name}
+            label={label}
             detail={stageLabel}
             motionState={resolveAgentRoleMotionState({
               status: activity.status,
@@ -176,12 +178,29 @@ export function CapabilityActivityRow({
         )}
         {duration ? <time>{duration}</time> : null}
       </header>
+    );
+  }
+
+  return (
+    <section
+      className={`agent-chat__activity is-${activity.status}${compact ? " is-compact" : ""}`}
+      role="status"
+      aria-label={completionMessage ? name : locale.startsWith("zh") ? `${name} ${stageLabel}` : activityAriaLabel(name, stage)}
+    >
+      {completionMessage && readCheckpoint && documentId && journeyStage ? (
+        <ScriptCheckpointDisclosure
+          key={`${documentId}:${journeyStage}`}
+          loadText={() => readCheckpoint(documentId, journeyStage)}
+          name={name}
+          renderHeader={renderHeader}
+        />
+      ) : renderHeader(name)}
       {hasActivityContent ? (
         <div className="agent-chat__activity-content">
-          {body ? <p>{body}</p> : null}
+          {body && !mediaMessage ? <p>{body}</p> : null}
           {activity.status === "failed" ? (
             <>
-              <small>This step could not be completed.</small>
+              <small>{mediaMessage ? t(mediaMessage) : "This step could not be completed."}</small>
               {technicalFailure ? (
                 <details open={technicalDetailsOpen}>
                   <summary
@@ -190,7 +209,7 @@ export function CapabilityActivityRow({
                       setTechnicalDetailsOpen((current) => !current);
                     }}
                   >
-                    Technical details
+                    {t("Technical details")}
                   </summary>
                   {technicalDetailsOpen ? <code>{technicalFailure}</code> : null}
                 </details>

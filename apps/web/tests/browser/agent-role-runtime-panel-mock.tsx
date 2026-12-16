@@ -60,19 +60,19 @@ function makeTurn(activity: ChatCapabilityActivityV2): AgentCanvasChatTurnV2 {
     operation_stage: "running", operation_failure: null, created_at: timestamp, updated_at: timestamp,
   };
 }
-function begin(allRoles = false) {
+function begin(latest?: AgentCapabilityIdV2) {
   history = [...history, ...activities.map(activity => {
     if (activity.status !== "working") return activity;
     turns[activity.turn_id] = { ...turns[activity.turn_id]!, status: "superseded", operation_stage: null };
     return { ...activity, status: "superseded" as const, finished_at: timestamp };
   })];
   attempt += 1;
-  const capabilities: AgentCapabilityIdV2[] = allRoles
-    ? Object.keys(roleNames) as AgentCapabilityIdV2[]
+  const capabilities: AgentCapabilityIdV2[] = latest
+    ? [...(Object.keys(roleNames) as AgentCapabilityIdV2[]).filter(id => id !== latest), latest]
     : ["world_setting", "character_design", "scene_design"];
   activities = capabilities.map(makeActivity);
   turns = { ...turns, ...Object.fromEntries(activities.map(activity => [activity.turn_id, makeTurn(activity)])) };
-  if (!allRoles) updateRole("world_setting", "completed");
+  if (!latest) updateRole("world_setting", "completed");
 }
 function updateRole(capabilityId: AgentCapabilityIdV2, status: AgentCanvasChatTurnV2["status"], turnOnly = false) {
   activities = activities.map(activity => {
@@ -145,7 +145,9 @@ function RuntimePanelFixture() {
         <p>使用正式对话面板、状态投影和动画组件。数据为确定性测试夹具，不连接真实项目。</p>
         <p>右侧 48px 角色图标由各自的活动和 Turn 驱动。全局 Workflow 状态不用于播放判断。</p>
         <button onClick={() => refresh(() => begin())}>New parallel attempt</button>
-        <button onClick={() => refresh(() => begin(true))}>Run all ten roles</button>
+        {(Object.keys(roleNames) as AgentCapabilityIdV2[]).map(id => (
+          <button key={id} onClick={() => refresh(() => begin(id))}>Run {id} last</button>
+        ))}
         <button onClick={() => refresh(() => {
           for (const activity of activities) updateRole(activity.capability_id, "queued", true);
         })}>Queue all roles</button>

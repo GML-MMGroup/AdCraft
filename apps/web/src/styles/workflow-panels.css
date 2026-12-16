@@ -14,3 +14,31 @@
   --border-default: color-mix(in srgb, var(--brand) 24%, #292929);
   --border-strong: color-mix(in srgb, var(--brand) 46%, #292929);
 }
+
+.workflow-asset-panel,
+.brand-decision-panel:not(.brand-decision-panel--cards-only) {
+  background: var(--workflow-shell, #121212);
+  border: 1px solid #303030;
+  border-radius: 15px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
+}
+
+.workflow-asset-panel header button,
+.brand-decision-panel__refresh {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: #999;
+  background: transparent;
+  cursor: pointer;
+}
+
+.workflow-asset-panel header button:hover,
+.brand-decision-panel__refresh:hover:not(:disabled) {
+  color: #eee;
+  background: #242424;
+}

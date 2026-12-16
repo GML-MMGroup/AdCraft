@@ -1,3 +1,4 @@
+import { QuestionOptions } from "./QuestionCard";
 import { useTranslation } from "../../../i18n/useTranslation";
 import { guidedInteractionCopy } from "./guidedInteractionCopy.ts";
 import { useEffect, useRef, useState } from "react";
@@ -21,6 +22,7 @@ export interface ConceptChoiceDecisionDockProps {
   onSelectCustom?: () => void;
   onSubmitCustom?: (text: string) => Promise<boolean>;
   /** Display name of the role that proposed the options, used when the context is not user-facing. */
+  questionTitle?: string;
   roleName?: string | null;
   treatmentSubstep?: string | null;
 }
@@ -45,6 +47,7 @@ export function ConceptChoiceDecisionDock({
   onConfirmOption,
   onSelectCustom,
   onSubmitCustom,
+  questionTitle,
   roleName = null,
   treatmentSubstep = null,
 }: ConceptChoiceDecisionDockProps) {
@@ -105,7 +108,8 @@ export function ConceptChoiceDecisionDock({
       className={`agent-chat__decision-dock--concept${brandCustomInput ? ` agent-chat__decision-dock--brand-custom-input${content.options.length > 3 ? " is-expanded" : ""}` : ""}`}
       eyebrow={t(stageLabel)}
       meta={t("{count} directions", { count: content.options.length })}
-      title={treatmentPrompt
+      cover={content.capability_id.startsWith("brand_skill-stack") ? "elements" : "positioning"}
+      title={questionTitle ?? (treatmentPrompt
         ? t(treatmentPrompt)
         : content.capability_id === "brand_adspec"
         ? t("Please choose from the following options")
@@ -113,8 +117,8 @@ export function ConceptChoiceDecisionDock({
         ? interaction.context
         : roleName
           ? t("{role}: choose a direction", { role: roleName })
-          : t("Choose a direction")}
-      context={content.capability_id.startsWith("brand_")
+          : t("Choose a direction"))}
+      context={!questionTitle && content.capability_id.startsWith("brand_")
         ? t("You can view your selected options in the left panel.") : undefined}
       pending={customPending}
       issue={issue}
@@ -125,9 +129,9 @@ export function ConceptChoiceDecisionDock({
         else onConfirmOption?.();
       }}
     >
-      <div className="agent-chat__decision-dock-options" role="radiogroup" aria-label={t("Creative direction options")}>
+      <QuestionOptions label={t("Creative direction options")}>
         {content.options.map((option, index) => (
-          <ProposalOptionRow
+          <ProposalOptionRow card
             key={option.option_id}
             index={index}
             marker={optionMarker(index)}
@@ -148,7 +152,7 @@ export function ConceptChoiceDecisionDock({
           />
         ))}
         {brandCustomInput ? (
-          <ProposalOptionRow
+          <ProposalOptionRow card
             index={content.options.length}
             marker={optionMarker(content.options.length)}
             selectionRole="radio"
@@ -164,7 +168,7 @@ export function ConceptChoiceDecisionDock({
             }}
           />
         ) : null}
-      </div>
+      </QuestionOptions>
       {brandCustomInput && customSelected ? (
         <div className="agent-chat__concept-choice-custom-input">
           <label>

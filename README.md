@@ -9,6 +9,8 @@
 
 **From a rough idea to a finished ad — AdCraft automates your entire advertising video workflow.**
 
+**[AdCraft website and interactive demo](https://gml-mmgroup.github.io/AdCraft/)**
+
 **English** · [简体中文](./README_zh.md) 
 
 </div>
@@ -17,9 +19,10 @@
 
 ## 🎥 See It In Action
 
-<!-- 👇 在这里放核心功能演示 GIF：展示"从想法到成片"的全流程，或"无限画布"操作 -->
 <div align="center">
-  <img src="./assets/demo.gif" alt="AdCraft Demo" width="90%" />
+
+https://github.com/user-attachments/assets/87cb7ef2-9d69-40c9-b310-6c3c3b2cc066
+
 </div>
 
 <br/>
@@ -30,6 +33,10 @@
 
 ## 📰 News
 
+- **[2026-12-16]** 🏆 AdCraft won the **Innovation Award for Outstanding Scientific Research Achievements** at the 28th China Hi-Tech Fair (CHTF).
+- **[2026-12-15]** 🔥 Viral Video Remake is now live.
+- **[2026-12-03]** 🏠 Added the AdCraft landing page, where you can browse the ad showcase and start a new project.
+- **[2026-11-29]** ✂️ Edit your ad in the integrated Cutia timeline, reorder and trim shots, adjust subtitles, and add the exported video to the canvas.
 - **[2026-10-16]** 🎬 Brand Professional mode is now live.
 - **[2026-09-16]** ⚙️ Improved the deployment workflow and creation pipeline stability.
 - **[2026-08-28]** ✨ Added Style Skill capabilities and optimized Agent conversation node generation.

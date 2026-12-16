@@ -30,7 +30,17 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, StreamingResponse
 
+from app.schemas.remake_script import RemakeScriptRequest, RemakeScriptResult
+from app.services.remake_script import analyze_workflow_clip
 from app.services.agent_runtime_recovery import require_agent_runtime_ready
+from app.services.canvas_remake_frames import probe_video
+from app.services.canvas_remake_segments import (
+    RemakeClipRequest,
+    RemakePlan,
+    RemakeSource,
+    cut_segment,
+    plan_remake,
+)
 from app.services.canvas_remake_preparation import PrepareRemake, RemakePreparation
 from app.services.agent_canvas_run_preflight import AgentCanvasRunPreflight
 from app.services.local_runtime_statistics import LocalRuntimeStatisticsService
@@ -443,7 +453,7 @@ from app.services.agent_canvas_editing_default_export import EditingDefaultExpor
 from app.persistence.agent_canvas_editing_default_export_repository import (
     EditingDefaultExportRepository,
 )
-from app.services.model_selection import ModelSelectionService
+from app.services.model_selection import ModelSelectionService, missing_default_model_error
 from app.services.model_resolution import ModelResolutionService
 from app.services.provider_adapter_registry import build_trusted_provider_adapter_registry
 from app.services.provider_model_bootstrap import ProviderModelBootstrapService
@@ -1708,6 +1718,8 @@ def create_agent_canvas_runtime(
             project_asset_lister=asset_service.list_project_assets,
         ),
         asset_resolver=asset_service.resolve_asset,
+        resolve_asset_version=asset_service.resolve_asset_version,
+        history_version_lookup=asset_service.find_versions_by_id,
         connection_policy=connection_policy,
         command_compiler=command_compiler,
         command_service=command_service,
@@ -1806,18 +1818,12 @@ def create_agent_canvas_runtime(
     ) -> tuple[int | None, str | None]:
         """Freeze the same source versions for guided and compatibility routes."""
 
-        return (
-            (
-                workflow_repository.get_node(workflow_id, reference.source_id).revision
-                if reference.source_kind == "node"
-                else None
-            ),
-            (
-                asset_service.resolve_asset(reference.source_id).version_id
-                if reference.source_kind == "image_asset"
-                else None
-            ),
-        )
+        if reference.source_kind == "node":
+            node = workflow_repository.get_node(workflow_id, reference.source_id)
+            return node.revision, node.output_asset_version_id
+        if reference.source_kind == "image_asset":
+            return None, asset_service.resolve_asset(reference.source_id).version_id
+        return None, None
 
     guided_interactions = GuidedInteractionService(
         guided_interaction_repository,
@@ -2069,6 +2075,7 @@ def create_agent_canvas_runtime(
         workflow_repository,
         conversation_repository,
         asset_resolver=asset_service.resolve_asset,
+        resolve_asset_version=asset_service.resolve_asset_version,
     )
     guidance_advances = GuidanceAdvanceService(
         workflows=workflow_repository,
@@ -2961,6 +2968,84 @@ def delete_binding(
     return CanvasMutationResponseV2(workflow=workflow)
 
 
+def _remake_source_plan(
+    workflow_id: str, request: RemakeSource, runtime: AgentCanvasRuntime, settings: Settings
+) -> tuple[Path, RemakePlan]:
+    try:
+        runtime.projects.get_workflow(workflow_id)
+        asset = runtime.assets.resolve_target_asset_version(
+            workflow_id, request.asset_id, request.version_id
+        )
+        if asset.media_type != "video" or asset.status != "ready":
+            raise ValueError("invalid_video")
+        path = runtime.assets.resolve_asset_version_path(request.asset_id, request.version_id)
+        catalog = ProviderModelRepository(runtime.database)
+        selection = catalog.get_defaults().get("video")
+        if selection is None:
+            raise missing_default_model_error("video")
+        model = catalog.get_model(selection.model_ref)
+        return path, plan_remake(*probe_video(path, settings, include_audio_tail=True), model)
+    except V2PersistenceError as error:
+        raise _persistence_http_error(error) from error
+    except ValueError as error:
+        if str(error) == "unsupported_video_reference":
+            raise _http_error(
+                "remake_model_unsupported", 422, "Choose a model that accepts video references."
+            ) from error
+        raise _http_error(
+            "remake_inputs_invalid", 422, "The reference video duration could not be checked."
+        ) from error
+
+
+@router.post("/workflows/{workflow_id}/assets/remake-plan")
+def get_remake_plan(
+    workflow_id: str,
+    request: RemakeSource,
+    runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RemakePlan:
+    return _remake_source_plan(workflow_id, request, runtime, settings)[1]
+
+
+@router.post("/workflows/{workflow_id}/assets/remake-clip")
+def create_remake_clip(
+    workflow_id: str,
+    request: RemakeClipRequest,
+    runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ProjectAssetUploadResponseV2:
+    path, plan = _remake_source_plan(workflow_id, request, runtime, settings)
+    if (
+        request.model_ref != plan.model_ref
+        or request.count != len(plan.segments)
+        or request.index >= request.count
+    ):
+        raise _http_error("remake_changed", 409, "Review the updated video generation plan.")
+    segment = plan.segments[request.index]
+    key = sha256((request.model_dump_json() + segment.model_dump_json()).encode()).hexdigest()
+    upload_key = f"remake-clip-{key}"
+    try:
+        # A repeated encode of the same interval need not be byte-identical.
+        asset = runtime.assets.find_uploaded_asset(workflow_id, upload_key)
+        if asset is None:
+            asset = runtime.assets.upload_bytes(
+                workflow_id,
+                filename=f"remake-{request.index + 1}.mp4",
+                title=f"Remake {request.index + 1}/{request.count}",
+                mime_type="video/mp4",
+                media_type="video",
+                content=cut_segment(path, segment, settings),
+                idempotency_key=upload_key,
+            )
+    except ValueError as error:
+        raise _http_error(
+            "remake_cut_failed", 422, "The reference video could not be split."
+        ) from error
+    except V2PersistenceError as error:
+        raise _persistence_http_error(error) from error
+    return ProjectAssetUploadResponseV2(workflow_id=workflow_id, asset=asset)
+
+
 @router.post(
     "/workflows/{workflow_id}/assets/upload",
     response_model=ProjectAssetUploadResponseV2,
@@ -3040,6 +3125,28 @@ def commit_guided_product_input(
         raise _persistence_http_error(error) from error
     response.headers["ETag"] = workflow_etag(workflow_id, committed.workflow_revision)
     return committed
+
+
+@router.post("/workflows/{workflow_id}/remake-script", response_model=RemakeScriptResult)
+def analyze_remake_script(
+    workflow_id: str,
+    request: RemakeScriptRequest,
+    runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> RemakeScriptResult:
+    try:
+        runtime.projects.get_workflow(workflow_id)
+        return analyze_workflow_clip(workflow_id, runtime.assets, settings, request)
+    except V2PersistenceError as error:
+        codes = {
+            "remake_clip_unreadable": 422,
+            "remake_script_unavailable": 503,
+            "remake_script_busy": 409,
+            "remake_script_failed": 502,
+        }
+        if error.code in codes:
+            raise _http_error(error.code, codes[error.code], str(error)) from error
+        raise _persistence_http_error(error) from error
 
 
 @router.get(
@@ -3299,6 +3406,7 @@ def submit_chat_message(
             text=request.text,
             mentioned_node_ids=request.mentioned_node_ids,
             mentioned_image_asset_ids=request.mentioned_image_asset_ids,
+            media_references=request.media_references,
             video_skill_run_id=request.video_skill_run_id,
             response_locale=request.response_locale,
             idempotency_key=idempotency_key,
@@ -4697,6 +4805,8 @@ def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
         "editing_export_cancel_failed": 409,
         "asset_range_invalid": 416,
         "asset_range_unsatisfiable": 416,
+        "media_reference_invalid": 422,
+        "media_reference_stale": 409,
         "mentioned_node_not_found": 422,
         "mentioned_asset_not_found": 422,
         "mentioned_asset_media_type_unsupported": 422,

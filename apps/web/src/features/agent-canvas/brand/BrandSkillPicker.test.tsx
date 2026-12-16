@@ -29,11 +29,11 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 async function findMethod(name: RegExp) {
-  fireEvent.click(await screen.findByRole("tab", { name: /创意风格 Skill|Creative Skills/ }));
+  fireEvent.click(await screen.findByRole("tab", { name: /创意风格|Creative Skills/ }));
   return screen.findByLabelText(name);
 }
-function showStyles() { fireEvent.click(screen.getByRole("tab", { name: /视听风格 Skill|Audiovisual Skills/ })); }
-function showMethods() { fireEvent.click(screen.getByRole("tab", { name: /创意风格 Skill|Creative Skills/ })); }
+function showStyles() { fireEvent.click(screen.getByRole("tab", { name: /视听风格|Audiovisual Skills/ })); }
+function showMethods() { fireEvent.click(screen.getByRole("tab", { name: /创意风格|Creative Skills/ })); }
 
 function setup() {
   const onClose = vi.fn();
@@ -94,31 +94,31 @@ it("shows recommendations and cancels without writing", async () => {
   expect(agentCanvasApi.brandSelectSkills).not.toHaveBeenCalled();
 });
 
-it("saves multiple methods and one style, then confirms using the new card", async () => {
-  const { onUpdated, onConfirmed } = setup();
+it("sends the edited methods and style in a single confirmation", async () => {
+  vi.mocked(agentCanvasApi.brandSelectSkills).mockResolvedValue(confirmed);
+  const { onConfirmed } = setup();
   fireEvent.click(await findMethod(/ritual/));
   showStyles();
   fireEvent.click(screen.getByLabelText(/style-b/));
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
-  await waitFor(() => expect(onUpdated).toHaveBeenCalledWith(saved));
-  expect(agentCanvasApi.brandSelectSkills).toHaveBeenLastCalledWith("w1", expect.objectContaining({ card_id: "card-5", confirm: false, creative_methods: methods.map(({ skill_id, version }) => ({ skill_id, version })), audiovisual_style: { skill_id: "style-b", version: "1.0.0" } }));
-  expect(agentCanvasApi.brandNextQuestion).not.toHaveBeenCalled();
-  expect(onConfirmed).not.toHaveBeenCalled();
-  vi.mocked(agentCanvasApi.brandSelectSkills).mockResolvedValue(confirmed);
-  await waitFor(() => expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(false));
+  expect(agentCanvasApi.brandSelectSkills).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "保存并发送" }));
   await waitFor(() => expect(agentCanvasApi.brandNextQuestion).toHaveBeenCalledOnce());
-  expect(agentCanvasApi.brandSelectSkills).toHaveBeenLastCalledWith("w1", expect.objectContaining({ card_id: "card-6", expected_stage_revision: 6, confirm: true }));
+  expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledExactlyOnceWith("w1", {
+    card_id: "card-5", expected_stage_revision: 5, confirm: true,
+    creative_methods: methods.map(({ skill_id, version }) => ({ skill_id, version })),
+    audiovisual_style: { skill_id: "style-b", version: "1.0.0" },
+  });
+  expect(onConfirmed).toHaveBeenCalledExactlyOnceWith(confirmed);
 });
 
 it("blocks an empty method selection and duplicate submissions", async () => {
   setup();
   fireEvent.click(await findMethod(/metaphor/));
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(true);
   fireEvent.click(screen.getByLabelText(/ritual/));
   vi.mocked(agentCanvasApi.brandSelectSkills).mockReturnValue(new Promise(() => {}));
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
-  fireEvent.click(screen.getByRole("button", { name: "正在保存…" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并发送" }));
+  fireEvent.click(screen.getByRole("button", { name: "方案已发送" }));
   expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledOnce();
 });
 
@@ -126,7 +126,7 @@ it("refreshes stale decisions without automatically resubmitting", async () => {
   setup();
   await findMethod(/metaphor/);
   vi.mocked(agentCanvasApi.brandSelectSkills).mockRejectedValue(new V2ApiError({ status: 409, code: "brand_stage_action_mismatch", message: "Stale", details: {}, violations: [], suggestedActions: [], payload: null }));
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并发送" }));
   await screen.findByRole("alert");
   expect(agentCanvasApi.brandDecisions).toHaveBeenCalledWith("w1");
   expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledOnce();
@@ -155,7 +155,9 @@ it("optimistically acknowledges sending and continues after the panel is closed"
   const onClose = vi.fn();
   const onUpdated = vi.fn();
   const onConversationRefresh = vi.fn(() => new Promise<void>((resolve) => { refresh = resolve; }));
-  const panel = (open: boolean) => <BrandSkillPicker open={open} decisions={initial} responseLocale="zh-CN"
+  const finishSubmission = vi.fn();
+  const onSubmissionStart = vi.fn(() => finishSubmission);
+  const panel = (open: boolean) => <BrandSkillPicker open={open} decisions={initial} responseLocale="zh-CN" onSubmissionStart={onSubmissionStart}
     onClose={onClose} onUpdated={onUpdated} onConversationRefresh={onConversationRefresh} />;
   const view = render(panel(true));
   await findMethod(/metaphor/);
@@ -178,7 +180,10 @@ it("optimistically acknowledges sending and continues after the panel is closed"
   expect(agentCanvasApi.brandNextQuestion).toHaveBeenCalledOnce();
   await act(async () => generate(null));
   expect(onConversationRefresh).toHaveBeenCalledOnce();
+  expect(onSubmissionStart).toHaveBeenCalledOnce();
+  expect(finishSubmission).not.toHaveBeenCalled();
   await act(async () => refresh());
+  expect(finishSubmission).toHaveBeenCalledOnce();
   expect(onClose).toHaveBeenCalledOnce();
   expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledOnce();
   expect(screen.queryByRole("status")).toBeNull();
@@ -292,11 +297,11 @@ it("keeps stale submissions blocked when the recovery read fails", async () => {
   await findMethod(/metaphor/);
   vi.mocked(agentCanvasApi.brandSelectSkills).mockRejectedValue(new V2ApiError({ status: 409, code: "brand_stage_action_mismatch", message: "Stale", details: {}, violations: [], suggestedActions: [], payload: null }));
   vi.mocked(agentCanvasApi.brandDecisions).mockRejectedValueOnce(new Error("Offline"));
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并发送" }));
   await screen.findByRole("alert");
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(false));
+  await waitFor(() => expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(false));
   expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledOnce();
 });
 
@@ -304,7 +309,7 @@ it("refreshes the catalog after invalid selection without losing the editable dr
   setup();
   fireEvent.click(await findMethod(/ritual/));
   vi.mocked(agentCanvasApi.brandSelectSkills).mockRejectedValue(new V2ApiError({ status: 422, code: "brand_skill_selection_invalid", message: "Invalid", details: {}, violations: [], suggestedActions: [], payload: null }));
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并发送" }));
   await screen.findByRole("alert");
   expect(agentCanvasApi.brandCreativeMethodSkills).toHaveBeenCalledTimes(2);
   expect((screen.getByLabelText(/ritual/) as HTMLInputElement).checked).toBe(true);
@@ -322,7 +327,7 @@ it("does not auto-upgrade unversioned historical choices", async () => {
 it("keeps later stages read-only", async () => {
   render(<BrandSkillPicker decisions={confirmed} responseLocale="en" onClose={vi.fn()} onUpdated={vi.fn()} onConversationRefresh={vi.fn()} />);
   await screen.findByText("Skills cannot be edited at the current stage.");
-  expect(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Save and send" }).hasAttribute("disabled")).toBe(true);
   expect(agentCanvasApi.brandSelectSkills).not.toHaveBeenCalled();
 });
 
@@ -340,9 +345,9 @@ it("enables selection when the skill card arrives at the current stage revision"
   fireEvent.click(method);
   showStyles();
   fireEvent.click(screen.getByLabelText(/style-b/));
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并发送" }));
   await waitFor(() => expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledWith("w1", expect.objectContaining({
-    card_id: "card-5", expected_stage_revision: 5, confirm: false,
+    card_id: "card-5", expected_stage_revision: 5, confirm: true,
     creative_methods: methods.map(({ skill_id, version }) => ({ skill_id, version })),
     audiovisual_style: { skill_id: "style-b", version: "1.0.0" },
   })));
@@ -364,7 +369,7 @@ it("preserves the editable draft on repeated or incomplete same-revision reads",
     expect((screen.getByLabelText(/style-b/) as HTMLInputElement).checked).toBe(true);
   }
 
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并发送" }));
   await waitFor(() => expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledWith("w1", expect.objectContaining({
     creative_methods: methods.map(({ skill_id, version }) => ({ skill_id, version })),
     audiovisual_style: { skill_id: "style-b", version: "1.0.0" },
@@ -379,7 +384,7 @@ it.each([4, 6])("does not enable a late card with mismatched revision %s", async
   await screen.findByText("正在准备推荐组合，请稍候…");
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("radio")).toBeNull();
-  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "保存并发送" })).toBeNull();
   expect(agentCanvasApi.brandSelectSkills).not.toHaveBeenCalled();
 });
 
@@ -390,7 +395,7 @@ it("shows only a loading state until the creative catalog is ready", async () =>
   expect(screen.getByRole("status").textContent).toContain("正在加载技能");
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("radio")).toBeNull();
-  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "保存并发送" })).toBeNull();
   expect(screen.queryByRole("button", { name: "重新加载" })).toBeNull();
   expect(screen.getByRole("button", { name: "取消" })).toBeTruthy();
   await act(async () => resolve({ items: methods }));
@@ -398,7 +403,7 @@ it("shows only a loading state until the creative catalog is ready", async () =>
   expect(screen.getAllByRole("checkbox")).toHaveLength(2);
   showStyles();
   expect(screen.getAllByRole("radio")).toHaveLength(4);
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(false);
 });
 
 it("hides partial choices on catalog failure and reveals them after retry", async () => {
@@ -410,7 +415,7 @@ it("hides partial choices on catalog failure and reveals them after retry", asyn
   fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
   await findMethod(/metaphor/);
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(false);
   expect(agentCanvasApi.brandCreativeMethodSkills).toHaveBeenCalledTimes(2);
   expect(agentCanvasApi.brandSelectSkills).not.toHaveBeenCalled();
 });
@@ -421,7 +426,7 @@ it("waits for recommendations even after the creative catalog has loaded", async
   await screen.findByText("正在准备推荐组合，请稍候…");
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("radio")).toBeNull();
-  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "保存并发送" })).toBeNull();
   view.rerender(<BrandSkillPicker {...props} decisions={initial} />);
   expect((await findMethod(/metaphor/) as HTMLInputElement).checked).toBe(true);
   showStyles();
@@ -450,7 +455,7 @@ it("ignores a failed request from a closed dialog after reopening succeeds", asy
   await act(async () => reject(new Error("Late failure")));
   expect(screen.queryByRole("alert")).toBeNull();
   expect((screen.getByLabelText(/ritual/) as HTMLInputElement).checked).toBe(true);
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(false);
 });
 
 
@@ -471,7 +476,7 @@ it("confirms an early combination and continues to creative directions", async (
 });
 
 
-it("shows Chinese and original catalog titles across tabs and locales while saving skill identities", async () => {
+it("shows only the active language across tabs and locale changes while saving skill identities", async () => {
   const method = { skill_id: "absence-reveal", version: "1.0.0", skill_kind: "creative_method" as const, title: "Absence Reveal", summary: "Prove the product by removing it." };
   vi.mocked(agentCanvasApi.brandCreativeMethodSkills).mockResolvedValue({ items: [method] });
   vi.mocked(agentCanvasApi.listVideoSkills).mockResolvedValue({ catalog_version: "1", categories: [], next_cursor: null,
@@ -486,22 +491,24 @@ it("shows Chinese and original catalog titles across tabs and locales while savi
   ] } };
   const props = { decisions, onClose: vi.fn(), onUpdated: vi.fn(), onConversationRefresh: vi.fn() };
   const view = render(<BrandSkillPicker {...props} responseLocale="zh-CN" />);
-  await findMethod(/Absence Reveal/);
-  expect(screen.getByText("缺席揭示")).toBeTruthy();
-  expect(screen.getByText("Absence Reveal")).toBeTruthy();
-  expect(screen.getByLabelText("缺席揭示 / Absence Reveal").closest("label")?.title).toContain("先展示产品缺席时的生活");
+  const chineseMethod = await findMethod(/缺席揭示/);
+  expect(chineseMethod.closest("label")?.title).toContain("先展示产品缺席时的生活");
+  expect(screen.queryByText("Absence Reveal")).toBeNull();
   showStyles();
-  expect(screen.getByLabelText("平台默认风格 / Platform Default")).toBeTruthy();
-  expect(screen.getByLabelText("工业产品功能广告 / Industrial Product Commercial")).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: /已选 Skill/ }));
-  expect(screen.getByLabelText("缺席揭示 / Absence Reveal")).toBeTruthy();
-  expect(screen.getByLabelText("平台默认风格 / Platform Default")).toBeTruthy();
-  showMethods();
+  expect(screen.getByLabelText("平台默认风格")).toBeTruthy();
+  expect(screen.getByLabelText("工业产品功能广告")).toBeTruthy();
+  expect(screen.queryByText("Industrial Product Commercial")).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: /已选技能/ }));
+  expect(screen.getByLabelText("缺席揭示")).toBeTruthy();
+  expect(screen.getByLabelText("平台默认风格")).toBeTruthy();
   view.rerender(<BrandSkillPicker {...props} responseLocale="en-US" />);
-  expect(screen.getByText("缺席揭示")).toBeTruthy();
-  expect(screen.getByText("Absence Reveal")).toBeTruthy();
-  expect(screen.getByLabelText("缺席揭示 / Absence Reveal").closest("label")?.title).toContain("Prove the product by removing it.");
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(screen.getByLabelText("Absence Reveal").closest("label")?.title).toContain("Prove the product by removing it.");
+  expect(screen.getByLabelText("Platform Default")).toBeTruthy();
+  expect(screen.queryByText("缺席揭示")).toBeNull();
+  showStyles();
+  expect(screen.getByLabelText("Industrial Product Commercial")).toBeTruthy();
+  expect(screen.queryByText("工业产品功能广告")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Save and send" }));
   await waitFor(() => expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledWith("w1", expect.objectContaining({
     creative_methods: [{ skill_id: "absence-reveal", version: "1.0.0" }],
     audiovisual_style: { skill_id: "platform-default", version: "1.0.0" },
@@ -514,18 +521,18 @@ it("keeps draft selections across tabs and removes them from the selected galler
   fireEvent.click(await findMethod(/ritual/));
   showStyles();
   fireEvent.click(screen.getByLabelText(/style-b/));
-  fireEvent.click(screen.getByRole("tab", { name: /已选 Skill/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /已选技能/ }));
   expect(screen.getAllByRole("checkbox")).toHaveLength(3);
   fireEvent.click(screen.getByLabelText("metaphor"));
   expect(screen.queryByLabelText("metaphor")).toBeNull();
   fireEvent.click(screen.getByLabelText("style-b"));
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(true);
   showMethods();
   expect((screen.getByLabelText("ritual") as HTMLInputElement).checked).toBe(true);
   expect((screen.getByLabelText("metaphor") as HTMLInputElement).checked).toBe(false);
   showStyles();
   fireEvent.click(screen.getByLabelText("style-c"));
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(false);
   expect(agentCanvasApi.brandSelectSkills).not.toHaveBeenCalled();
   expect(activate).not.toHaveBeenCalled();
 });
@@ -541,7 +548,7 @@ it("limits creative selections to seven while allowing a selected card to be rem
   fireEvent.click(screen.getByLabelText("metaphor"));
   expect(screen.getByLabelText("Extra 6").matches(":disabled")).toBe(false);
   fireEvent.click(screen.getByLabelText("Extra 6"));
-  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  fireEvent.click(screen.getByRole("button", { name: "保存并发送" }));
   await waitFor(() => expect(agentCanvasApi.brandSelectSkills).toHaveBeenCalledWith("w1", expect.objectContaining({ creative_methods: extra.map(({ skill_id, version }) => ({ skill_id, version })) })));
 });
 
@@ -559,10 +566,10 @@ it("blocks a retired style version until it is replaced from the current catalog
   const stale = { ...initial, skill_stack: { entries: initial.skill_stack!.entries.map(entry => entry.skill_id === "style-a" ? { ...entry, version: "0.9.0" } : entry) } };
   render(<BrandSkillPicker decisions={stale} responseLocale="zh-CN" onClose={vi.fn()} onUpdated={vi.fn()} onConversationRefresh={vi.fn()} />);
   await screen.findByRole("radio", { name: "style-b" });
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(true);
-  fireEvent.click(screen.getByRole("tab", { name: /已选 Skill/ }));
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: /已选技能/ }));
   expect(screen.getByText("需重新选择")).toBeTruthy();
   showStyles();
   fireEvent.click(screen.getByRole("radio", { name: "style-b" }));
-  expect(screen.getByRole("button", { name: "保存" }).hasAttribute("disabled")).toBe(false);
+  expect(screen.getByRole("button", { name: "保存并发送" }).hasAttribute("disabled")).toBe(false);
 });

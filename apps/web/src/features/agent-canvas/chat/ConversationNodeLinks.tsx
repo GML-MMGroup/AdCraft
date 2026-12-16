@@ -1,3 +1,4 @@
+import { ChevronRightIcon } from "../../../icons.tsx";
 import type { CanvasNodeV2 } from "../../../types-v2.ts";
 import type { ConversationCanvasLocation } from "./conversationCanvasLinks.ts";
 
@@ -40,7 +41,7 @@ export function ConversationNodeLinks({
         aria-label={isReceipt ? "View canvas changes" : "View result nodes on canvas"}
         onClick={() => onViewNodes(navigableNodeIds)}
       >
-        {isReceipt ? "View changes" : "View on canvas"}
+        <ChevronRightIcon width={14} height={14} />
       </button>
     </div>
   );

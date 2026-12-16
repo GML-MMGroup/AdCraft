@@ -1,4 +1,5 @@
 import { matchRemake } from "./remake-vision.js";
+import { analyzeRemakeClip } from "./remake-script.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
@@ -165,9 +166,12 @@ export function createAgentRuntimeServer(options: ServerOptions) {
       });
       return;
     }
-    if (incoming.method === "POST" && url.pathname === "/internal/v1/remake-vision") {
+    const scriptRemake = url.pathname === "/internal/v1/remake-script";
+    if (incoming.method === "POST" && (scriptRemake || url.pathname === "/internal/v1/remake-vision")) {
+      const analyze = scriptRemake ? analyzeRemakeClip : matchRemake;
+      const code = scriptRemake ? "remake_script" : "remake_vision";
       if (options.mode !== "real" || activeRuns.size >= maxConcurrentRuns) {
-        json(response, 503, { code: "remake_vision_unavailable" });
+        json(response, 503, { code: `${code}_unavailable` });
         return;
       }
       const controller = new AbortController();
@@ -176,10 +180,10 @@ export function createAgentRuntimeServer(options: ServerOptions) {
       const timeout = setTimeout(() => controller.abort(), 110000);
       response.on("close", () => controller.abort());
       try {
-        const result = await matchRemake(await readJson(incoming, maxRequestBytes), controller.signal);
+        const result = await analyze(await readJson(incoming, maxRequestBytes), controller.signal);
         json(response, 200, result);
       } catch {
-        if (!response.destroyed) json(response, 502, { code: "remake_vision_failed" });
+        if (!response.destroyed) json(response, 502, { code: `${code}_failed` });
       } finally {
         clearTimeout(timeout);
         activeRuns.delete(id);

@@ -6,11 +6,14 @@ import { useChatTimelineScroll } from "./useChatTimelineScroll.ts";
 function TimelineHarness({
   contentVersion,
   resetKey = "workflow-1",
+  visible = true,
 }: {
   contentVersion: string;
   resetKey?: string;
+  visible?: boolean;
 }) {
-  const timeline = useChatTimelineScroll({ contentVersion, resetKey });
+  const timeline = useChatTimelineScroll({ contentVersion, resetKey, visible });
+  if (!visible) return null;
   return (
     <div>
       <div
@@ -55,6 +58,7 @@ describe("useChatTimelineScroll", () => {
 
     view.rerender(<TimelineHarness contentVersion="loaded" />);
     expect(element.scrollTop).toBe(600);
+    expect(element.hasAttribute("data-following-latest")).toBe(true);
 
     element.scrollTop = 220;
     fireEvent.scroll(element);
@@ -62,10 +66,12 @@ describe("useChatTimelineScroll", () => {
     view.rerender(<TimelineHarness contentVersion="new-message" />);
 
     expect(element.scrollTop).toBe(220);
+    expect(element.hasAttribute("data-following-latest")).toBe(false);
     expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Jump to latest" }));
     expect(element.scrollTop).toBe(720);
+    expect(element.hasAttribute("data-following-latest")).toBe(true);
     expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
   });
 
@@ -81,6 +87,19 @@ describe("useChatTimelineScroll", () => {
     view.rerender(<TimelineHarness contentVersion="new-message" />);
 
     expect(element.scrollTop).toBe(700);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("keeps the working row in view when history grows before the initial scroll event arrives", () => {
+    const view = render(<TimelineHarness contentVersion="initial" />);
+    const element = screen.getByTestId("timeline");
+    const geometry = { scrollHeight: 1_000, clientHeight: 400 };
+    mockTimelineGeometry(element, geometry);
+    view.rerender(<TimelineHarness contentVersion="queued" />);
+    expect(element.scrollTop).toBe(600);
+    geometry.scrollHeight = 2_600;
+    fireEvent.scroll(element);
+    expect(element.scrollTop).toBe(2_200);
     expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
   });
 
@@ -112,5 +131,16 @@ describe("useChatTimelineScroll", () => {
     geometry.clientHeight = 250;
     act(() => resizeCallback?.([], {} as ResizeObserver));
     expect(element.scrollTop).toBe(200);
+  });
+
+  it("attaches the resize observer when a loaded conversation drawer reopens", () => {
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class { observe = observe; disconnect = disconnect; });
+    const view = render(<TimelineHarness contentVersion="same queue" visible={false} />);
+    view.rerender(<TimelineHarness contentVersion="same queue" visible />);
+    expect(observe).toHaveBeenCalledWith(screen.getByTestId("timeline"));
+    view.rerender(<TimelineHarness contentVersion="same queue" visible={false} />);
+    expect(disconnect).toHaveBeenCalled();
   });
 });

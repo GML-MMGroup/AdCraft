@@ -1,8 +1,15 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { createRef } from "react";
+import { cleanup, fireEvent, render as renderView, screen } from "@testing-library/react";
+import { LocaleProvider } from "../../../i18n/locale";
+import { createRef, type ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AgentCanvasLayoutConfirmation } from "./AgentCanvasLayoutConfirmation.tsx";
+
+function render(dialog: ReactElement) {
+  return renderView(dialog, {
+    wrapper: ({ children }) => <LocaleProvider initialLocale="zh-CN">{children}</LocaleProvider>,
+  });
+}
 
 afterEach(() => cleanup());
 

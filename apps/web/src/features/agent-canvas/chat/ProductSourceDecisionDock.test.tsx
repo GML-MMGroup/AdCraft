@@ -106,9 +106,13 @@ describe("ProductSourceDecisionDock", () => {
     } }} pending={false} issue={null} onSubmit={submit} /></LocaleProvider>);
     fireEvent.click(screen.getByRole("tab", { name: "Recommended" }));
     fireEvent.click(screen.getByRole("button", { name: "Select Library recommended" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select Library recommended" }));
+    expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "My Assets" }));
     fireEvent.click(screen.getByRole("button", { name: "Select Library mine" }));
-    fireEvent.change(screen.getByLabelText("Upload images"), { target: { files: [new File(["image"], "local.png", { type: "image/png" })] } });
+    const image = new File(["image"], "local.png", { type: "image/png" });
+    fireEvent.change(screen.getByLabelText("Upload images"), { target: { files: [image, image] } });
+    expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Move local.png up" }));
     fireEvent.click(screen.getByRole("button", { name: "中文" }));
     expect(screen.getByRole("tab", { name: "推荐素材" })).toBeTruthy();
@@ -129,14 +133,19 @@ describe("ProductSourceDecisionDock", () => {
     const submit = vi.fn().mockResolvedValue(true);
     const source: GuidedInteractionV1 = {
       ...interaction, title: `${role === "character" ? "Character" : "Scene"} image source`,
+      context: `Choose whether to upload or generate the ${role === "character" ? "Character" : "Scene"} source.`,
       content: { content_kind: "product_source", source_role: role,
         occurrence_id: role === "character" ? "character-2" : null, source_label: role === "character" ? "Nurse" : null,
         input_kind: "multiview", min_asset_count: 1, max_asset_count: null,
         question_id: `${role}_multiview_source`, prompt: "Provide one or more existing images, or ask the Agent to design this asset.", expected_guidance_revision: 11 },
     };
     render(<ProductSourceDecisionDock interaction={source} pending={false} issue={null} onSubmit={submit} />);
-    expect(screen.getByText("One image is used as-is; multiple images are combined in the selected order.")).toBeTruthy();
+    expect(screen.queryByText(source.context)).toBeNull();
+    expect(screen.queryByText("Provide one or more existing images, or ask the Agent to design this asset.")).toBeNull();
+    expect(screen.queryByText("One image is used as-is; multiple images are combined in the selected order.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Select View 0" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select View 0" }));
+    expect(screen.queryByRole("alert")).toBeNull();
     expect((screen.getByRole("button", { name: "Use selected images" }) as HTMLButtonElement).disabled).toBe(false);
     for (let index = 1; index < 9; index++) fireEvent.click(screen.getByRole("button", { name: `Select View ${index}` }));
     fireEvent.click(screen.getByRole("button", { name: "Move View 8 up" }));
@@ -158,6 +167,7 @@ describe("ProductSourceDecisionDock", () => {
       question_id: "scene_multiview_source", prompt: "Choose a source.", expected_guidance_revision: 11, min_asset_count: 1, max_asset_count: null,
     } }} pending={false} issue={null} onSubmit={submit} />);
     fireEvent.click(screen.getByRole("radio", { name: "Agent design and generation" }));
+    expect(screen.queryByText("The Agent will design and generate this asset")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Let the Agent design" }));
     await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ source_role: "scene", choice: "generate", asset_versions: [] }) })));
   });
@@ -178,7 +188,8 @@ describe("ProductSourceDecisionDock", () => {
     fireEvent.click(screen.getByRole("button", { name: "中文" }));
     expect(screen.getByRole("article", { name: "产品图片来源" })).toBeTruthy();
     expect(screen.getByText("请选择上传产品图片，或由智能助手生成。")).toBeTruthy();
-    expect(screen.getByText("请提供 1 张产品主图。")).toBeTruthy();
+    expect(screen.queryByText("请提供 1 张产品主图。")).toBeNull();
+    expect(screen.getByRole("radiogroup", { name: "请提供 1 张产品主图。" })).toBeTruthy();
     expect(screen.getByRole("radio", { name: "使用上传的产品图片" })).toBeTruthy();
     expect(screen.getByRole("radio", { name: "生成产品图片" })).toBeTruthy();
     expect(screen.getByText("项目素材")).toBeTruthy();
@@ -461,6 +472,20 @@ describe("ProductSourceDecisionDock", () => {
         ],
       }),
     })));
+  });
+
+  it("shows search once project images arrive and keeps it editable after an empty search", () => {
+    const props = { interaction, pending: false, issue: null, onSubmit: vi.fn() };
+    const { rerender } = render(<ProductSourceDecisionDock {...props} />);
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getByText("No Project images available")).toBeTruthy();
+
+    assets.items = [projectImage("asset-front", "version-front", "Front.png")];
+    rerender(<ProductSourceDecisionDock {...props} />);
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "missing" } });
+    expect(screen.queryByRole("button", { name: "Select Front.png" })).toBeNull();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+    expect(screen.getByRole("button", { name: "Select Front.png" })).toBeTruthy();
   });
 
   it("does not admit unavailable or versionless Project assets", () => {

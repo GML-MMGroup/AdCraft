@@ -417,11 +417,14 @@ def validate_materialization_reference_snapshots(
     for snapshot in envelope.reference_plan.source_snapshots:
         try:
             if snapshot.source_kind == "node":
-                current_revision = workflows.get_node(
+                current = workflows.get_node(
                     envelope.workflow_id,
                     snapshot.source_id,
-                ).revision
-                if current_revision != snapshot.source_revision:
+                )
+                if current.revision != snapshot.source_revision or (
+                    snapshot.asset_version_id is not None
+                    and current.output_asset_version_id != snapshot.asset_version_id
+                ):
                     raise _stale_reference_error()
             else:
                 if asset_resolver is None:

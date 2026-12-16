@@ -1,0 +1,208 @@
+@import "../../../styles/workflow-panels.css";
+
+/* The transparent inset connects the rail hit area to the panel across the canvas gutter. */
+.workflow-asset-flyout {
+  position: absolute;
+  top: 0;
+  bottom: 6px;
+  left: calc(var(--workflow-rail) - 4px);
+  width: min(clamp(350px, 32vw, 548px), calc(100% - var(--workflow-rail) - 6px));
+  padding: 4px 0 4px 8px;
+}
+
+.workflow-asset-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: #eee;
+  font: 500 13px/1.4 var(--font-workflow-ui);
+}
+
+.workflow-asset-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 12px 6px 18px;
+}
+
+.workflow-asset-panel h2 { margin: 0; font: 650 14px/1.4 var(--font-workflow-ui); }
+
+.workflow-asset-panel fieldset {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.workflow-asset-panel label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  color: #a3a3a3;
+  cursor: pointer;
+}
+
+.workflow-asset-panel label:hover,
+.workflow-asset-panel input:checked + span { color: #f2f2f2; }
+
+.workflow-asset-panel input[type="radio"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.workflow-asset-panel label span { pointer-events: none; }
+
+.workflow-asset-panel input:focus-visible + span {
+  outline: 2px solid #d8e2f7;
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.workflow-asset-panel .workflow-asset-scopes { border-bottom: 1px solid #292929; }
+.workflow-asset-scopes label { flex: 1; min-height: 43px; }
+.workflow-asset-scopes span { position: relative; display: grid; align-items: center; height: 100%; }
+.workflow-asset-scopes input:checked + span { font-weight: 650; }
+.workflow-asset-scopes input:checked + span::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: #e5e5e5;
+}
+
+.workflow-asset-panel .workflow-asset-categories { gap: 4px; padding: 12px 10px; }
+.workflow-asset-categories label { min-height: 32px; font-size: 12px; }
+.workflow-asset-categories span { padding: 5px 10px; border-radius: 6px; }
+.workflow-asset-categories input:checked + span { background: #262626; }
+
+.workflow-asset-empty {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  gap: 14px;
+  min-height: 92px;
+  padding: 12px;
+}
+
+.workflow-asset-empty svg { color: #979797; }
+.workflow-asset-empty p { margin: 0; color: #dadada; font-weight: 600; }
+.workflow-asset-empty button {
+  padding: 6px 14px;
+  border: 1px solid #424242;
+  border-radius: 6px;
+  color: inherit;
+  background: var(--workflow-card);
+  cursor: pointer;
+}
+
+.workflow-asset-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 14px 16px;
+  scrollbar-width: thin;
+  scrollbar-color: #444 transparent;
+}
+
+.workflow-asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 125px), 1fr));
+  gap: 14px 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workflow-asset-grid[data-category="scenes"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 180px), 1fr));
+}
+
+.workflow-asset-grid li { min-width: 0; }
+
+.workflow-asset-card {
+  display: grid;
+  width: 100%;
+  user-select: none;
+}
+
+.workflow-asset-card[data-draggable="true"] { touch-action: pan-y; cursor: grab; }
+.workflow-asset-card[data-draggable="true"]:active { cursor: grabbing; }
+
+.workflow-asset-cover {
+  display: grid;
+  position: relative;
+  place-items: center;
+  aspect-ratio: 4 / 5;
+  overflow: hidden;
+  background: #292929;
+}
+
+.workflow-asset-cover[data-category="scenes"] { aspect-ratio: 16 / 9; }
+.workflow-asset-cover[data-category="props"] { aspect-ratio: 1; }
+.workflow-asset-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.workflow-asset-cover.is-scene-sheet img { width: 300%; height: 300%; max-width: none; }
+.workflow-asset-cover[data-category="props"] img { object-fit: contain; }
+.workflow-asset-missing { display: grid; justify-items: center; gap: 8px; color: #aaa; font-size: 11px; }
+
+.workflow-asset-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  height: calc(18px + 1.4 * 12px);
+  padding: 0 6px 0 9px;
+  text-align: left;
+  color: #eee;
+  font: 600 13px/1.15 var(--font-workflow-ui);
+}
+
+.workflow-asset-caption > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.workflow-asset-caption button {
+  flex: none;
+  padding: 0 5px;
+  height: 24px;
+  border: 1px solid #484848;
+  border-radius: 6px;
+  background: #303030;
+  color: #ededed;
+  font: 550 11px/1 var(--font-workflow-ui);
+  cursor: pointer;
+}
+
+.workflow-asset-caption button:not(:disabled):hover { background: #404040; }
+.workflow-asset-caption button:disabled { color: #999; cursor: default; }
+.workflow-asset-error { margin: 0 14px 8px; color: var(--error); }
+
+/* Keep the captured card mounted while exposing the entire board as a drop target. */
+.workflow-asset-flyout.is-dragging { opacity: 0; pointer-events: none; }
+.workflow-asset-drag-ghost:not([hidden]) {
+  position: fixed;
+  top: 0;
+  left: 0;
+  opacity: 0.76;
+  pointer-events: none;
+}
+
+.workflow-asset-drag-ghost .workflow-asset-cover {
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+}

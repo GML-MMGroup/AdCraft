@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Annotated, Literal
+from unicodedata import category
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, computed_field, model_validator
 
@@ -44,10 +45,34 @@ def _compact_option_schema(schema: dict[str, object]) -> None:
         schema["required"] = [item for item in required if item != "key_decisions"]
 
 
+class ChatMediaReferenceV2(_ConversationModel):
+    node_id: str | None = Field(min_length=1, max_length=160)
+    asset_id: str = Field(min_length=1, max_length=160)
+    version_id: str = Field(min_length=1, max_length=160)
+    media_type: Literal["image", "video", "audio"]
+    label: str = Field(min_length=1, max_length=256)
+
+    @model_validator(mode="after")
+    def validate_local_reference(self) -> "ChatMediaReferenceV2":
+        # Treat Unicode space separators as spaces only when checking the display label.
+        # Keep the submitted label verbatim in the request and conversation history.
+        label = "".join(" " if category(c) == "Zs" else c for c in self.label).lstrip(" ")
+        for value in (self.node_id, self.asset_id, self.version_id, label):
+            if value is not None and (
+                not value.strip()
+                or not value.isprintable()
+                or "://" in value
+                or value.casefold().startswith(("//", "data:", "file:", "javascript:"))
+            ):
+                raise ValueError("Expected a local media reference.")
+        return self
+
+
 class ChatMessageRequestV2(_ConversationModel):
     text: str = Field(min_length=1, max_length=32_768)
     mentioned_node_ids: tuple[str, ...] = Field(default=(), max_length=16)
     mentioned_image_asset_ids: tuple[str, ...] = Field(default=(), max_length=16)
+    media_references: tuple[ChatMediaReferenceV2, ...] = Field(default=(), max_length=32)
     video_skill_run_id: str | None = Field(default=None, max_length=160)
     response_locale: BCP47Tag | None = None
 

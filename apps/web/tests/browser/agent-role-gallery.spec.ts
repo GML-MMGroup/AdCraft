@@ -1,9 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+// The SVG artwork shares the checked-in Linux references on every host.
+test.beforeEach(() => { test.info().snapshotSuffix = "linux"; });
+
 const SCENE_FRAME_TIMES = {
   entry: 120,
   mid: 1_100,
-  resolved: 2_300,
+  resolved: 2_120,
 } as const;
 
 async function prepareSceneDesigner(page: Page): Promise<Locator> {
@@ -33,7 +36,7 @@ async function prepareSceneDesigner(page: Page): Promise<Locator> {
       }
       return [effect.getKeyframes().length];
     });
-    return frameCounts.filter((count) => count === 5).length === 3
+    return frameCounts.filter((count) => count === 6).length === 3
       && frameCounts.filter((count) => count === 3).length === 1;
   });
   return page.locator('[data-gallery-role="scene"] [data-agent-role="scene-designer"]');
@@ -80,8 +83,6 @@ test("gallery visibly plays exactly one real role animation and supports manual 
   await page.getByRole("button", { name: "Scene Designer" }).click();
   await expect(page.locator("[data-gallery-role='scene'][data-active='true']")).toHaveCount(1);
 
-  await page.getByRole("button", { name: "Waiting" }).click();
-  await expect(page.getByTestId("gallery-motion-state")).toHaveText("Waiting");
   await expect.poll(() => page.evaluate(() => (
     document.querySelectorAll("[data-gallery-role][data-active='true']").length
   ))).toBe(1);
@@ -140,7 +141,7 @@ test("BGM waveform travels right continuously across the complete clock", async 
     translation > translations[index]
   ))).toBe(true);
 
-  await page.getByRole("button", { name: "Waiting" }).click();
+  await page.getByRole("button", { name: "Idle" }).click();
   await expect.poll(() => page.evaluate(() => (
     document.getAnimations().filter((animation) => {
       const target = (animation.effect as KeyframeEffect | null)?.target;

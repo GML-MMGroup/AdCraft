@@ -640,6 +640,18 @@ class AgentCanvasCommandRepository:
                         plan.workflow_id,
                         expected_revision,
                     )
+                    # Read pins from the accepted turn, never from model-authored operations.
+                    request_json = connection.execute(
+                        select(AgentCanvasChatTurnRow.request_json).where(
+                            AgentCanvasChatTurnRow.turn_id == plan.source_turn_id,
+                            AgentCanvasChatTurnRow.workflow_id == plan.workflow_id,
+                        )
+                    ).scalar_one_or_none()
+                    pins = {
+                        item["node_id"]: item["version_id"]
+                        for item in json.loads(request_json or "{}").get("media_references") or ()
+                        if item["node_id"] is not None
+                    }
                     for operation in plan.operations:
                         operation_type = operation.operation_type
                         if operation_type == "create_draft_node":
@@ -862,6 +874,11 @@ class AgentCanvasCommandRepository:
                                 cast(str | None, target_node["model_ref"]),
                             )
                             binding_id = f"binding_{uuid4().hex}"
+                            metadata = (
+                                {"chat_media_version_id": pins[source_node_id]}
+                                if source_node_id in pins
+                                else {}
+                            )
                             connection.execute(
                                 insert(AgentCanvasBindingRow).values(
                                     binding_id=binding_id,
@@ -875,7 +892,7 @@ class AgentCanvasCommandRepository:
                                     enabled=True,
                                     order_index=operation.display_order,
                                     label=None,
-                                    metadata_json="{}",
+                                    metadata_json=_dump(metadata),
                                     created_at=now,
                                     updated_at=now,
                                 )

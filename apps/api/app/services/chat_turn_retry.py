@@ -22,6 +22,7 @@ from app.persistence.agent_canvas_requirement_repository import (
     AgentCanvasRequirementRepository,
 )
 from app.persistence.errors import V2PersistenceError
+from app.services.agent_canvas_context import AssetVersionResolver, validate_media_references
 from app.schemas.agent_canvas_conversation import (
     ChatTurnAcceptedV2,
     ChatTurnRetryRequestV1,
@@ -45,10 +46,12 @@ class ChatTurnRetryService:
         workflows: AgentCanvasWorkflowRepository,
         conversations: AgentCanvasConversationRepository,
         *,
+        resolve_asset_version: AssetVersionResolver | None = None,
         asset_resolver: Callable[[str], object] | None = None,
     ) -> None:
         self._workflows = workflows
         self._conversations = conversations
+        self._resolve_asset_version = resolve_asset_version
         self._asset_resolver = asset_resolver
         self._continuations = AgentCanvasContinuationOutboxRepository(
             conversations.database,
@@ -217,6 +220,9 @@ class ChatTurnRetryService:
             )
 
         workflow = self._workflows.get_workflow(workflow_id)
+        validate_media_references(
+            workflow, source.request, resolve_asset_version=self._resolve_asset_version
+        )
         session = self._conversations.get_guidance_session_or_none(workflow_id)
         raw_snapshot = self._conversations.get_retry_snapshot(source.turn_id)
         continuation = self._continuations.get_for_turn(source.turn_id)

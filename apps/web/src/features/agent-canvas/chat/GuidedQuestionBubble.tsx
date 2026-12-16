@@ -1,8 +1,9 @@
+import type { ReactNode } from "react";
 import { AgentMessageAvatar } from "./AgentMessageAvatar.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import { guidedInteractionCopy } from "./guidedInteractionCopy.ts";
 
-export function GuidedQuestionBubble({ label }: { label: string }) {
+export function GuidedQuestionBubble({ label, children }: { label?: string; children?: ReactNode }) {
   const t = useTranslation();
   return (
     <article
@@ -11,7 +12,8 @@ export function GuidedQuestionBubble({ label }: { label: string }) {
     >
       <AgentMessageAvatar />
       <div className="agent-chat__message-body agent-chat__message-body--agent-bubble">
-        <p>{guidedInteractionCopy(label, t)}</p>
+        {label && <p>{guidedInteractionCopy(label, t)}</p>}
+        {children}
       </div>
     </article>
   );

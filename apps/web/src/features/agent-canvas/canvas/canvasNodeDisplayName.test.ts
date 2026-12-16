@@ -14,6 +14,18 @@ const zh = (key: Parameters<typeof translateUi>[1], values?: Parameters<typeof t
   translateUi("zh-CN", key, values);
 
 describe("canvasNodeDisplayName", () => {
+  it("labels the remake output in the current locale while preserving its video role", () => {
+    expect(canvasNodeDisplayName({ ...node("general_video"), title: "爆款视频复刻" })).toBe("Remake a video");
+    expect(canvasNodeDisplayName({ ...node("general_video"), title: "Remake a video" }, zh)).toBe("爆款视频复刻");
+  });
+
+  it("distinguishes paired remake references, results and the assembly node", () => {
+    const part = { ...node("general_video"), structured_content: { remake_index: 1, remake_count: 3 } };
+    expect(canvasNodeDisplayName(part, zh)).toBe("复刻片段 2/3");
+    expect(canvasNodeDisplayName({ ...part, structured_content: { ...part.structured_content, remake_source: true } }, zh)).toBe("参考片段 2/3");
+    expect(canvasNodeDisplayName({ ...node("editing"), title: "Assemble remake" }, zh)).toBe("复刻成片剪辑");
+  });
+
   it("pairs each character's Main and Turnaround using its persisted identity even before prompt preparation", () => {
     for (const number of [1, 2, 3]) {
       const metadata = { occurrence_id: `character-${number}` };
@@ -22,6 +34,13 @@ describe("canvasNodeDisplayName", () => {
       expect(canvasNodeDisplayName(node("character", { ...metadata, character_phase: "turnaround" }), zh))
         .toBe(`角色 ${number} · 三视图`);
     }
+  });
+
+  it("shows the selected character's name with its number and phase", () => {
+    const source = node("character", { occurrence_id: "character-1", character_phase: "turnaround" });
+    source.execution_mode = "source_only";
+    source.structured_content = { subject_identity: "小宇" };
+    expect(canvasNodeDisplayName(source, zh)).toBe("小宇 · 角色 1 · 三视图");
   });
 
   it("preserves character numbers when a sibling is deleted, nodes move, or generation is retried", () => {

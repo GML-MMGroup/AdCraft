@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { UploadProgressHost } from "../../../components/UploadProgress.tsx";
 import type { ProjectAssetSummaryV2 } from "../../../types-v2.ts";
 import { AgentAssetBrowser } from "./AgentAssetBrowser.tsx";
 
@@ -106,6 +107,47 @@ describe("AgentAssetBrowser", () => {
     fireEvent.change(input);
     await waitFor(() => expect(fixture.uploadAgentCanvasAsset).toHaveBeenCalledTimes(1));
     expect(fixture.uploadAgentCanvasAsset.mock.calls[0][1].get("file")).toBe(file);
+  });
+
+  it("tracks the current file in a batch, ignores old progress and clears a failed upload before retry", async () => {
+    const photo = new File(["photo"], "cover.png", { type: "image/png" });
+    const audio = new File(["music"], "music.wav", { type: "audio/wav" });
+    let finishPhoto!: () => void;
+    let failAudio!: () => void;
+    let finishRetry!: () => void;
+    fixture.uploadAgentCanvasAsset
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finishPhoto = () => resolve({ asset: projectAsset("cover", "image") });
+      }))
+      .mockImplementationOnce(() => new Promise((_, reject) => {
+        failAudio = () => reject(new Error("Upload interrupted"));
+      }))
+      .mockImplementationOnce(() => new Promise(resolve => {
+        finishRetry = () => resolve({ asset: projectAsset("music", "audio") });
+      }));
+    render(<>
+      <UploadProgressHost />
+      <AgentAssetBrowser workflowId="workflow-1" onAddReferences={vi.fn()} onCreateReadySourceNode={vi.fn()} />
+    </>);
+    await screen.findByText("image image-a");
+    const input = screen.getByLabelText("Upload project media");
+    fireEvent.change(input, { target: { files: [photo, audio] } });
+    const photoProgress = fixture.uploadAgentCanvasAsset.mock.calls[0][3];
+    act(() => photoProgress(45));
+    expect(screen.getByText("Uploading 1 of 2")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: photo.name }).getAttribute("aria-valuenow")).toBe("45");
+    await act(async () => finishPhoto());
+    act(() => photoProgress(100));
+    expect(screen.getByText("Uploading 2 of 2")).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: audio.name }).getAttribute("aria-valuenow")).toBe("0");
+    await act(async () => failAudio());
+    expect(screen.getByText("Upload interrupted")).toBeTruthy();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    fireEvent.change(input, { target: { files: [audio] } });
+    expect(screen.getByRole("progressbar", { name: audio.name }).getAttribute("aria-valuenow")).toBe("0");
+    await act(async () => finishRetry());
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.queryByText("Upload interrupted")).toBeNull();
   });
 
   it("offers three scopes, project media filters, search, and project-only upload", async () => {

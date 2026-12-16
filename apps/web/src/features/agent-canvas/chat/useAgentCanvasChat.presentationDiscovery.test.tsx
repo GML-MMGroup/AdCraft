@@ -54,16 +54,34 @@ it("subscribes only to live output and closes it when discovery reports completi
   api.listAgentCanvasPresentationStreams.mockResolvedValue({ streams: [
     summary("live", "open"), summary("done", "completed"), summary("failed", "failed"), summary("replaced", "superseded"),
   ] });
-  renderHook(useHarness);
+  const { result } = renderHook(useHarness);
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
   expect(api.openAgentCanvasPresentationStream).toHaveBeenCalledExactlyOnceWith("workflow-1", "live", 0);
   const source = api.openAgentCanvasPresentationStream.mock.results[0]!.value;
   const previousReads = api.agentCanvasChatTimeline.mock.calls.length;
+  const timeline = await api.agentCanvasChatTimeline.mock.results.at(-1)!.value;
+  let deliverResult!: () => void;
+  api.agentCanvasChatTimeline.mockImplementationOnce(() => new Promise(resolve => {
+    deliverResult = () => resolve(timeline);
+  }));
   api.listAgentCanvasPresentationStreams.mockResolvedValue({ streams: [summary("live", "completed")] });
   await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
   expect(source.close).toHaveBeenCalled();
   expect(api.openAgentCanvasPresentationStream).toHaveBeenCalledTimes(1);
   expect(api.agentCanvasChatTimeline.mock.calls.length).toBeGreaterThan(previousReads);
+  expect(result.current.state.agentWorking).toBe(true);
+  await act(async () => { deliverResult(); });
+  expect(result.current.state.agentWorking).toBe(false);
+});
+
+it("keeps an independent canvas prompt out of the chat working state", async () => {
+  api.listAgentCanvasPresentationStreams.mockResolvedValue({ streams: [
+    { ...summary("node", "open"), stream_kind: "node_prompt", node_id: "node-1" },
+  ] });
+  const { result } = renderHook(useHarness);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(result.current.state.agentWorking).toBe(false);
+  expect(api.openAgentCanvasPresentationStream).not.toHaveBeenCalled();
 });
 
 it("does not pile up discovery reads while one is pending and cancels it on unmount", async () => {

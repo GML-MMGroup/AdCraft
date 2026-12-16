@@ -147,8 +147,8 @@ test("keeps one real chat role healthy under representative Workflow load", asyn
   await page.addInitScript(() => {
     const listenerRecords: Array<{
       capture: boolean;
-      listener: EventListenerOrEventListenerObject;
-      target: EventTarget;
+      listener: WeakRef<EventListenerOrEventListenerObject>;
+      target: WeakRef<EventTarget>;
       type: string;
     }> = [];
     const timeouts = new Set<number>();
@@ -174,12 +174,12 @@ test("keeps one real chat role healthy under representative Workflow load", asyn
       if (listener) {
         const capture = captureFor(options);
         const duplicate = listenerRecords.some((record) => (
-          record.target === this
+          record.target.deref() === this
           && record.type === type
-          && record.listener === listener
+          && record.listener.deref() === listener
           && record.capture === capture
         ));
-        if (!duplicate) listenerRecords.push({ capture, listener, target: this, type });
+        if (!duplicate) listenerRecords.push({ capture, listener: new WeakRef(listener), target: new WeakRef(this), type });
       }
       nativeAddEventListener.call(this, type, listener, options);
     };
@@ -191,9 +191,9 @@ test("keeps one real chat role healthy under representative Workflow load", asyn
       if (listener) {
         const capture = captureFor(options);
         const index = listenerRecords.findIndex((record) => (
-          record.target === this
+          record.target.deref() === this
           && record.type === type
-          && record.listener === listener
+          && record.listener.deref() === listener
           && record.capture === capture
         ));
         if (index >= 0) listenerRecords.splice(index, 1);
@@ -251,20 +251,26 @@ test("keeps one real chat role healthy under representative Workflow load", asyn
     Object.assign(window, {
       agentRoleAcceptanceErrors: errors,
       agentRoleAcceptanceResources: {
-        snapshot: (): ResourceSnapshot => ({
-          activeAnimationFrames: animationFrames.size,
-          activeIntervals: intervals.size,
-          activeListeners: listenerRecords.length,
-          activeTimeouts: timeouts.size,
-          listenersByType: Object.fromEntries(
-            [...new Set(listenerRecords.map(({ type }) => type))]
-              .sort()
-              .map((type) => [
-                type,
-                listenerRecords.filter((record) => record.type === type).length,
-              ]),
-          ),
-        }),
+        snapshot: (): ResourceSnapshot => {
+          // The probe must not keep unmounted image nodes and their listeners alive.
+          for (let index = listenerRecords.length - 1; index >= 0; index--) {
+            if (!listenerRecords[index]!.target.deref()) listenerRecords.splice(index, 1);
+          }
+          return {
+            activeAnimationFrames: animationFrames.size,
+            activeIntervals: intervals.size,
+            activeListeners: listenerRecords.length,
+            activeTimeouts: timeouts.size,
+            listenersByType: Object.fromEntries(
+              [...new Set(listenerRecords.map(({ type }) => type))]
+                .sort()
+                .map((type) => [
+                  type,
+                  listenerRecords.filter((record) => record.type === type).length,
+                ]),
+            ),
+          };
+        },
       },
     });
   });
@@ -420,7 +426,8 @@ test("keeps one real chat role healthy under representative Workflow load", asyn
     serverPhase = "waiting";
     await advance();
     await expect.poll(async () => (await snapshot()).phase).toBe("waiting");
-    await expect(page.getByRole("status", { name: "AdCraft Video Agent is working", exact: true }).first()).toBeVisible();
+    await expect(page.getByRole("status", { name: / is working\.\.\.$/ })).toBeVisible();
+    await expect(page.getByRole("status", { name: / waiting$/ })).toBeVisible();
     await expect.poll(async () => (await motionSnapshot()).roleAnimationCount).toBeGreaterThan(0);
     await expect.poll(async () => (await motionSnapshot()).loopAnimationCount).toBeGreaterThan(0);
     const waiting = await motionSnapshot();
@@ -433,6 +440,7 @@ test("keeps one real chat role healthy under representative Workflow load", asyn
     await advance();
     await expect.poll(async () => (await snapshot()).phase).toBe("idle");
     await expect.poll(async () => (await motionSnapshot()).roleAnimationCount).toBe(0);
+    await page.requestGC();
     const idleResources = await page.evaluate(() => (
       (window as unknown as { agentRoleAcceptanceProbe: AcceptanceProbe })
         .agentRoleAcceptanceProbe.resourceSnapshot()

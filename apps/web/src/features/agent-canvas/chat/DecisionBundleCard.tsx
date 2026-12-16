@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import type {
   DecisionBundleActionRequestV2,
@@ -6,6 +6,10 @@ import type {
   DecisionBundleQuestionV2,
   DecisionBundleV2,
 } from "../../../types-v2.ts";
+
+import { useTranslation } from "../../../i18n/useTranslation";
+import { QuestionDeck } from "./QuestionDeck";
+import { QuestionOption, QuestionOptions } from "./QuestionCard";
 
 type AnswerDraft = DecisionBundleAnswerV2;
 
@@ -38,6 +42,8 @@ export function DecisionBundleCard({
   pending: boolean;
   onApply: (bundleId: string, request: DecisionBundleActionRequestV2) => Promise<void>;
 }) {
+  const t = useTranslation("en-US");
+  const fieldId = useId();
   const bundleRef = useRef(bundle);
   bundleRef.current = bundle;
   const [answers, setAnswers] = useState<Record<string, AnswerDraft>>(() => initialAnswers(bundle));
@@ -70,93 +76,44 @@ export function DecisionBundleCard({
     });
   }
 
-  return (
-    <article className={`agent-chat__decision-bundle is-${bundle.status}`}>
-      <header>
-        <strong>{bundle.title}</strong>
-        <span>{bundle.status.replaceAll("_", " ")}</span>
-      </header>
-      <p>{bundle.introduction}</p>
-      <div className="agent-chat__decision-questions">
-        {bundle.questions.map((question) => {
-          const answer = answerForQuestion(question, answers);
-          return (
-            <fieldset key={question.question_id} disabled={!editable}>
-              <legend>{question.prompt}</legend>
-              {question.options.map((option) => {
-                const checked = answer.selected_option_ids.includes(option.option_id);
-                return (
-                  <label key={option.option_id}>
-                    <input
-                      type={question.selection_mode === "single" ? "radio" : "checkbox"}
-                      name={question.question_id}
-                      aria-label={option.label}
-                      checked={checked}
-                      onChange={() => toggleOption(question, option.option_id)}
-                    />
-                    <span>
-                      <strong>{option.label}</strong>
-                      <small>{option.description}</small>
-                    </span>
-                  </label>
-                );
-              })}
-              {question.allow_custom_answer ? (
-                <input
-                  aria-label={`Custom answer: ${question.prompt}`}
-                  value={answer.custom_answer ?? ""}
-                  placeholder="Add a custom answer"
-                  onChange={(event) => updateAnswer(question, {
-                    ...answer,
-                    selected_option_ids: [],
-                    custom_answer: event.target.value || null,
-                    skipped: false,
-                  })}
-                />
-              ) : null}
-              {question.allow_skip ? (
-                <button
-                  type="button"
-                  className={answer.skipped ? "is-selected" : ""}
-                  onClick={() => updateAnswer(question, {
-                    ...answer,
-                    selected_option_ids: [],
-                    custom_answer: null,
-                    skipped: !answer.skipped,
-                  })}
-                >
-                  Skip this question
-                </button>
-              ) : null}
-            </fieldset>
-          );
-        })}
-      </div>
-      {bundle.status === "open" ? (
-        <div className="agent-chat__decision-actions">
-          <button
-            type="button"
-            disabled={!editable || !complete}
-            onClick={() => void onApply(bundle.bundle_id, {
-              action: "submit",
-              expected_revision: bundle.revision,
-              answers: bundle.questions.map((question) => answerForQuestion(question, answers)),
-            })}
-          >
-            Submit decisions
-          </button>
-          <button
-            type="button"
-            disabled={!editable}
-            onClick={() => void onApply(bundle.bundle_id, {
-              action: "skip_bundle",
-              expected_revision: bundle.revision,
-            })}
-          >
-            Skip these decisions
-          </button>
-        </div>
-      ) : null}
-    </article>
-  );
+  return <QuestionDeck key={bundle.bundle_id} title={bundle.title} instructions={bundle.introduction}
+    rows={bundle.questions} answered={bundle.questions.map(question => isComplete(answerForQuestion(question, answers)))}
+    pending={pending} status={bundle.status === "open" ? undefined : bundle.status.replaceAll("_", " ")}
+    confirmLabel={t("Submit decisions")} canSubmit={editable && complete}
+    onConfirm={() => void onApply(bundle.bundle_id, { action: "submit", expected_revision: bundle.revision,
+      answers: bundle.questions.map(question => answerForQuestion(question, answers)) })}
+    secondaryAction={bundle.status === "open" && <button type="button" className="brand-card-use-answer"
+      disabled={!editable} onClick={() => void onApply(bundle.bundle_id, { action: "skip_bundle", expected_revision: bundle.revision })}>
+      {t("Skip these decisions")}
+    </button>}
+    renderFields={(question, advance) => {
+      const answer = answerForQuestion(question, answers);
+      const single = question.selection_mode === "single";
+      return <>
+        <QuestionOptions multiple={!single} label={question.prompt}>
+          {question.options.map(option => {
+            const checked = answer.selected_option_ids.includes(option.option_id);
+            return <QuestionOption key={option.option_id} type={single ? "radio" : "checkbox"}
+              name={`${fieldId}-${question.question_id}`} aria-label={option.label} title={option.label}
+              description={option.description} checked={checked} disabled={!editable}
+              onClick={single && checked ? advance : undefined}
+              onChange={() => { toggleOption(question, option.option_id); if (single) advance?.(); }} />;
+          })}
+        </QuestionOptions>
+        {question.allow_custom_answer && <label className="agent-chat__brand-form-custom-input">
+          <span>{t("Custom answer")}</span>
+          <input type="text" aria-label={t("Custom answer for {prompt}", { prompt: question.prompt })}
+            value={answer.custom_answer ?? ""} disabled={!editable} placeholder={t("Type your answer")}
+            onChange={event => updateAnswer(question, { ...answer, selected_option_ids: [],
+              custom_answer: event.target.value || null, skipped: false })} />
+        </label>}
+        {advance && (!single || answer.custom_answer) && <button type="button" className="brand-card-use-answer"
+          disabled={!editable || !isComplete(answer)} onClick={advance}>{t("Use this answer")}</button>}
+        {question.allow_skip && <button type="button" className="brand-card-use-answer" aria-pressed={answer.skipped}
+          disabled={!editable} onClick={() => {
+            updateAnswer(question, { ...answer, selected_option_ids: [], custom_answer: null, skipped: !answer.skipped });
+            if (!answer.skipped) advance?.();
+          }}>{t("Skip this question")}</button>}
+      </>;
+    }} />;
 }

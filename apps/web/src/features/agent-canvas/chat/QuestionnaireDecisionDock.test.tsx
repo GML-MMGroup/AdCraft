@@ -107,7 +107,7 @@ describe("QuestionnaireDecisionDock", () => {
     );
 
     expect(screen.queryByText("Answer the questions to continue.")).toBeNull();
-    expect(screen.getByText("How long should the final ad be?").classList.contains("sr-only")).toBe(true);
+    expect(screen.getByRole("heading", { name: "How long should the final ad be?" })).toBeTruthy();
     expect(screen.queryByText("A concise cut.")).toBeNull();
     expect(screen.queryByText("A balanced cut.")).toBeNull();
     expect(screen.getByRole("radio", { name: "15 seconds" })).toBeTruthy();
@@ -255,6 +255,7 @@ describe("QuestionnaireDecisionDock", () => {
       <QuestionnaireDecisionDock interaction={interaction} pending issue={null} onSubmit={vi.fn().mockResolvedValue(true)} />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: /Go to question 01/ }));
     expect((screen.getByRole("radio", { name: /30 seconds/i }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByRole("radio", { name: /30 seconds/i }) as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByRole("button", { name: "Submitting" }).getAttribute("aria-disabled")).toBe("true");
@@ -264,6 +265,7 @@ describe("QuestionnaireDecisionDock", () => {
     const { rerender } = render(
       <QuestionnaireDecisionDock interaction={interaction} pending={false} issue={null} onSubmit={vi.fn().mockResolvedValue(true)} />,
     );
+    fireEvent.click(screen.getByRole("button", { name: /Go to question 02/ }));
     expect(screen.getByRole("button", { name: /Skip Which tone should lead/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Skip How long/i })).toBeNull();
 

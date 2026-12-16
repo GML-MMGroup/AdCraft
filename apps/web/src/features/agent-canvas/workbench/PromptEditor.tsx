@@ -3,6 +3,7 @@ import type { ChangeEventHandler } from "react";
 import type { FocusEventHandler } from "react";
 import type { RefObject } from "react";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { useReducedMotion } from "../../../pages/useReducedMotion.ts";
 
 const VISIBLE_LINES = 7;
 const DEFAULT_LINE_HEIGHT = 22;
@@ -29,13 +30,14 @@ export function PromptEditor({
   editorRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
   const t = useTranslation("en-US");
+  const reducedMotion = useReducedMotion();
   const preparingPromptText = t("Prompt is being prepared...");
   const internalEditorRef = useRef<HTMLTextAreaElement>(null);
   const editorRef = providedEditorRef ?? internalEditorRef;
   const [preparingText, setPreparingText] = useState("");
 
   useEffect(() => {
-    if (!preparing || value.trim()) {
+    if (!preparing || reducedMotion || value.trim()) {
       setPreparingText("");
       return undefined;
     }
@@ -49,7 +51,7 @@ export function PromptEditor({
         : "");
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [preparing, preparingText, preparingPromptText, value]);
+  }, [preparing, preparingText, preparingPromptText, reducedMotion, value]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -98,7 +100,7 @@ export function PromptEditor({
     <span className="agent-node-workbench__editor-shell">
       {showPreparingPrompt ? (
         <span className="agent-node-workbench__preparing-prompt" aria-hidden="true">
-          {preparingText}
+          {reducedMotion ? preparingPromptText : preparingText}
         </span>
       ) : null}
       <textarea

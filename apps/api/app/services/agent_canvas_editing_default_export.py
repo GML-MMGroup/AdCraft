@@ -254,6 +254,27 @@ class EditingDefaultExportCoordinator:
                     "A video source has no readable duration.",
                 )
             durations[entry.source_key] = duration
+        # Generated clips have integer durations. Trim the extra frames before placing
+        # the next clip so automatic export has neither gaps nor a padded tail.
+        if any(
+            entry.binding_id and "remake_duration_seconds" in bindings[entry.binding_id].metadata
+            for entry in manifest.video_entries
+        ):
+            cursor = 0.0
+            entries = []
+            for entry in manifest.video_entries:
+                duration = durations[entry.source_key]
+                if entry.binding_id:
+                    planned = bindings[entry.binding_id].metadata.get("remake_duration_seconds")
+                    if isinstance(planned, (int, float)) and entry.trim_start_seconds < planned:
+                        entry = entry.model_copy(
+                            update={"trim_end_seconds": min(duration, planned)}
+                        )
+                entries.append(entry.model_copy(update={"timeline_start_seconds": cursor}))
+                cursor += (entry.trim_end_seconds or duration) - entry.trim_start_seconds
+            manifest = manifest.model_copy(
+                update={"video_entries": tuple(entries), "timeline_duration_seconds": cursor}
+            )
         prepared = normalize_manifest(manifest, source_durations=durations)
         if prepared == original:
             return False

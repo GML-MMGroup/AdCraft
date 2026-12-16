@@ -16,59 +16,73 @@ function isNearTimelineBottom(element: HTMLElement) {
   return maxScrollTop(element) - element.scrollTop <= BOTTOM_THRESHOLD_PX;
 }
 
-function scrollTimelineToLatest(element: HTMLElement) {
-  element.scrollTop = maxScrollTop(element);
-}
-
 export function useChatTimelineScroll({
   contentVersion,
   resetKey,
+  visible = true,
 }: {
   contentVersion: string;
   resetKey: string;
+  visible?: boolean;
 }) {
   const timelineRef = useRef<HTMLDivElement>(null);
   const timelineContentRef = useRef<HTMLDivElement>(null);
   const followingLatestRef = useRef(true);
+  const lastFollowedTop = useRef(0);
   const [hasUnseenContent, setHasUnseenContent] = useState(false);
+
+  const scrollToLatest = useCallback(() => {
+    const element = timelineRef.current;
+    if (!element) return;
+    element.scrollTop = maxScrollTop(element);
+    lastFollowedTop.current = element.scrollTop;
+  }, []);
 
   const followLatest = useCallback(() => {
     followingLatestRef.current = true;
+    timelineRef.current?.toggleAttribute("data-following-latest", true);
     setHasUnseenContent(false);
-    if (timelineRef.current) scrollTimelineToLatest(timelineRef.current);
-  }, []);
+    scrollToLatest();
+  }, [scrollToLatest]);
 
   const onTimelineScroll = useCallback<UIEventHandler<HTMLDivElement>>((event) => {
-    const followingLatest = isNearTimelineBottom(event.currentTarget);
+    const element = event.currentTarget;
+    const followingLatest = isNearTimelineBottom(element);
+    // A queued scroll event can arrive after historical cards grow. Only an
+    // upward move away from our last position means the reader left the tail.
+    if (followingLatestRef.current && !followingLatest && element.scrollTop >= lastFollowedTop.current - 1) {
+      scrollToLatest();
+      return;
+    }
     followingLatestRef.current = followingLatest;
-    if (followingLatest) setHasUnseenContent(false);
-  }, []);
+    element.toggleAttribute("data-following-latest", followingLatest);
+    if (followingLatest) {
+      lastFollowedTop.current = element.scrollTop;
+      setHasUnseenContent(false);
+    }
+  }, [scrollToLatest]);
 
   useLayoutEffect(() => {
-    followingLatestRef.current = true;
-    setHasUnseenContent(false);
-    if (timelineRef.current) scrollTimelineToLatest(timelineRef.current);
-  }, [resetKey]);
+    if (visible) followLatest();
+  }, [followLatest, resetKey, visible]);
 
   useLayoutEffect(() => {
     if (followingLatestRef.current) {
-      if (timelineRef.current) scrollTimelineToLatest(timelineRef.current);
+      scrollToLatest();
       return;
     }
     setHasUnseenContent(true);
-  }, [contentVersion]);
+  }, [contentVersion, scrollToLatest]);
 
   useLayoutEffect(() => {
-    if (typeof ResizeObserver === "undefined") return undefined;
+    if (!visible || typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(() => {
-      if (followingLatestRef.current && timelineRef.current) {
-        scrollTimelineToLatest(timelineRef.current);
-      }
+      if (followingLatestRef.current) scrollToLatest();
     });
     if (timelineRef.current) observer.observe(timelineRef.current);
     if (timelineContentRef.current) observer.observe(timelineContentRef.current);
     return () => observer.disconnect();
-  }, [resetKey]);
+  }, [resetKey, scrollToLatest, visible]);
 
   return {
     timelineRef,

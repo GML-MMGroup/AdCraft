@@ -71,7 +71,7 @@ export function ProductSourceAssetPicker({
   };
 
   const projectContent = <>
-      <div className="agent-chat__product-source-picker-header">
+      {(visibleItems.length > 0 || search !== "") && <div className="agent-chat__product-source-picker-header">
         <span>{t("Project Assets")}</span>
         <input
           type="search"
@@ -81,7 +81,7 @@ export function ProductSourceAssetPicker({
           disabled={busy}
           onChange={(event) => setSearch(event.currentTarget.value)}
         />
-      </div>
+      </div>}
 
       <div className="agent-chat__product-source-assets" aria-label={t(genericSource ? "Project source images" : "Project Product source images")}>
         {loading ? <p role="status">{t("Loading Project Assets")}</p> : null}

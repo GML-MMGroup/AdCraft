@@ -169,12 +169,14 @@ describe("HomePage motion", () => {
     expect(loadObserver).toBeDefined();
     act(() => loadObserver?.setIntersection(recentSection as Element, { isIntersecting: true, ratio: 0 }));
     await waitFor(() => expect(recentSection?.querySelectorAll("[data-project-id][data-reveal-item]")).toHaveLength(4));
-    expect(IntersectionObserverMock.instances).toHaveLength(5);
+    const revealObservers = IntersectionObserverMock.instances.filter((observer) =>
+      observer !== loadObserver && (observer.observedTarget === recentSection || observer.observedTarget === discoverSection));
+    expect(revealObservers).toHaveLength(2);
 
-    const recentObserver = IntersectionObserverMock.instances.find(
+    const recentObserver = revealObservers.find(
       (observer) => observer.observedTarget === recentSection,
     );
-    const discoverObserver = IntersectionObserverMock.instances.find(
+    const discoverObserver = revealObservers.find(
       (observer) => observer.observedTarget === discoverSection,
     );
     act(() => recentObserver?.setIntersection(
@@ -223,7 +225,7 @@ describe("HomePage motion", () => {
     expect(discoverObserver?.disconnect).not.toHaveBeenCalled();
   });
 
-  it("shows content immediately when the user prefers reduced motion", () => {
+  it("shows content immediately when the user prefers reduced motion", async () => {
     vi.stubGlobal(
       "matchMedia",
       vi.fn(() => ({
@@ -239,8 +241,8 @@ describe("HomePage motion", () => {
     );
 
     const view = render(<HomePage navigate={vi.fn()} />);
-    expect(view.container.querySelector("video")).toBeNull();
-    expect(view.container.querySelector(".home-product-hero__poster")).toBeTruthy();
+    expect(view.container.querySelector("video[src]")).toBeNull();
+    expect(view.container.querySelector(".film-sphere__globe")).toBeTruthy();
 
     const recentSection = screen
       .getByRole("heading", { level: 2, name: "Recent Projects" })
@@ -251,8 +253,9 @@ describe("HomePage motion", () => {
 
     expect(recentSection?.getAttribute("data-reveal-state")).toBe("visible");
     expect(discoverSection?.getAttribute("data-reveal-state")).toBe("visible");
+    await waitFor(() => expect(view.container.querySelector(".discover-orbit")).toBeTruthy());
     expect(IntersectionObserverMock.instances).toHaveLength(2);
-    expect(IntersectionObserverMock.instances[0]?.observedTarget?.classList.contains("discover-orbit")).toBe(true);
+    expect(IntersectionObserverMock.instances.some((observer) => observer.observedTarget?.classList.contains("discover-orbit"))).toBe(true);
     expect(IntersectionObserverMock.instances.find((observer) => observer.rootMargin === "320px")?.observedTarget).toBe(recentSection);
   });
 
@@ -263,7 +266,7 @@ describe("HomePage motion", () => {
     expect(styles).toMatch(
       /\.home-product-hero__description\s*\{[^}]*opacity:\s*1;/s,
     );
-    expect(styles).toMatch(
+    expect(readFileSync(resolve(process.cwd(), "src/pages/home-typography-lab.css"), "utf8")).toMatch(
       /\.home-product-hero__media\s*\{[^}]*position:\s*fixed;[^}]*opacity:\s*calc\(1 - var\(--hero-progress\)\);[^}]*mask-image:\s*linear-gradient/s,
     );
     expect(styles).toMatch(

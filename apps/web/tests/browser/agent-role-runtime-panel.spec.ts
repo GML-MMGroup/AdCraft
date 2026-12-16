@@ -8,12 +8,12 @@ async function running(icon: Locator): Promise<boolean> {
       animation.playState === "running" && Number(animation.effect?.getTiming().duration) > 300)));
 }
 
-test("real chat panel plays concurrent roles independently and keeps messages singular", async ({ page }) => {
+test("real chat panel plays the latest role and keeps messages singular", async ({ page }) => {
   await page.goto(URL);
   const scene = page.locator(role("scene-design"));
   const character = page.locator(role("character-design"));
   await expect.poll(() => running(scene)).toBe(true);
-  await expect.poll(() => running(character)).toBe(true);
+  await expect.poll(() => running(character)).toBe(false);
   await expect.poll(() => running(page.locator(role("world-setting")))).toBe(false);
   await expect(page.getByText("请同时制作角色和场景。", { exact: true })).toHaveCount(1);
   await expect(page.getByText("角色和场景正在分别制作。", { exact: true })).toHaveCount(1);
@@ -26,25 +26,28 @@ test("real chat panel plays concurrent roles independently and keeps messages si
   await expect(page.getByRole("status", { name: "Scene Designer waiting", exact: true })).toBeVisible();
   await expect.poll(() => running(scene)).toBe(true);
   await expect(scene.locator("svg")).toHaveCount(1);
-  await expect.poll(() => running(character)).toBe(true);
+  await expect.poll(() => running(character)).toBe(false);
   await page.getByRole("button", { name: "Complete Scene", exact: true }).click();
-  await expect.poll(() => running(scene)).toBe(false);
-  await expect.poll(() => running(character)).toBe(true);
+  await expect(page.getByRole("status", { name: "Scene Designer completed", exact: true })).toBeVisible();
+  // The conversation can still hand off while the character job is active.
+  await expect.poll(() => running(scene)).toBe(true);
+  await expect.poll(() => running(character)).toBe(false);
   await page.getByRole("button", { name: "Fail Character", exact: true }).click();
+  await expect.poll(() => running(scene)).toBe(false);
   await expect.poll(() => running(character)).toBe(false);
   await page.getByRole("button", { name: "New parallel attempt", exact: true }).click();
   await expect.poll(() => running(scene)).toBe(true);
-  await expect.poll(() => running(character)).toBe(true);
+  await expect.poll(() => running(character)).toBe(false);
 });
 
-test("an owning terminal turn stops its role while a queued turn keeps animating", async ({ page }) => {
+test("a failed owner stops and a new queued attempt keeps animating", async ({ page }) => {
   await page.goto(URL);
   const scene = page.locator(role("scene-design"));
   const character = page.locator(role("character-design"));
   await expect.poll(() => running(scene)).toBe(true);
   await page.getByRole("button", { name: "Fail Scene turn only", exact: true }).click();
   await expect.poll(() => running(scene)).toBe(false);
-  await expect.poll(() => running(character)).toBe(true);
+  await expect.poll(() => running(character)).toBe(false);
   await page.getByRole("button", { name: "New parallel attempt", exact: true }).click();
   await expect.poll(() => running(scene)).toBe(true);
   await page.getByRole("button", { name: "Queue Scene turn only", exact: true }).click();
@@ -52,7 +55,7 @@ test("an owning terminal turn stops its role while a queued turn keeps animating
   await expect(scene.locator("img")).toHaveCount(0);
   await expect(scene.locator("svg")).toHaveCount(1);
   await expect.poll(() => running(scene)).toBe(true);
-  await expect.poll(() => running(character)).toBe(true);
+  await expect.poll(() => running(character)).toBe(false);
 });
 
 test("native role clocks advance and actual panel unmount cancels owned animations", async ({ page }) => {
@@ -91,19 +94,20 @@ test("working Artwork is bundled and never falls back to a static role", async (
   const scene = page.locator(role("scene-design"));
   await expect(scene.locator("svg")).toHaveCount(1);
   await expect(scene.locator("img")).toHaveCount(0);
-  await expect.poll(() => running(page.locator(role("character-design")))).toBe(true);
+  await expect.poll(() => running(scene)).toBe(true);
+  await expect(page.locator(role("character-design")).locator("img")).toHaveCount(1);
   await expect(page.getByText("Conversation could not be refreshed")).toHaveCount(0);
 });
 
 test("all ten approved roles play inside real stage headers and settle on completion", async ({ page }) => {
   await page.goto(URL);
-  await page.getByRole("button", { name: "Run all ten roles", exact: true }).click();
-  await expect(page.locator(role("world-setting")).getByTestId("agent-role-animation-frame"))
-    .toHaveAttribute("data-motion-state", "working");
   const names = ["world-setting", "product-design", "prop-design", "character-design", "scene-design",
     "script-authoring", "storyboard-design", "video-direction", "bgm-direction", "quick-media"];
   for (const name of names) {
+    await page.getByRole("button", { name: `Run ${name.replaceAll("-", "_")} last`, exact: true }).click();
     const icon = page.locator(role(name));
+    await expect(icon.getByTestId("agent-role-animation-frame")).toHaveAttribute("data-motion-state", "working");
+    await expect(page.locator('.agent-chat__stage-thread > header [data-motion-state="working"][data-testid="agent-role-animation-frame"]')).toHaveCount(1);
     await icon.scrollIntoViewIfNeeded();
     await expect.poll(() => running(icon)).toBe(true);
     await expect(icon.getByTestId("agent-capability-icon")).toHaveCount(1);
@@ -114,7 +118,7 @@ test("all ten approved roles play inside real stage headers and settle on comple
 
 test("queued roles keep artwork, respect reduced motion, and settle only on completion", async ({ page }) => {
   await page.goto(URL);
-  await page.getByRole("button", { name: "Run all ten roles", exact: true }).click();
+  await page.getByRole("button", { name: "Run world_setting last", exact: true }).click();
   await page.getByRole("button", { name: "Queue all roles", exact: true }).click();
   const world = page.locator(role("world-setting"));
   await world.scrollIntoViewIfNeeded();

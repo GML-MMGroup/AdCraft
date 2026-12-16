@@ -3,6 +3,8 @@ import { expect, test } from "@playwright/test";
 test("loads typed reference candidates and submits exact catalog identity", async ({ page }) => {
   const candidateRequests: Array<{ kind: string | null; scope: string | null; query: string | null }> = [];
   const submitRequests: Array<{ headers: Record<string, string>; body: unknown }> = [];
+  let finishSearch!: () => void;
+  const searchPending = new Promise<void>(resolve => { finishSearch = resolve; });
 
   await page.route("**/api/mock-reference.png", async (route) => {
     await route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("mock-image") });
@@ -16,6 +18,7 @@ test("loads typed reference candidates and submits exact catalog identity", asyn
         scope: url.searchParams.get("scope"),
         query: url.searchParams.get("query"),
       });
+      if (url.searchParams.get("query") === "catalog") await searchPending;
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -72,7 +75,17 @@ test("loads typed reference candidates and submits exact catalog identity", asyn
   await page.getByRole("tab", { name: "Asset Library" }).click();
   await page.getByRole("tab", { name: "My Assets" }).click();
   await page.getByLabel("Search reference assets").fill("catalog");
+  const loader = page.getByRole("status").filter({ hasText: "Loading reference assets" }).locator("svg path");
+  try {
+    await expect(loader).toBeVisible();
+    await expect(loader).toHaveCSS("animation-name", "workflow-asset-morph-infinity");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(loader).toHaveCSS("animation-name", "none");
+  } finally {
+    finishSearch();
+  }
   await expect(page.getByRole("button", { name: "Select Catalog Character" })).toBeVisible();
+  await expect(loader).toHaveCount(0);
   await page.getByRole("button", { name: "Select Catalog Character" }).click();
   await page.getByRole("button", { name: "Use reference" }).click();
 

@@ -317,7 +317,7 @@ test("Scene scan resolves to unfilled linework and cancels on state or reduced m
     const animations = document.querySelector(selector)!.getAnimations({ subtree: true });
     return animations.length === 4 && animations.filter((a) => a.effect!.getTiming().duration === 2600).length === 3;
   }, ROOT);
-  for (const time of [120, 1100, 2300]) {
+  for (const time of [120, 1100, 2120]) {
     const state = await root.evaluate((element, currentTime) => {
       element.getAnimations({ subtree: true }).forEach((animation) => {
         animation.pause();
@@ -342,11 +342,11 @@ test("Scene scan resolves to unfilled linework and cancels on state or reduced m
     expect(state.reveal).toBeCloseTo(state.construction, 3);
     if (time <= 1940) expect(state.reveal).toBeCloseTo(state.scan, 3);
     if (time === 120) expect(state.reveal).toBeCloseTo(0);
-    if (time === 2300) expect(state.reveal).toBeCloseTo(392);
+    if (time === 2120) expect(state.reveal).toBeCloseTo(392);
   }
-  await page.getByRole("button", { name: "Waiting", exact: true }).click();
+  await page.getByRole("button", { name: "Idle", exact: true }).click();
   await expect.poll(() => root.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
-  expect((await root.screenshot()).equals(idle), "Waiting must match the completed Idle artwork").toBe(true);
+  expect((await root.screenshot()).equals(idle), "Stopped artwork must match the completed Idle artwork").toBe(true);
   await page.getByRole("button", { name: "Working", exact: true }).click();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect.poll(() => root.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);

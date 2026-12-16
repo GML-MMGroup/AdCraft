@@ -1,11 +1,15 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { ChatMessageV2 } from "../../../types-v2.ts";
+import { LocaleProvider, useLocale } from "../../../i18n/locale.tsx";
+import type { AgentCanvasWorkflowV2, ChatMessageV2 } from "../../../types-v2.ts";
 import { NaturalMessage } from "./NaturalMessage.tsx";
 import type { NaturalMessagePresentation } from "./naturalMessagePresentation.ts";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.localStorage.removeItem("adcraft.locale");
+});
 
 function message(
   speaker: ChatMessageV2["speaker"],
@@ -36,6 +40,72 @@ function presentation(showAgentIdentity: boolean): NaturalMessagePresentation {
 }
 
 describe("NaturalMessage", () => {
+  it("does not reuse cached thumbnails after deletion is confirmed by the timeline", () => {
+    const user = message("user", "Use the product");
+    user.metadata = {
+      media_references: [{ node_id: "photo", asset_id: "p", version_id: "old", label: "Photo", media_type: "image" }],
+      unavailable_media_version_ids: ["old"],
+    };
+    const { container } = render(<NaturalMessage message={user} presentation={presentation(false)} />);
+    expect(screen.getByText("Unavailable · old")).toBeTruthy();
+    expect(container.querySelector(".agent-chat__reference img")).toBeNull();
+  });
+
+  it("distinguishes superseded versions and removed sources from explicitly unavailable media", () => {
+    const user = message("user", "Use these references");
+    user.metadata = { media_references: [
+      { node_id: "clip", asset_id: "v", version_id: "v1", label: "Clip", media_type: "video" },
+      { node_id: "music", asset_id: "m", version_id: "m1", label: "Music", media_type: "audio" },
+      { node_id: "photo", asset_id: "p", version_id: "p1", label: "Photo", media_type: "image" },
+    ] };
+    const workflow = {
+      nodes: [{ node_id: "clip", output_asset_id: "v", output_asset_version_id: "v2" }],
+      assets: [
+        { asset_id: "p", version_id: "p1", status: "unavailable" },
+        { asset_id: "v", version_id: "v2", status: "unavailable" },
+      ],
+    } as AgentCanvasWorkflowV2;
+    const { container } = render(<NaturalMessage message={user} presentation={presentation(false)} workflow={workflow} />);
+    expect(screen.getByText("No longer the current output · v1")).toBeTruthy();
+    expect(screen.getByText("Source node removed · m1")).toBeTruthy();
+    expect(screen.getByText("Unavailable · p1")).toBeTruthy();
+    expect(container.querySelector(".agent-chat__reference img")).toBeNull();
+  });
+
+  it("adds Editing card guidance and switches existing readiness messages to Chinese", () => {
+    function LanguageSwitch() {
+      const { setLocale } = useLocale();
+      return <button onClick={() => setLocale("zh-CN")}>中文</button>;
+    }
+
+    render(
+      <LocaleProvider initialLocale="en-US">
+        <LanguageSwitch />
+        <NaturalMessage
+          message={message("adcraft_video_agent", "The Editing node is ready with the Ready Videos and BGM.")}
+          presentation={presentation(true)}
+        />
+      </LocaleProvider>,
+    );
+
+    const english = "The Editing node is ready with the Ready Videos and BGM. Click the Editing card to export the video or add the final video to the canvas.";
+    expect(screen.getByText(english)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "中文" }));
+    expect(screen.getByText("剪辑节点已就绪，视频和背景音乐已准备好。点击剪辑卡片，即可导出视频或将最终视频添加到画布。")).toBeTruthy();
+    expect(screen.queryByText(english)).toBeNull();
+  });
+
+  it("leaves user-authored Editing readiness text unchanged in Chinese mode", () => {
+    const text = "The Editing node is ready with the Ready Videos and BGM.";
+    render(
+      <LocaleProvider initialLocale="zh-CN">
+        <NaturalMessage message={message("user", text)} presentation={presentation(false)} />
+      </LocaleProvider>,
+    );
+
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
   it("renders user messages as unlabeled bubbles", () => {
     render(<NaturalMessage message={message("user", "Create a quiet product film.")} presentation={presentation(false)} />);
 
@@ -45,32 +115,11 @@ describe("NaturalMessage", () => {
     expect(document.querySelector(".agent-chat__message--user")).toBeTruthy();
   });
 
-  it("shows a frontend-only Skill marker on the sent user message", () => {
-    render(
-      <NaturalMessage
-        message={message("user", "Create a quiet product film.")}
-        presentation={presentation(false)}
-        skillTitle="Cinematic Poetic Realism"
-      />,
-    );
+  it("preserves a style name typed by the user without adding a style label", () => {
+    const text = "沿用平台默认风格，更新画面。";
+    render(<NaturalMessage message={message("user", text)} presentation={presentation(false)} />);
 
-    expect(screen.getByText("Cinematic Poetic Realism")).toBeTruthy();
-    const icon = document.querySelector<HTMLImageElement>(".agent-chat__message-skill img");
-    expect(icon?.getAttribute("src")).toBe("/imgs/ui-icons/skill.svg");
-    expect(icon?.getAttribute("alt")).toBe("");
-  });
-
-  it("does not attach a Skill marker to Agent messages", () => {
-    render(
-      <NaturalMessage
-        message={message("adcraft_video_agent", "The direction is ready.")}
-        presentation={presentation(true)}
-        skillTitle="Cinematic Poetic Realism"
-      />,
-    );
-
-    expect(screen.queryByText("Cinematic Poetic Realism")).toBeNull();
-    expect(document.querySelector(".agent-chat__message-skill")).toBeNull();
+    expect(document.querySelector(".agent-chat__message-body")?.textContent).toBe(text);
   });
 
   it("renders Agent messages with the Agent bubble presentation", () => {

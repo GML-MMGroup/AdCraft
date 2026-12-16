@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -129,6 +129,7 @@ describe("useAgentCanvasRuntime", () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.useRealTimers();
   });
 
@@ -150,6 +151,25 @@ describe("useAgentCanvasRuntime", () => {
     api.runAgentCanvas.mockResolvedValueOnce({ skipped: [] });
     await result.current.actions.runAll();
     await waitFor(() => expect(result.current.state.runAdmissionNotice).toBeNull());
+  });
+
+  it("queues only the segment drafts and keeps the same operation on admission retry", async () => {
+    const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
+    const videos = [1, 2].map(i => ({
+      node_id: "v" + i, node_type: "video", revision: i, workflow_id: workflow.workflow_id, status: "draft",
+    } as CanvasNodeV2));
+    const active = { ...workflow, nodes: [...videos, { ...videos[0], node_id: "unrelated" }] };
+    const { result, unmount } = renderHook(() => useAgentCanvasRuntime(active, callbacks));
+    api.runAgentCanvas.mockRejectedValueOnce(new Error("Offline"));
+    await expect(result.current.actions.runRemakeBatch(videos, "op1")).rejects.toThrow("Offline");
+    api.runAgentCanvas.mockResolvedValueOnce({ accepted_node_ids: ["v1"], joined_node_ids: ["v2"], execution_id: "ex1" });
+    await result.current.actions.runRemakeBatch(videos, "op1");
+    expect(api.runAgentCanvas.mock.calls[0]).toEqual(["workflow-1", {
+      scope: "selected_nodes", source_action: "node_run", node_ids: ["v1", "v2"], retry_failed: false,
+      expected_node_revisions: { v1: 1, v2: 2 },
+    }, "op1"]);
+    unmount();
+    expect(api.runAgentCanvas.mock.calls[1]).toEqual(api.runAgentCanvas.mock.calls[0]);
   });
 
   it("recovers an expired replay cursor from the canonical runtime snapshot", async () => {

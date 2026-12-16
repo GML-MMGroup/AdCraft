@@ -2,7 +2,8 @@ import { useUiLocale } from "../../../i18n/locale";
 import { useEffect, useState } from "react";
 import { BrandTreatmentReview } from "../brand/BrandTreatmentReview";
 import "./brand-treatment-confirmation.css";
-export function BrandTreatmentConfirmation({ workflowId, responseLocale, onConfirmed, onProductionRefresh }: {
+export function BrandTreatmentConfirmation({ workflowId, responseLocale, onConfirmed, onProductionRefresh, onSubmissionStart }: {
+  onSubmissionStart?: () => () => void;
   workflowId: string; responseLocale: string; onConfirmed: () => Promise<void> | void; onProductionRefresh?: () => Promise<void> | void;
 }) {
   const [open, setOpen] = useState(false);
@@ -21,6 +22,7 @@ export function BrandTreatmentConfirmation({ workflowId, responseLocale, onConfi
     <p>{zh ? "请查看完整创意方案及执行限制，确认后锁定。" : "Review the full treatment and execution limitations, then confirm to lock."}</p>
     <button type="button" onClick={() => setOpen(true)}>{zh ? "打开最终审阅" : "Review treatment"}</button>
     {open && <BrandTreatmentReview key={workflowId} workflowId={workflowId} responseLocale={responseLocale} onClose={() => setOpen(false)}
+      onSubmissionStart={onSubmissionStart}
       onConfirmed={async () => {
         // The lock succeeded before this callback; do not resume the reminder
         // if refreshing the workspace fails or the parent stays mounted.

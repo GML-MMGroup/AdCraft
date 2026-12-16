@@ -18,7 +18,9 @@ def _read(command: list[str]) -> bytes:
         raise ValueError("The bound reference video could not be decoded.") from exc
 
 
-def sample_times(path: Path, settings: Settings) -> tuple[float, str, list[float]]:
+def probe_video(
+    path: Path, settings: Settings, *, include_audio_tail: bool = False
+) -> tuple[float, str]:
     raw = _read(
         [
             settings.ffprobe_path,
@@ -39,6 +41,12 @@ def sample_times(path: Path, settings: Settings) -> tuple[float, str, list[float
         facts = json.loads(raw)
         stream = facts["streams"][0]
         duration = float(stream.get("duration") or facts["format"]["duration"])
+        # Container audio can end a fraction of a frame after the last video sample.
+        # Include this tail in the displayed length, never a separate audio-only segment.
+        if include_audio_tail:
+            container = float(facts.get("format", {}).get("duration") or duration)
+            if 0 < container - duration <= 0.1:
+                duration = container
         width, height = int(stream["width"]), int(stream["height"])
         if any(
             abs(int(side.get("rotation", 0))) % 180 == 90
@@ -53,6 +61,11 @@ def sample_times(path: Path, settings: Settings) -> tuple[float, str, list[float
         {"9:16": 9 / 16, "1:1": 1, "16:9": 16 / 9}.items(),
         key=lambda pair: abs(math.log(width / height / pair[1])),
     )[0]
+    return duration, aspect
+
+
+def sample_times(path: Path, settings: Settings) -> tuple[float, str, list[float]]:
+    duration, aspect = probe_video(path, settings)
     end = max(0, duration - min(0.12, duration / 4))
     count = min(12, max(2, math.ceil(duration * 2)))
     times = [end * i / (count - 1) for i in range(count)]

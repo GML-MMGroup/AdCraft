@@ -4,6 +4,15 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 describe("AgentCanvasPage chrome", () => {
+  it("shares the left toolbar remake action and dialog across brand and personal workflows", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/features/agent-canvas/AgentCanvasPageSurface.tsx"), "utf8");
+    const rail = source.match(/<aside className="workflow-rail"[\s\S]*?<\/aside>/)?.[0] ?? "";
+    expect(rail).toMatch(/className="agent-canvas-toolbar"[\s\S]*?aria-label=\{t\("Remake"\)\}[\s\S]*?openRemake\(true\)/);
+    expect(source).not.toContain("personalMode &&");
+    expect(source).toContain('{(submittingRemake || searchParams.get("tool") === "video-remake") && (');
+    expect(source.match(/openRemake\(true\)/g)).toHaveLength(1);
+  });
+
   it("hides the React Flow attribution panel", () => {
     const source = readFileSync(
       resolve(process.cwd(), "src/features/agent-canvas/AgentCanvasPageSurface.tsx"),
@@ -31,12 +40,9 @@ describe("AgentCanvasPage chrome", () => {
       "utf8",
     );
 
-    expect(canvasCss).toMatch(
-      /\.agent-canvas-toolbar \{[\s\S]*?color: #dedede;[\s\S]*?background: #151515;[\s\S]*?border: 1px solid #353535;/,
-    );
-    expect(canvasCss).toMatch(
-      /\.agent-canvas-toolbar__run \{[\s\S]*?color: #111 !important;[\s\S]*?background: #e7e7e7 !important;/,
-    );
+    expect(canvasCss).toContain("--workflow-shell: #121212");
+    expect(canvasCss).toMatch(/\.agent-canvas-board \{[^}]*background: var\(--workflow-board\)/);
+    expect(canvasCss).toMatch(/\.workflow-rail \{[^}]*grid-area: rail/);
     expect(canvasCss).toMatch(
       /\.agent-canvas-node-picker \{[\s\S]*?background: #1d1d1d;[\s\S]*?border: 1px solid #3a3a3a;/,
     );
@@ -99,19 +105,10 @@ describe("AgentCanvasPage chrome", () => {
     expect(canvasCss).not.toContain("var(--topbar-height) - 16px");
   });
 
-  it("tracks responsive content padding without horizontal overflow or a mobile gap", () => {
-    const baseCss = readFileSync(resolve(process.cwd(), "src/styles/base.css"), "utf8");
-    const canvasCss = readFileSync(
-      resolve(process.cwd(), "src/features/agent-canvas/agent-canvas-page.css"),
-      "utf8",
-    );
-
-    expect(canvasCss).toMatch(
-      /@media \(max-width: 900px\)[\s\S]*?\.agent-canvas-page,[\s\S]*?\.agent-canvas-state[\s\S]*?margin: 0 -18px -48px -80px;/,
-    );
-    expect(baseCss).toMatch(
-      /@media \(max-width: 620px\)[\s\S]*?:root \{[\s\S]*?--topbar-height: 64px;/,
-    );
+  it("anchors the conversation drawer to the full board without allocating it a canvas column", () => {
+    const css = readFileSync(resolve(process.cwd(), "src/features/agent-canvas/agent-canvas-page.css"), "utf8");
+    expect(css).toContain('grid-template: "rail board"');
+    expect(css).toMatch(/\.agent-canvas-page > \.agent-chat-drawer-viewport\s*\{[^}]*grid-area: board;[^}]*position: absolute;[^}]*inset: 0;/);
   });
 
   it("keeps backend edges selectable and animates only the selected monochrome dash", () => {
@@ -133,7 +130,10 @@ describe("AgentCanvasPage chrome", () => {
     expect(source).toContain("onEdgesDelete={deleteEdges}");
     expect(source).toContain("highlightNodeRelatedCanvasEdges(");
     expect(source).toContain("toAgentCanvasFlowEdgesForNodeIds(");
-    expect(source).toMatch(/\[visibleCanonicalNodeIds, workflow\?\.bindings\]/);
+    expect(source).toMatch(/\[visibleCanonicalNodeIds, workflow\?\.bindings, references\]/);
+    expect(source).toContain("references.sources");
+    expect(source).toContain("nodes={renderedNodes}");
+    expect(source).toContain("getNodes().filter(node => !node.data.readOnlyReference)");
     expect(source).toContain("runtimeChangedCanvasNodeIds(");
     expect(source).toContain("session.state.selectedNodeId");
     expect(canvasCss).toContain(".agent-canvas-board .react-flow__edge.selected .react-flow__edge-path");
@@ -300,7 +300,7 @@ describe("AgentCanvasPage chrome", () => {
     expect(source).toContain("cancelActiveNodeDrag();");
     expect(source).toContain("dragCancellationPendingRef.current = true;");
     expect(source).toMatch(
-      /onNodeDragStop=\{\(_event, node, draggedNodes\) => \{[\s\S]*?if \(dragCancellationPendingRef\.current\) \{[\s\S]*?dragCancellationPendingRef\.current = false;[\s\S]*?return;/,
+      /onNodeDragStop=\{\(event, node, draggedNodes\) => \{[\s\S]*?if \(dragCancellationPendingRef\.current\) \{[\s\S]*?dragCancellationPendingRef\.current = false;[\s\S]*?return;/,
     );
     expect(source).toMatch(
       /moveNodes\(dragStartPositionsRef\.current, dragResult\.positions\)[\s\S]*?catch\(\(\) => \{[\s\S]*?refreshWorkflow\(\)/,

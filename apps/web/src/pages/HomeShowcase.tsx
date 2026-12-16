@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,11 +11,12 @@ import {
   type ReactNode,
 } from "react";
 import { demoProjects, images, imageSrc } from "../data";
-import { DiscoverOrbit, type DiscoverOrbitItem } from "./DiscoverOrbit";
+import type { DiscoverOrbitItem } from "./DiscoverOrbit";
 import { FONT_CATALOG } from "../features/home-typography/fontCatalog";
 import { loadWebFont } from "../features/home-typography/webFontLoader";
 import { useLocale, localeText } from "../i18n/locale.tsx";
-import { useHomeHeroVideo } from "./useHomeHeroVideo";
+import { HomeFilmSphere } from "./home/HomeFilmSphere";
+import { useReducedMotion } from "./useReducedMotion";
 
 const homeProductPoster = "/assets/home-hero-poster.webp";
 const heroTitleLines = [
@@ -21,6 +24,8 @@ const heroTitleLines = [
   "BECOMES AN",
   "Ad film.",
 ] as const;
+const DiscoverOrbit = lazy(() => import("./DiscoverOrbit").then(({ DiscoverOrbit }) => ({ default: DiscoverOrbit })));
+
 const discoverCards: readonly DiscoverOrbitItem[] = [
   { title: "Campaign Flow", image: imageSrc(images[0]) },
   { title: "Character Study", image: imageSrc(images[1]) },
@@ -42,6 +47,7 @@ type RevealSection = {
 
 type HomeShowcaseInteractions = {
   createProject: () => void;
+  openRemake?: () => void;
   openPreview: () => void;
   closePreview: () => void;
 };
@@ -52,10 +58,8 @@ export type HomeShowcaseProps = {
   heroMotionReady?: boolean;
   recentReveal?: RevealSection;
   recentContent?: ReactNode;
+  galleryEnabled?: boolean;
   discoverReveal?: RevealSection;
-  hasIntroVideo?: boolean;
-  productVideoUrl?: string;
-  onProductVideoError?: () => void;
   previewOpen?: boolean;
 };
 
@@ -231,7 +235,6 @@ function HeroMainTitleLine({ line, direction }: { line: string; direction: HeroQ
 }
 
 function HeroTitle() {
-  const { locale } = useLocale();
   // Keep the editorial hero lockup in English in both locales; supporting
   // navigation and product copy still follow the selected UI language.
   const titleLines = heroTitleLines;
@@ -322,10 +325,8 @@ export function HomeShowcase({
   heroMotionReady = false,
   recentReveal,
   recentContent,
+  galleryEnabled = true,
   discoverReveal,
-  hasIntroVideo = false,
-  productVideoUrl,
-  onProductVideoError,
   previewOpen = false,
 }: HomeShowcaseProps) {
   const { locale } = useLocale();
@@ -333,7 +334,7 @@ export function HomeShowcase({
   const isInteractive = mode === "interactive";
   const recentState = recentReveal?.revealState ?? "visible";
   const discoverState = discoverReveal?.revealState ?? "visible";
-  const heroVideo = useHomeHeroVideo(isInteractive, hasIntroVideo, productVideoUrl);
+  const reducedMotion = useReducedMotion();
 
   useEffect(() => {
     const cardTitleFont = FONT_CATALOG.find((font) => font.id === "libre-baskerville");
@@ -343,36 +344,18 @@ export function HomeShowcase({
   return (
     <div className={`home-page home-page--${mode}`}>
       <section
-        ref={heroVideo.heroRef}
-        className={`home-product-hero ${isInteractive && !heroVideo.reducedMotion ? "is-motion-enabled" : ""} ${heroMotionReady && !heroVideo.reducedMotion ? "is-motion-ready" : ""}`}
+        className={`home-product-hero ${isInteractive ? "home-film-hero" : ""} ${isInteractive && !reducedMotion ? "is-motion-enabled" : ""} ${heroMotionReady && !reducedMotion ? "is-motion-ready" : ""}`}
         aria-labelledby="home-product-title"
       >
-        <div className="home-product-hero__media" data-video-ready={heroVideo.videoReady ? "true" : "false"} aria-hidden="true">
-          <div className="home-product-hero__visual">
-            <img className="home-product-hero__poster" src={homeProductPoster} alt="" fetchPriority="high" />
-            {heroVideo.videoEnabled ? (
-              <video
-                ref={heroVideo.videoRef}
-                className="home-product-hero__video"
-                src={productVideoUrl}
-                autoPlay
-                loop
-                muted={heroVideo.muted}
-                playsInline
-                preload="auto"
-                poster={homeProductPoster}
-                onCanPlay={heroVideo.onVideoReady}
-                onPlaying={heroVideo.onVideoReady}
-                onError={() => {
-                  heroVideo.onVideoError();
-                  onProductVideoError?.();
-                }}
-              />
-            ) : null}
+        {isInteractive ? <HomeFilmSphere reducedMotion={reducedMotion} /> : (
+          <div className="home-product-hero__media" aria-hidden="true">
+            <div className="home-product-hero__visual">
+              <img className="home-product-hero__poster" src={homeProductPoster} alt="" />
+            </div>
+            <div className="home-product-hero__overlay" />
           </div>
-          <div className="home-product-hero__overlay" />
-        </div>
-        <div ref={heroVideo.contentRef} className="home-product-hero__content">
+        )}
+        <div className="home-product-hero__content">
           <HeroTitle />
           <p className="home-product-hero__description" data-home-typography-region="heroBody">{labels.heroDescription}</p>
           <div className="home-product-hero__create-stage">
@@ -385,23 +368,13 @@ export function HomeShowcase({
                 <CreateProjectButtonContent label={labels.createProject} />
               </span>
             )}
+            {isInteractive && interactions?.openRemake && (
+              <button type="button" className="home-product-hero__remake" onClick={interactions.openRemake}>
+                {locale === "zh-CN" ? "爆款视频复刻" : "Remake a video"}
+              </button>
+            )}
           </div>
         </div>
-
-        {heroVideo.videoEnabled ? (
-          <button
-            className="home-product-hero__mute"
-            type="button"
-            aria-label={heroVideo.muted ? labels.unmute : labels.mute}
-            aria-pressed={!heroVideo.muted}
-            onClick={heroVideo.toggleMuted}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M11 5 6 9H3v6h3l5 4V5Z" />
-              {heroVideo.muted ? <path d="m16 9 6 6m0-6-6 6" /> : <path d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />}
-            </svg>
-          </button>
-        ) : null}
       </section>
 
       <div className="content-wrap">
@@ -426,12 +399,16 @@ export function HomeShowcase({
           <div data-reveal-item style={motionStyle("--home-reveal-delay", "0ms")}>
             <SectionTitle title={labels.discover} />
           </div>
-          {isInteractive && interactions ? <InteractiveDiscover openPreview={interactions.openPreview} /> : <StaticDiscover />}
+          {galleryEnabled && (
+            <Suspense fallback={null}>
+              {isInteractive && interactions ? <InteractiveDiscover openPreview={interactions.openPreview} /> : <StaticDiscover />}
+            </Suspense>
+          )}
         </section>
       </div>
 
-      {isInteractive && interactions ? (
-        <div className={`video-modal ${previewOpen ? "is-open" : ""}`}>
+      {isInteractive && interactions && previewOpen ? (
+        <div className="video-modal is-open">
           <div className="modal-card">
             <div className="modal-preview"><span aria-hidden="true">▶</span></div>
             <div className="composer-footer" style={{ marginTop: 14 }}>

@@ -41,7 +41,7 @@ test("a direction becomes one expandable receipt and settles after generation", 
   await expect(question.getByText(questionText, { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "已确认", exact: true })).toHaveAttribute("aria-pressed", "true", { timeout: 8000 });
   await expect(page.locator(".agent-chat").getByText("故事节奏", { exact: true })).toBeVisible();
-  await expect(page.getByRole("status", { name: "agent正在工作中...", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("status", { name: "编剧正在工作...", exact: true })).toHaveCount(0);
   await expect(receipt).toHaveCount(1);
   await receipt.locator("summary").focus();
   await page.keyboard.press("Enter");
@@ -73,13 +73,13 @@ test("completed brand decisions disclose their content using the keyboard", asyn
 
 test("preview scenarios reset the panel without retaining busy state", async ({ page }) => {
   await page.goto(`${preview}?state=working`);
-  await expect(page.getByRole("status", { name: "agent正在工作中...", exact: true })).toBeVisible();
+  await expect(page.getByRole("status", { name: "编剧正在工作...", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "已确认", exact: true }).click();
   await expect(page.locator(".agent-chat").getByText("故事节奏", { exact: true })).toBeVisible();
-  await expect(page.getByRole("status", { name: "agent正在工作中...", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("status", { name: "编剧正在工作...", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "选择方向", exact: true }).click();
   await expect(page.getByRole("button", { name: "确认方向", exact: true })).toBeVisible();
-  await expect(page.getByRole("status", { name: "agent正在工作中...", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("status", { name: "编剧正在工作...", exact: true })).toHaveCount(0);
 });
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 640 }]) {

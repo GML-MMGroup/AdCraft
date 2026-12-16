@@ -1823,6 +1823,20 @@ def _select_canonical_singleton_bindings(
             seen_singletons.add(source_role)
             continue
         _existing_index, existing_binding, _ = selected[existing_index]
+        # An automatic grid reference must never displace an explicit selection.
+        pinned = binding.metadata.get("chat_media_version_id")
+        previous_pin = existing_binding.metadata.get("chat_media_version_id")
+        if pinned and previous_pin and pinned != previous_pin:
+            raise V2PersistenceError(
+                "guided_reference_model_incompatible",
+                f"Only one {source_role} reference can be selected for a storyboard.",
+                stage="storyboard_reference_selection",
+            )
+        if previous_pin:
+            continue
+        if pinned:
+            selected[existing_index] = (index, binding, source_role)
+            continue
         existing_node = nodes.get(_binding_source_node_id(existing_binding))
         candidate_node = nodes.get(_binding_source_node_id(binding))
         if _is_preferred_reference_node(candidate_node) and not _is_preferred_reference_node(

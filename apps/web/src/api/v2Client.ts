@@ -1,3 +1,4 @@
+import { uploadForm } from "./uploadProgress.ts";
 import type { BrandTreatmentEdit, BrandTreatmentStepResultV1 } from "../features/agent-canvas/brand/brandDecisions";
 import type { LocalRuntimeStatisticsV1 } from "./localRuntimeStatistics.ts";
 import type {
@@ -235,6 +236,7 @@ const inFlightMetadataReads = new Map<string, Promise<unknown>>();
 
 type V2PreconditionTarget = { resource: V2AuthoringResource; id: string };
 type V2RequestBehavior = {
+  onUploadProgress?: (percent: number | null) => void;
   conflictHandling?: "global" | "caller";
   captureAuthoringEtag?: boolean;
   explicitAuthoringPrecondition?: V2PreconditionTarget;
@@ -394,11 +396,14 @@ async function requestV2Response(
   }
   let response: Response;
   try {
-    response = await fetch(`${API_V2_BASE}${path}`, {
-      ...options,
-      cache: method === "GET" ? "no-store" : options.cache,
-      headers,
-    });
+    const url = `${API_V2_BASE}${path}`;
+    response = method === "POST" && options.body instanceof FormData
+      ? await uploadForm(url, headers, options.body, optionsByBehavior.onUploadProgress, options.signal)
+      : await fetch(url, {
+        ...options,
+        cache: method === "GET" ? "no-store" : options.cache,
+        headers,
+      });
   } catch (error) {
     throw new V2NetworkError(error);
   }
@@ -486,7 +491,10 @@ export function v2AuthoringPreconditionTarget(path: string, method: string): V2P
     || suffix === "/chat-target"
     || suffix.startsWith("/chat/")
     || suffix === "/skill-runs"
+    || suffix === "/remake-script"
     || suffix === "/assets/upload"
+    || suffix === "/assets/remake-plan"
+    || suffix === "/assets/remake-clip"
     || /\/(?:generate|regenerate)$/.test(suffix)
     || /\/runs\/[^/]+\/cancel$/.test(suffix)
     || /\/nodes\/[^/]+\/export$/.test(suffix)
@@ -609,6 +617,19 @@ function idempotencyHeaders(idempotencyKey: string): Headers {
   headers.set("Idempotency-Key", idempotencyKey);
   return headers;
 }
+
+type RemakeSource = { asset_id: string; version_id: string };
+
+export type RemakePlan = {
+  duration: number;
+  limit: number;
+  model_ref: string;
+  model: string;
+  aspect_ratio: string;
+  output_resolution: string | null;
+  generate_audio: boolean;
+  segments: { start_seconds: number; end_seconds: number; output_seconds: number }[];
+};
 
 export const v2Api = {
   createAgentCanvasProject(
@@ -953,20 +974,45 @@ export const v2Api = {
     );
   },
 
-  uploadAgentCanvasAsset(
+  remakePlan(workflowId: string, request: RemakeSource, signal?: AbortSignal): Promise<RemakePlan> {
+    return requestV2(`/workflows/${encodeURIComponent(workflowId)}/assets/remake-plan`, {
+      method: "POST", body: JSON.stringify(request), signal,
+    });
+  },
+
+  remakeClip(workflowId: string, request: RemakeSource & {
+    index: number; count: number; model_ref: string;
+  }): Promise<ProjectAssetUploadResponseV2> {
+    return requestV2(`/workflows/${encodeURIComponent(workflowId)}/assets/remake-clip`, {
+      method: "POST", body: JSON.stringify(request),
+    }, normalizeProjectAssetUploadResponseV2);
+  },
+
+  analyzeRemakeScript(workflowId: string, request: {
+    asset_id: string; version_id: string; segment: "opening" | "ending"; locale: "en" | "zh-CN";
+    images: { role: "product" | "character" | "scene"; asset_id: string; version_id: string }[]; direction: string;
+  }): Promise<{ content: string; source_start_seconds: number; duration_seconds: number; aspect_ratio: string }> {
+    return requestV2(`/workflows/${encodeURIComponent(workflowId)}/remake-script`, {
+      method: "POST", body: JSON.stringify(request),
+    });
+  },
+
+  async uploadAgentCanvasAsset(
     workflowId: string,
     formData: FormData,
     idempotencyKey: string,
+    onUploadProgress?: (percent: number | null) => void,
   ): Promise<ProjectAssetUploadResponseV2> {
-    return requestV2(
+    const { payload } = await requestV2Response(
       `/workflows/${encodeURIComponent(workflowId)}/assets/upload`,
       {
         method: "POST",
         headers: idempotencyHeaders(idempotencyKey),
         body: formData,
       },
-      normalizeProjectAssetUploadResponseV2,
+      { onUploadProgress },
     );
+    return normalizeProjectAssetUploadResponseV2(payload);
   },
 
   listAgentCanvasProjectAssets(
@@ -1599,7 +1645,7 @@ export const v2Api = {
     }
     await requestV2Response(
       `/projects/${encodeURIComponent(projectId)}/permanent`,
-      { method: "DELETE", headers: { "If-Match": `"project:${projectId}:${projectVersion}"` } },
+      { method: "DELETE", headers: { "If-Match": `"project-${projectId}-v${projectVersion}"` } },
       { conflictHandling: "caller", captureAuthoringEtag: false },
     );
   },

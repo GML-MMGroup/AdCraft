@@ -3532,6 +3532,17 @@ function normalizeProposalApplicationSummaryV2(
   };
 }
 
+function chatMessageMetadata(metadata: Record<string, unknown>): ChatMessageV2["metadata"] {
+  const { media_references, ...rest } = metadata;
+  if (!Array.isArray(media_references)) return rest;
+  // Keep historical messages readable if an optional snapshot was incomplete.
+  const references = media_references.filter((ref) => ref && typeof ref === "object"
+    && (ref.node_id === null || typeof ref.node_id === "string")
+    && [ref.asset_id, ref.version_id, ref.label].every(value => typeof value === "string" && value.trim())
+    && ASSET_MEDIA_TYPES.has(ref.media_type));
+  return { ...rest, media_references: references };
+}
+
 function normalizeChatMessageV2(value: unknown, path: string): ChatMessageV2 {
   const record = expectRecord(value, path);
   forbidUnknownFields(record, ["item_type", "message_id", "conversation_id", "speaker", "text", "linked_node_ids", "script_node_id", "proposal_id", "metadata", "sequence", "created_at"], path);
@@ -3548,7 +3559,7 @@ function normalizeChatMessageV2(value: unknown, path: string): ChatMessageV2 {
     capability_id: null,
     ...(record.metadata === undefined
       ? {}
-      : { metadata: optionalUnknownRecord(record.metadata, `${path}.metadata`, {}) }),
+      : { metadata: chatMessageMetadata(optionalUnknownRecord(record.metadata, `${path}.metadata`, {})) }),
     sequence: expectNonNegativeInteger(record.sequence, `${path}.sequence`),
     created_at: expectIsoDateTimeString(record.created_at, `${path}.created_at`),
   };
@@ -3587,7 +3598,7 @@ function normalizeChatProposalCardV2(value: unknown, path: string): ChatProposal
 function normalizeChatCapabilityActivityV2(value: unknown, path: string): ChatCapabilityActivityV2 {
   const record = expectRecord(value, path);
   forbidUnknownFields(record, [
-    "item_type", "activity_id", "turn_id", "journey_stage", "capability_id", "capability_display_name", "operation", "status",
+    "item_type", "activity_id", "turn_id", "journey_stage", "document_id", "capability_id", "capability_display_name", "operation", "status",
     "sequence", "started_at", "finished_at", "message", "error_code", "elapsed_ms", "attempt_stage",
     "retryable", "validation_paths", "operation_policy_id", "suggested_actions", "completion_mode", "warning_code",
     "actionable_failure",
@@ -3604,6 +3615,9 @@ function normalizeChatCapabilityActivityV2(value: unknown, path: string): ChatCa
     turn_id: expectNonEmptyString(record.turn_id, `${path}.turn_id`),
     ...(record.journey_stage == null ? {} : {
       journey_stage: expectNonEmptyString(record.journey_stage, `${path}.journey_stage`),
+    }),
+    ...(record.document_id == null ? {} : {
+      document_id: expectNonEmptyString(record.document_id, `${path}.document_id`),
     }),
     capability_id: expectLiteral(record.capability_id, AGENT_CAPABILITY_IDS, `${path}.capability_id`),
     capability_display_name: expectNonEmptyString(
@@ -3960,6 +3974,7 @@ function normalizeAgentCanvasContinuationV2(
   const deliveryStatus = record.delivery_status ?? record.status;
   return {
     continuation_id: expectNonEmptyString(record.continuation_id, `${path}.continuation_id`),
+    operation: nullableStringWithDefault(record.operation, `${path}.operation`),
     delivery_status: expectLiteral(
       deliveryStatus,
       new Set<AgentCanvasContinuationV2["delivery_status"]>([
@@ -4230,7 +4245,7 @@ export function normalizeAgentCanvasChatTimelineV2(
               AGENT_CAPABILITY_IDS,
               `${path}.items.metadata.capability_id`,
             ),
-          ...(Object.keys(entry.metadata).length > 0 ? { metadata: entry.metadata } : {}),
+          ...(Object.keys(entry.metadata).length > 0 ? { metadata: chatMessageMetadata(entry.metadata) } : {}),
           sequence: entry.sequence_no,
           created_at: entry.created_at,
         }];
@@ -4346,6 +4361,9 @@ export function normalizeAgentCanvasChatTimelineV2(
           ...(entry.metadata.journey_stage == null ? {} : {
             journey_stage: expectNonEmptyString(entry.metadata.journey_stage, `${path}.items.metadata.journey_stage`),
           }),
+          ...(entry.metadata.document_id == null ? {} : {
+            document_id: expectNonEmptyString(entry.metadata.document_id, `${path}.items.metadata.document_id`),
+          }),
           status,
           sequence: entry.sequence_no,
           started_at: typeof entry.metadata.started_at === "string"
@@ -4417,7 +4435,7 @@ export function normalizeAgentCanvasChatTimelineV2(
           conversation_id: entry.conversation_id,
           speaker: "adcraft_video_agent",
           text: entry.content,
-          ...(Object.keys(entry.metadata).length > 0 ? { metadata: entry.metadata } : {}),
+          ...(Object.keys(entry.metadata).length > 0 ? { metadata: chatMessageMetadata(entry.metadata) } : {}),
           linked_node_ids: [],
           script_node_id: null,
           proposal_id: typeof entry.metadata.proposal_id === "string"

@@ -1,3 +1,4 @@
+import "./home/recent-projects.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { ChevronDownIcon, ChevronRightIcon, DownloadIcon } from "../icons";

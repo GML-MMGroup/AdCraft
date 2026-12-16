@@ -1,3 +1,5 @@
+import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { uiMessages, type UiMessageKey } from "../../../i18n/uiMessages.ts";
 import { useEffect, useRef, useState } from "react";
 
 import type { ConversationRecoveryView } from "./conversationRecovery.ts";
@@ -20,6 +22,7 @@ export function ConversationRecoverySurface({
   onAction,
   onDismiss,
 }: ConversationRecoverySurfaceProps) {
+  const t = useTranslation();
   const recoveryRef = useRef<HTMLElement>(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
@@ -38,7 +41,7 @@ export function ConversationRecoverySurface({
     >
       <div className="agent-chat__recovery-copy">
         <strong>{recovery.title}</strong>
-        <p>{recovery.message}</p>
+        <p>{Object.hasOwn(uiMessages, recovery.message) ? t(recovery.message as UiMessageKey) : recovery.message}</p>
       </div>
       <div className="agent-chat__recovery-actions">
         {recovery.action !== "none" && onAction ? (

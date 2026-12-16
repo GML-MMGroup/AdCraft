@@ -57,8 +57,8 @@ describe("blue brand interactions", () => {
     expect(canvas).toMatch(/\.agent-canvas-inspector__save \{[^}]*color: var\(--text-inverse\);/s);
     expect(chat).toMatch(/\.agent-chat__revision button \{[^}]*background: var\(--agent-chat-primary\);[^}]*color: var\(--agent-chat-panel\);/s);
     expect(chat).toMatch(/\.agent-chat__composer-actions \.agent-chat__send \{[^}]*background: var\(--agent-chat-primary\);[^}]*color: var\(--agent-chat-panel\);/s);
-    expect(assets).toMatch(/\.agent-asset-browser__upload \{[^}]*color: var\(--text-inverse\);/s);
-    expect(assets).toMatch(/\.agent-asset-browser__add \{[^}]*color: var\(--text-inverse\) !important;/s);
+    expect(assets).toMatch(/\.agent-asset-browser__upload \{[^}]*color: #f5f5f5;[^}]*background: #292929;/s);
+    expect(assets).toMatch(/\.agent-asset-browser__add \{[^}]*color: #151515 !important;[^}]*background: #f5f5f5;/s);
     expect(editing).toMatch(/\.agent-editing-panel__export \{[^}]*color: #111;[^}]*background: #e7e7e7;/s);
   });
 

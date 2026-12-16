@@ -92,7 +92,6 @@ function createChatFixture() {
       continuations: [],
       turnsById: {},
       retryingSourceTurnIds: {},
-      messageSkillTitles: {},
       loading: false,
       sending: false,
       agentWorking: false,
@@ -239,14 +238,16 @@ describe("Agent Conversation Shell v2", () => {
     const followUp = screen.getByText("The next step is ready.");
 
     expect(Boolean(answer.compareDocumentPosition(followUp) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    expect(screen.queryByRole("article", { name: "Agent question" })).toBeNull();
+    const question = screen.getByRole("article", { name: "Agent question" });
+    expect(question.textContent).toContain("How long should the ad be?");
+    expect(Boolean(question.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     const details = answer.querySelector("details")!;
     expect(details.open).toBe(false);
     expect(details.textContent).toContain("How long should the ad be?");
     expect(screen.getByText("30 seconds")).toBeTruthy();
   });
 
-  it.each([true, false])("shows one skill receipt when early confirmation is %s", (earlyConfirmed) => {
+  it.each([true, false])("replaces only the latest skill answer with a summary when early confirmation is %s", (earlyConfirmed) => {
     fixture.chat.state.guidedAnswerBubbles = ["skill-stack-early", "hypothesis", "adspec", "skill-stack"]
       .map((stage, index) => ({
         bubble_id: `answer-${stage}`,
@@ -277,8 +278,9 @@ describe("Agent Conversation Shell v2", () => {
       expect(receipt.querySelector("summary strong")?.textContent).toBe("Skill Stack");
       expect(receipt.textContent).toContain("Private Ritual");
       expect(receipt.textContent).toContain("Product TVC");
-      expect(screen.getAllByRole("article", { name: "Your guided answer" })).toHaveLength(2);
-      expect(screen.queryByText("Selected skill-stack-early")).toBeNull();
+      expect(screen.getAllByRole("article", { name: "Your guided answer" })).toHaveLength(3);
+      expect(screen.getByText("Selected skill-stack-early")).toBeTruthy();
+      expect(screen.getByText("Choose skill-stack")).toBeTruthy();
       expect(screen.queryByText("Selected skill-stack")).toBeNull();
       expect(screen.getByText("Selected hypothesis")).toBeTruthy();
       expect(screen.getByText("Selected adspec")).toBeTruthy();
@@ -484,7 +486,7 @@ describe("Agent Conversation Shell v2", () => {
     finish(false);
     await waitFor(() => expect(textarea.value).toBe("Use these references."));
     expect(fixture.chat.actions.submit).toHaveBeenCalledOnce();
-    expect(screen.queryByText("Skill · Quiet Product Film")).toBeNull();
+    expect(screen.queryByText("Quiet Product Film")).toBeNull();
     expect(screen.queryByRole("region", { name: "Message context" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -496,17 +498,18 @@ describe("Agent Conversation Shell v2", () => {
     expect(textarea.value).toBe("");
   });
 
-  it("passes the active Skill title as display-only metadata when sending", async () => {
+  it("submits the message and references without the active style title", async () => {
     renderPanel();
     const textarea = screen.getByRole("textbox", { name: "Message AdCraft Video Agent" });
     fireEvent.change(textarea, { target: { value: "Use the selected visual language." } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() => expect(fixture.chat.actions.submit).toHaveBeenCalledWith(
-      expect.objectContaining({
+      {
         text: "Use the selected visual language.",
-        skillTitle: "Quiet Product Film",
-      }),
+        mentionedNodeIds: ["node-1"],
+        mentionedImageAssetIds: ["asset-1"],
+      },
     ));
   });
 

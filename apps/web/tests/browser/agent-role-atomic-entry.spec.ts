@@ -41,7 +41,7 @@ test("pending artwork gates all role copy; text and playing artwork enter togeth
 test("terminal arriving during loading skips animation and stays terminal after late ready", async ({ page }) => {
   await page.goto(fixture);
   await expect(page.locator(".agent-chat__stage-thread--loading")).toHaveCount(1);
-  await page.getByRole("button", { name: "Complete Scene", exact: true }).click();
+  await page.getByRole("button", { name: "Complete all", exact: true }).click();
   const role = page.locator(identity);
   await expect(role.locator("img")).toHaveCount(1);
   await page.getByRole("button", { name: "Release artwork", exact: true }).click();

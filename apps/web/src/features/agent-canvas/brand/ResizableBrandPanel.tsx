@@ -1,14 +1,21 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode, type PointerEvent } from "react";
 
 import { brandPanelMaxWidth } from "./brandPanelResize";
 
+const DEFAULT_WIDTH = 360;
+
 /** Owns sizing only; decision content and production state stay independent. */
-export function ResizableBrandPanel({ children }: { children: ReactNode }) {
+type BrandPanelProps = Pick<HTMLAttributes<HTMLDivElement>, "id" | "onPointerEnter" | "onPointerLeave" | "onFocus" | "onBlur"> & {
+  children: ReactNode;
+  hidden?: boolean;
+};
+
+export function ResizableBrandPanel({ children, hidden = false, ...panelProps }: BrandPanelProps) {
   const root = useRef<HTMLDivElement>(null);
   const session = useRef<{ pointer: number; x: number; width: number } | null>(null);
-  const widthRef = useRef(300);
+  const widthRef = useRef(DEFAULT_WIDTH);
   const maxRef = useRef(520);
-  const [width, setWidth] = useState(300);
+  const [width, setWidth] = useState(DEFAULT_WIDTH);
   const [maxWidth, setMaxWidth] = useState(520);
   const [dragging, setDragging] = useState(false);
 
@@ -23,30 +30,16 @@ export function ResizableBrandPanel({ children }: { children: ReactNode }) {
     const host = root.current?.parentElement;
     if (!host) return;
     const measure = () => {
-      const chat = host.querySelector(".agent-chat");
-      maxRef.current = brandPanelMaxWidth(host.getBoundingClientRect().width, chat?.getBoundingClientRect().width ?? 0);
+      const railWidth = host.querySelector(".workflow-rail")?.getBoundingClientRect().width ?? 0;
+      maxRef.current = brandPanelMaxWidth(host.getBoundingClientRect().width - railWidth);
       setMaxWidth(maxRef.current);
       apply(widthRef.current);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(host);
-    let chat: Element | null = null;
-    const observeChat = () => {
-      const next = host.querySelector(".agent-chat");
-      if (next !== chat) {
-        if (chat) observer.unobserve(chat);
-        chat = next;
-        if (chat) observer.observe(chat);
-        measure();
-      }
-    };
-    const mutations = new MutationObserver(observeChat);
-    mutations.observe(host, { childList: true });
-    observeChat();
     measure();
     return () => {
       observer.disconnect();
-      mutations.disconnect();
       host.style.removeProperty("--brand-panel-width");
     };
   }, []);
@@ -58,7 +51,8 @@ export function ResizableBrandPanel({ children }: { children: ReactNode }) {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   }
 
-  return <div ref={root} className={`brand-panel-shell${dragging ? " is-resizing" : ""}`}>
+  return <div ref={root} hidden={hidden} {...panelProps}
+    className={`brand-panel-shell${dragging ? " is-resizing" : ""}`}>
     {children}
     {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- WAI-ARIA window splitter: focusable separator with arrow-key sizing. */}
     <div className="brand-panel-resize" role="separator" tabIndex={0}

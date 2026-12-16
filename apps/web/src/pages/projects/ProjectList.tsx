@@ -4,10 +4,10 @@ import type { V2ProjectCover } from "../../projects/v2ProjectCover.ts";
 import { prefetchProjectCover } from "../../projects/projectCoverPrefetch.ts";
 import type { ProjectCoverStateV2 } from "../../types-v2.ts";
 import {
+  getProjectCardHeight,
   getProjectGridColumnCount,
   getVirtualProjectWindow,
   PROJECT_GRID_GAP,
-  PROJECT_GRID_ROW_HEIGHT,
   PROJECT_VIRTUAL_OVERSCAN_ROWS,
 } from "./projectListVirtualization.ts";
 
@@ -70,22 +70,22 @@ export function ProjectList({
   }));
   const hasLeading = leading !== undefined && leading !== null;
   const itemCount = projects.length + (hasLeading ? 1 : 0);
-  const columnCount = useMemo(
-    () => getProjectGridColumnCount(viewport.width || PROJECT_DEFAULT_VIEWPORT_WIDTH),
-    [viewport.width],
-  );
+  const gridWidth = viewport.width || PROJECT_DEFAULT_VIEWPORT_WIDTH;
+  const columnCount = getProjectGridColumnCount(gridWidth);
+  const cardHeight = getProjectCardHeight(gridWidth, columnCount);
+  const rowHeight = cardHeight + PROJECT_GRID_GAP;
   const virtualWindow = useMemo(() => getVirtualProjectWindow({
     itemCount,
     columnCount,
     scrollTop: viewport.scrollTop,
     viewportHeight: viewport.viewportHeight,
-    rowHeight: PROJECT_GRID_ROW_HEIGHT,
+    rowHeight,
     overscanRows: PROJECT_VIRTUAL_OVERSCAN_ROWS,
-  }), [columnCount, itemCount, viewport.scrollTop, viewport.viewportHeight]);
-  const firstVisibleRow = Math.floor(Math.max(0, viewport.scrollTop) / PROJECT_GRID_ROW_HEIGHT);
+  }), [columnCount, itemCount, rowHeight, viewport.scrollTop, viewport.viewportHeight]);
+  const firstVisibleRow = Math.floor(Math.max(0, viewport.scrollTop) / rowHeight);
   const lastVisibleRow = Math.max(
     firstVisibleRow + 1,
-    Math.ceil((Math.max(0, viewport.scrollTop) + viewport.viewportHeight) / PROJECT_GRID_ROW_HEIGHT),
+    Math.ceil((Math.max(0, viewport.scrollTop) + viewport.viewportHeight) / rowHeight),
   );
 
   useEffect(() => {
@@ -145,7 +145,6 @@ export function ProjectList({
       <ProjectListCard
         key={project.key}
         project={project}
-        modeBadge={project.mode === "brand" ? "Brand" : undefined}
         coverPriority={row === firstVisibleRow ? 3 : row < lastVisibleRow ? 2 : 1}
         onOpenProject={onOpenProject}
         onTrashProject={onTrashProject}
@@ -172,8 +171,9 @@ export function ProjectList({
         className="project-list-virtual__window"
         style={{
           gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`,
+          gridAutoRows: `${cardHeight}px`,
           gap: `${PROJECT_GRID_GAP}px`,
-          transform: `translateY(${virtualWindow.startRow * PROJECT_GRID_ROW_HEIGHT}px)`,
+          transform: `translateY(${virtualWindow.startRow * rowHeight}px)`,
         }}
       >
         {Array.from({ length: virtualWindow.endIndex - virtualWindow.startIndex }, (_, offset) => (
@@ -188,7 +188,6 @@ export function ProjectList({
 
 const ProjectListCard = memo(function ProjectListCard({
   project,
-  modeBadge,
   coverPriority,
   onOpenProject,
   onTrashProject,
@@ -201,7 +200,6 @@ const ProjectListCard = memo(function ProjectListCard({
   onToggleSelect,
 }: {
   project: ProjectListItem;
-  modeBadge?: string;
   coverPriority: number;
   onOpenProject: (projectId: string, workflowId?: string) => void;
   onTrashProject: (project: ProjectListItem) => void;
@@ -229,7 +227,6 @@ const ProjectListCard = memo(function ProjectListCard({
     <ProjectCard
       projectId={project.projectId}
       name={project.name}
-        modeBadge={modeBadge}
       time={project.time}
       favorite={project.favorite}
       cover={cover}

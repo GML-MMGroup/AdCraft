@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CanvasRuntimeEventV2 } from "../../../types-v2.ts";
 import { runtimeEventPolicy } from "./runtimeEventPolicy.ts";
+import { AGENT_CANVAS_SSE_EVENT_TYPES } from "./eventTypes.ts";
 
 function event(eventType: string, overrides: Partial<CanvasRuntimeEventV2> = {}): CanvasRuntimeEventV2 {
   return {
@@ -23,6 +24,14 @@ function event(eventType: string, overrides: Partial<CanvasRuntimeEventV2> = {})
 }
 
 describe("runtimeEventPolicy", () => {
+  it.each(["agent_command_queued", "agent_command_completed", "agent_command_failed",
+    "parent_derived_materialization_queued", "materialization_prompt_preparation_dependency_wait",
+    "editing_export_queued", "editing_export_completed", "editing_export_failed", "editing_export_cancelled",
+  ] as const)("observes %s and reconciles the conversation", type => {
+    expect(AGENT_CANVAS_SSE_EVENT_TYPES).toContain(type);
+    expect(runtimeEventPolicy(event(type)).refreshChat).toBe(true);
+  });
+
   it("refreshes authoring state after node_restored", () => {
     expect(runtimeEventPolicy(event("node_restored", { payload: { revision: 4, restored_binding_ids: ["b1"], skipped_binding_ids: [] } }))).toMatchObject({
       refreshWorkflow: true, refreshRuntime: false, refreshChat: false,

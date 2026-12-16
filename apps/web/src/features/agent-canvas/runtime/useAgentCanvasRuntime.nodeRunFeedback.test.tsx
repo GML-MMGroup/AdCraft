@@ -145,6 +145,83 @@ describe("node Run feedback", () => {
     expect(api.agentCanvasWorkflowWithEtag).toHaveBeenCalledTimes(reads);
   });
 
+  it("shows the finished video without a completion event and stops polling once idle", async () => {
+    const video: CanvasNodeV2 = { ...node("working"), node_type: "video", creative_role: "general_video", node_id: "video-1" };
+    const finished = workflow([{ ...video, status: "ready", output_asset_id: "video-output", revision: 2 }]);
+    api.agentCanvasRuntime.mockResolvedValue({
+      ...runtime, active_execution_id: "execution-new", working_node_ids: [video.node_id], events_cursor: 10,
+    });
+    const { rerender } = renderHook(({ current }) => useAgentCanvasRuntime(current, callbacks), {
+      initialProps: { current: workflow([video]) },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(api.agentCanvasRuntime).toHaveBeenCalledTimes(2);
+    expect(api.agentCanvasWorkflowWithEtag).not.toHaveBeenCalled();
+
+    api.agentCanvasRuntime.mockResolvedValue({ ...runtime, ready_node_ids: [video.node_id], events_cursor: 14 });
+    api.agentCanvasWorkflowWithEtag.mockResolvedValue({ value: finished, etag: '"2"' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(callbacks.applyWorkflow).toHaveBeenCalledWith(finished);
+    rerender({ current: finished });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(api.agentCanvasRuntime).toHaveBeenCalledTimes(3);
+    expect(api.agentCanvasWorkflowWithEtag).toHaveBeenCalledTimes(1);
+    expect(api.runAgentCanvas).not.toHaveBeenCalled();
+  });
+
+  it("picks up a finished clip even when another clip is still running and the cursor is current", async () => {
+    const clip: CanvasNodeV2 = { ...node("working"), node_type: "video", creative_role: "general_video", node_id: "clip-1" };
+    const other = { ...clip, node_id: "clip-2" };
+    const current = workflow([clip, other]);
+    const partial = workflow([{ ...clip, status: "ready", output_asset_id: "output-1" }, other]);
+    // A stream opened after clip 1 finished already starts at the latest cursor.
+    api.agentCanvasRuntime.mockResolvedValue({
+      ...runtime, working_node_ids: [other.node_id], ready_node_ids: [clip.node_id], events_cursor: 12,
+    });
+    api.agentCanvasWorkflowWithEtag.mockResolvedValue({ value: partial, etag: '"2"' });
+    const { rerender } = renderHook(({ current }) => useAgentCanvasRuntime(current, callbacks), {
+      initialProps: { current },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(callbacks.applyWorkflow).toHaveBeenCalledWith(partial);
+    rerender({ current: partial });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(api.agentCanvasWorkflowWithEtag).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a missed failure when the tab returns, even if runtime is already idle", async () => {
+    const failed = workflow([node("failed")]);
+    api.agentCanvasWorkflowWithEtag.mockResolvedValue({ value: failed, etag: '"2"' });
+    const { unmount } = renderHook(() => useAgentCanvasRuntime(workflow([node("working")]), callbacks));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(callbacks.applyWorkflow).toHaveBeenCalledWith(failed);
+    unmount();
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(api.agentCanvasWorkflowWithEtag).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks for results on reconnect when only runtime knows about the queued work", async () => {
+    api.agentCanvasRuntime.mockResolvedValueOnce({ ...runtime, queued_node_ids: ["image-1"] });
+    const original = workflow();
+    const { rerender } = renderHook(({ current }) => useAgentCanvasRuntime(current, callbacks), {
+      initialProps: { current: original },
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const pending = deferred<CanvasRuntimeSnapshotV2>();
+    api.agentCanvasRuntime.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(api.agentCanvasRuntime).toHaveBeenCalledTimes(2);
+    rerender({ current: workflow([], "workflow-2") });
+    await act(async () => { pending.resolve(runtime); await vi.advanceTimersByTimeAsync(10_000); });
+    expect(api.agentCanvasWorkflowWithEtag).not.toHaveBeenCalled();
+  });
+
   it("reconciles a terminal node that arrived before the submission response", async () => {
     const submission = deferred<CanvasRunAcceptedV2>();
     api.runAgentCanvas.mockReturnValue(submission.promise);

@@ -1,7 +1,7 @@
 import { Background, BackgroundVariant } from "@xyflow/react";
 
-const AGENT_CANVAS_GRID_GAP = 24;
-const AGENT_CANVAS_GRID_DOT_SIZE = 1.2;
+const AGENT_CANVAS_GRID_GAP = 16;
+const AGENT_CANVAS_GRID_DOT_SIZE = 1;
 
 export function AgentCanvasPointerBackgrounds() {
   return (

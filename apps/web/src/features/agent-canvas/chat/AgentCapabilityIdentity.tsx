@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { AgentCapabilityIdV2 } from "../../../types-v2.ts";
 import { AgentCapabilityIcon } from "./AgentCapabilityIcon.tsx";
 import type { AgentRoleMotionState } from "./agent-role-animation/types.ts";
@@ -28,7 +29,7 @@ export function AgentCapabilityIdentity({
 }: {
   capabilityId: AgentCapabilityIdV2;
   displayName: string;
-  label?: string;
+  label?: ReactNode;
   detail?: string | null;
   motionState?: AgentRoleMotionState;
 }) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 import { createOperationKey } from "../../../api/operationKey.ts";
+import { beginUpload } from "../../../api/uploadProgress.ts";
 import type {
   AgentCanvasAssetMediaTypeV2,
   ProjectAssetUploadResponseV2,
@@ -19,6 +20,7 @@ type LibraryRecord = Record<string, unknown>;
 export interface AgentAssetUploadOptions {
   semanticRole?: string | null;
   metadata?: Record<string, unknown>;
+  onUploadProgress?: (percent: number | null) => void;
 }
 
 export interface UseAgentCanvasAssetsOptions {
@@ -206,6 +208,7 @@ export function useAgentCanvasAssets({
       throw new Error("Each upload requires one stable idempotency key.");
     }
 
+    const batch = options.onUploadProgress ? null : beginUpload(selectedFiles);
     setUploading(true);
     setUploadError(null);
     try {
@@ -224,6 +227,7 @@ export function useAgentCanvasAssets({
           workflowId,
           formData,
           idempotencyKeys?.[index] ?? createOperationKey("asset-upload"),
+          options.onUploadProgress ?? batch?.file(index),
         );
         uploaded.push(response);
       }
@@ -234,6 +238,7 @@ export function useAgentCanvasAssets({
       setUploadError(message);
       throw uploadFailure;
     } finally {
+      batch?.finish();
       setUploading(false);
     }
   }, [load, scope, workflowId]);

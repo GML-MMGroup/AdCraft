@@ -6,6 +6,7 @@ import type {
   CanvasNodeV2,
   ProjectAssetSummaryV2,
 } from "../../../types-v2.ts";
+import { useMediaMentions } from "./useMediaMentions.ts";
 import { useComposerContext } from "./useComposerContext.ts";
 
 const fixture = vi.hoisted(() => ({
@@ -81,6 +82,25 @@ describe("useComposerContext", () => {
     });
     expect(result.current.selectedNodeIds).toEqual([]);
     expect(result.current.selectedAssetIds).toEqual([]);
+  });
+
+  it("moves an upload into the text without leaving a hidden ID after the mention is deleted", async () => {
+    const uploaded = { ...asset("hero"), status: "ready", source_type: "upload", version_id: "v1" };
+    fixture.uploadFilesWithReceipts.mockResolvedValue([{ workflow_id: "workflow-1", asset: uploaded }]);
+    const input = document.createElement("textarea");
+    const source = { ...workflow(), nodes: [] };
+    const { result } = renderHook(() => useMediaMentions({
+      workflow: source, textarea: { current: input }, collapsed: false, disabled: false,
+    }));
+    await act(async () => { await result.current.context.actions.upload([new File(["image"], "hero.png")]); });
+    expect(result.current.assetIds).toEqual(["hero"]);
+    act(() => result.current.toggle());
+    act(() => result.current.choose(result.current.options[0]));
+    expect(result.current.context.selectedAssetIds).toEqual([]);
+    expect(result.current.assetIds).toEqual(["hero"]);
+    expect(result.current.media).toEqual([]);
+    act(() => result.current.remove(result.current.draft.bindings[0]));
+    expect(result.current.assetIds).toEqual([]);
   });
 
   it("adds successful image uploads to context and refreshes workflow authority", async () => {

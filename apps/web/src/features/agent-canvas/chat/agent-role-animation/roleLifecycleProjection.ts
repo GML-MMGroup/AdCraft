@@ -28,12 +28,8 @@ export function roleTerminal(status: string | null | undefined): Terminal | null
 }
 
 function roleStartSequence(unit: StageThreadUnit): number {
-  const activeActivitySequences = unit.activities
-    .filter(({ status }) => status === "working")
-    .map(({ sequence }) => sequence);
-  return activeActivitySequences.length > 0
-    ? Math.max(...activeActivitySequences)
-    : unit.sequence;
+  // Completion must not move a repeated role back to its first appearance.
+  return Math.max(unit.sequence, ...unit.activities.map(activity => activity.sequence));
 }
 
 function projectThread(input: Input, unit: StageThreadUnit): RoleLifecycleProjection {
@@ -161,8 +157,15 @@ export function mergeRoleLifecycles(
     if (old && (candidate.sequence < old.sequence
       || (candidate.sequence === old.sequence && candidate.revision < old.revision)
       || (candidate.sequence === old.sequence && candidate.revision === old.revision && candidate.attempt < old.attempt)
-      || candidate.activeRoleStartSequence < old.activeRoleStartSequence
-      || (candidate.attemptKey === old.attemptKey && old.terminal !== null))) return;
+      || candidate.activeRoleStartSequence < old.activeRoleStartSequence)) return;
+    if (old && candidate.attemptKey === old.attemptKey && old.terminal !== null) {
+      // A completed owner can still be playing during a pending handoff.
+      // Allow it to settle without losing terminal evidence on a stale refresh.
+      if (old.motionState === "working" && candidate.motionState === "idle") {
+        merged.set(key, { ...candidate, terminal: candidate.terminal ?? old.terminal });
+      }
+      return;
+    }
     merged.set(key, candidate);
   });
   return merged;

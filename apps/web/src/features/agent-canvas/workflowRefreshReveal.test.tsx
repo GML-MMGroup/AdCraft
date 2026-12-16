@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { isGuidedSourceImage } from "./model/nodeExecutionMode.ts";
 import { useAgentCanvasNodeRevealQueue } from "./canvas/useAgentCanvasNodeRevealQueue.ts";
 import {
   releaseWorkflowRefreshNodeFromEvent,
@@ -178,5 +179,31 @@ describe("guided Editing node reveal", () => {
 
     expect(immediateRevealNodeIds.size).toBe(0);
     expect(releaseNodeIds).not.toHaveBeenCalled();
+  });
+});
+
+describe("guided source image reveal", () => {
+  it.each(["event first", "late event", "snapshot only"])("shows the selected image on the live canvas (%s)", order => {
+    const ids = new Set<string>();
+    const source = { node_id: "source", execution_mode: "source_only" as const, creative_role: "character" as const,
+      metadata: { source_role: "character", source_type: "upload" } };
+    const draft = { ...source, node_id: "receipt-draft", execution_mode: "generative" as const };
+    const { result } = renderHook(() => useAgentCanvasNodeRevealQueue({
+      workflowId: "workflow-1", flowRef: { current: null }, onFocusNode: vi.fn(),
+    }));
+    const materialized = () => releaseWorkflowRefreshNodeFromEvent({
+      event_type: "guided_product_source_materialized", node_id: source.node_id, payload: { input_kind: "multiview" },
+    }, ids, result.current.releaseNodeIds);
+    act(() => {
+      if (order === "event first") materialized();
+      if (order === "late event") result.current.reserveNodeIds([source.node_id]);
+      reserveWorkflowRefreshNodes([], [source, draft], ids, result.current.reserveNodeIds);
+      if (order === "snapshot only") {
+        result.current.releaseNodeIds([source, draft].filter(isGuidedSourceImage).map(node => node.node_id));
+      }
+      result.current.syncCanonicalNodeIds([source.node_id, draft.node_id]);
+      if (order === "late event") materialized();
+    });
+    expect(result.current.visibleNodeIds).toEqual(new Set([source.node_id]));
   });
 });

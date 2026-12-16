@@ -1,0 +1,138 @@
+.video-remake {
+  --remake-border: #484848;
+  --remake-muted: #b8b8b8;
+  box-sizing: border-box;
+  width: min(610px, calc(100% - 24px));
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  overflow: auto;
+  padding: clamp(16px, 3vw, 24px);
+  border: 1px solid var(--remake-border);
+  border-radius: 18px;
+  background: #242424;
+  color: #f4f4f4;
+  color-scheme: dark;
+  font: inherit;
+  box-shadow: 0 20px 72px #0006;
+}
+.video-remake::backdrop { background: #101010a6; }
+.video-remake button, .video-remake input, .video-remake textarea { font: inherit; color: inherit; }
+.video-remake button {
+  cursor: pointer;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+}
+.video-remake button:disabled, .video-remake fieldset:disabled .video-remake__upload { cursor: default; opacity: .5; }
+.video-remake :is(button, input, textarea):focus-visible, .video-remake__upload:focus-within {
+  outline: 2px solid #e0e0e0;
+  outline-offset: 2px;
+}
+.video-remake__header, .video-remake__identity, .video-remake__actions,
+.video-remake__scopes, .video-remake__search { display: flex; align-items: center; gap: 10px; }
+.video-remake__header h2 { flex: 1; font-size: 1.15rem; font-weight: 650; line-height: 1.4; margin: 0; }
+.video-remake__mark, .video-remake__icon-btn, .video-remake__thumbnail, .video-remake__remove {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+}
+.video-remake__mark { border-radius: 9px; background: #393939; }
+.video-remake__hint, .video-remake__browser [role=status] { font-size: .84rem; color: var(--remake-muted); }
+.video-remake__hint { margin: 12px 0 17px; }
+.video-remake fieldset { display: grid; gap: 16px; border: 0; min-width: 0; margin: 0; padding: 0; }
+.video-remake__slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.video-remake__slot {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--remake-border);
+  border-radius: 11px;
+  background: #2c2c2c;
+}
+.video-remake__thumbnail { width: 42px; height: 42px; border-radius: 7px; background: #3a3a3a; color: #dadada; overflow: hidden; }
+.video-remake__thumbnail img, .video-remake__asset-preview img { width: 100%; height: 100%; object-fit: cover; }
+.video-remake__identity > div { min-width: 0; flex: 1; }
+.video-remake__identity strong, .video-remake__direction, .video-remake__prompt strong { font-size: .86rem; font-weight: 600; }
+.video-remake__identity small, .video-remake__asset > span:last-child { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.video-remake__identity small { font-size: .75rem; color: var(--remake-muted); margin-top: 3px; }
+.video-remake__remove { width: 28px; height: 28px; color: var(--remake-muted); }
+.video-remake__actions { gap: 6px; margin-top: 12px; }
+.video-remake__slot .upload-progress { margin-top: 12px; min-height: 30px; }
+.video-remake__actions button, .video-remake__upload, .video-remake button.video-remake__generate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 10px;
+  font-size: .78rem;
+  line-height: 1.2;
+  border-radius: 7px;
+}
+.video-remake__actions button { background: #404040; }
+.video-remake__upload { position: relative; color: #dedede; cursor: pointer; }
+.video-remake__upload input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
+.video-remake__direction { display: grid; gap: 7px; }
+.video-remake textarea, .video-remake__search {
+  padding: 9px 11px;
+  border: 1px solid var(--remake-border);
+  border-radius: 8px;
+  background: #1e1e1e;
+}
+.video-remake textarea { min-height: 58px; resize: vertical; font-weight: 400; }
+.video-remake__prompt { padding: 12px; margin-top: 14px; border-radius: 8px; background: #303030; }
+.video-remake__prompt p { color: #d2d2d2; font-size: .82rem; line-height: 1.65; margin: 5px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.video-remake [role=alert] { color: #ffb7b0; font-size: .85rem; overflow-wrap: anywhere; }
+.video-remake footer { display: flex; justify-content: flex-end; margin-top: 18px; }
+.video-remake button.video-remake__generate { background: #efefef; color: #232323; padding: 10px 16px; font-size: .85rem; font-weight: 600; }
+.video-remake__browser { display: grid; align-content: start; gap: 12px; margin-top: 18px; }
+.video-remake__scopes { flex-wrap: wrap; gap: 4px; }
+.video-remake__scopes button { padding: 7px 10px; font-size: .84rem; color: var(--remake-muted); }
+.video-remake__scopes button[aria-pressed=true] { background: #414141; color: #fff; }
+.video-remake__search input { width: 100%; min-width: 0; border: 0; background: transparent; font-size: .85rem; }
+.video-remake__gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(103px, 1fr));
+  gap: 8px;
+  padding: 3px;
+  max-height: min(53dvh, 430px);
+  overflow: auto;
+  align-content: start;
+}
+.video-remake button.video-remake__asset { border: 1px solid var(--remake-border); padding: 4px; text-align: start; background: #303030; min-width: 0; }
+.video-remake__asset-preview { display: grid; place-items: center; position: relative; aspect-ratio: 1; overflow: hidden; border-radius: 4px; background: #202020; }
+.video-remake__asset > span:last-child { padding: 6px 2px 2px; font-size: .75rem; }
+.video-remake .video-remake__asset[aria-pressed=true] { border-color: #eee; }
+.video-remake__check { position: absolute; right: 4px; bottom: 4px; padding: 2px; border-radius: 50%; background: #eee; color: #222; }
+@media (hover: hover) {
+  .video-remake :is(.video-remake__icon-btn, .video-remake__remove, .video-remake__actions button, .video-remake__upload, .video-remake__scopes button):hover { background: #494949; }
+  .video-remake .video-remake__asset:enabled:hover { border-color: #aaa; }
+  .video-remake .video-remake__generate:enabled:hover { background: #fff; }
+}
+@media (max-width: 480px) {
+  .video-remake__slots { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .video-remake__slot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 9px; }
+  .video-remake__identity { flex: 1 1 120px; min-width: 0; gap: 7px; }
+  .video-remake__thumbnail { width: 32px; height: 32px; }
+  .video-remake__actions { flex-wrap: wrap; margin-top: 0; gap: 3px; }
+  .video-remake__slot .upload-progress { flex: 1 0 125px; margin-top: 0; }
+  .video-remake__actions button, .video-remake__upload { min-height: 32px; padding: 7px; }
+  .video-remake__actions svg { display: none; }
+  .video-remake__identity strong { white-space: nowrap; }
+  .video-remake__remove { width: 24px; }
+  .video-remake footer { position: sticky; bottom: -16px; margin: 12px -16px -16px; padding: 10px 16px; border-top: 1px solid var(--remake-border); background: #242424; }
+}
+.video-remake__modes { margin-top: 14px; }
+.video-remake__modes + .video-remake__hint { margin: 0; }
+.video-remake__segment { display: flex; align-items: center; gap: 10px; font-size: .85rem; }
+.video-remake__segment select { color: inherit; background: #303030; border: 1px solid var(--remake-border); border-radius: 6px; padding: 5px 8px; }
+.video-remake__plan {
+  display: grid;
+  gap: 4px;
+  font-size: .8rem;
+  line-height: 1.5;
+  color: #c9c9c9;
+  font-variant-numeric: tabular-nums;
+}
+.video-remake__plan strong { font-size: .9rem; color: #fafafa; }
+.video-remake__plan button { text-decoration: underline; }

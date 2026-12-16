@@ -53,6 +53,16 @@ describe("projectChatEvents", () => {
     });
   });
 
+  it("preserves the script checkpoint and its document on live completion", () => {
+    const payload = { activity_id: "activity-script", turn_id: "turn-script",
+      capability_id: "script_authoring", capability_display_name: "Script Writer" };
+    const items = projectChatEvents([
+      event(1, "expert_activity_started", payload),
+      event(2, "expert_activity_completed", { ...payload, journey_stage: "style_lock", document_id: "doc-plan" }),
+    ]);
+    expect(items).toMatchObject([{ status: "completed", journey_stage: "style_lock", document_id: "doc-plan" }]);
+  });
+
   it("projects canonical failed capability activity and ignores retired aliases", () => {
     const items = projectChatEvents([
       event(1, "specialist_activity_started", {

@@ -374,6 +374,7 @@ from app.schemas.agent_canvas_capabilities import NextActionContextV1  # noqa: E
 
 class WorkflowConversationAgentContext(_PlanningContextModel):
     context_kind: Literal["workflow_conversation"]
+    explicit_media_summaries: tuple[str, ...] = Field(default=(), max_length=32)
     user_input: str = Field(min_length=1, max_length=_MAX_CONTEXT_TEXT)
     workflow_id: str = Field(min_length=1, max_length=160)
     conversation_id: str = Field(min_length=1, max_length=160)

@@ -5,6 +5,7 @@ import { ChevronLeftIcon, ChevronRightIcon, CloseIcon } from "../../icons.tsx";
 import type { AgentAssetBrowserItem } from "../agent-canvas/assets/assetSelection.ts";
 import { mediaAssetContentPath } from "../../workflow/mediaPreview.ts";
 import { StableMediaPreview } from "../../workflow/StableMediaPreview.tsx";
+import "./canonical-asset-viewer.css";
 
 interface CanonicalAssetViewerProps {
   item: AgentAssetBrowserItem;

@@ -1,8 +1,13 @@
+import { beginUpload } from "../../api/uploadProgress.ts";
+import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "../../i18n/useTranslation";
 import { ConnectionEffectContext } from "./canvas/connection-effects/connectionEffectContext.ts";
 import { canvasConnectionColor } from "./canvas/connection-effects/connectionColor.ts";
 import { PrimaryNavigation } from "../../components/Layout";
+import { WorkflowAssetLibraryPreview } from "./assets/WorkflowAssetLibraryPreview";
 import { ResizableBrandPanel } from "./brand/ResizableBrandPanel";
+import type { ComposerDrop, DragImage } from "./chat/useMediaMentions.ts";
+import { useToolbarHover } from "./useToolbarHover";
 import { useModeLaunch } from "../mode-selection/ModeLaunchContext";
 import {
   applyNodeChanges,
@@ -19,10 +24,12 @@ import {
 } from "@xyflow/react";
 import {
   lazy,
+  startTransition,
   Suspense,
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -36,10 +43,12 @@ import { useApp } from "../../AppContextValue.ts";
 import { createOperationKey } from "../../api/operationKey.ts";
 import {
   AssetsIcon,
+  DocumentIcon,
   LayoutIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
+  VideoRemakeIcon,
 } from "../../icons.tsx";
 import type {
   AgentCanvasWorkflowV2,
@@ -67,6 +76,7 @@ import {
 import { AgentCanvasConnectedNodeMenu } from "./canvas/AgentCanvasConnectedNodeMenu.tsx";
 import { AgentCanvasContextMenu } from "./canvas/AgentCanvasContextMenu.tsx";
 import { AgentCanvasLayoutConfirmation } from "./canvas/AgentCanvasLayoutConfirmation.tsx";
+import { CanvasTemplateShowcase } from "./canvas/CanvasTemplateShowcase";
 import { AgentCanvasNodePicker } from "./canvas/AgentCanvasNodePicker.tsx";
 import { AgentCanvasPointerBackgrounds } from "./canvas/AgentCanvasPointerBackgrounds.tsx";
 import { AgentCanvasConnectionLine } from "./canvas/AgentCanvasConnectionLine.tsx";
@@ -82,7 +92,7 @@ import {
   computeAgentCanvasAutoLayout,
   enabledNodeLayoutEdges,
 } from "./canvas/canvasAutoLayout.ts";
-import { canvasAuthoringErrorMessage } from "./canvas/canvasErrorMessage.ts";
+import { canvasAuthoringErrorMessage, localizeCanvasError } from "./canvas/canvasErrorMessage.ts";
 import { useCanvasPointerSpotlight } from "./canvas/canvasPointerSpotlight.ts";
 import {
   createCanvasEdgeZoomController,
@@ -103,7 +113,6 @@ import { shouldPersistAgentCanvasViewport } from "./canvas/canvasViewportPersist
 import { BrandDecisionPanel } from "./brand/BrandDecisionPanel.tsx";
 import type { BrandDecisionPanelV1 } from "./brand/brandDecisions.ts";
 import { brandTreatmentStepsComplete } from "./brand/brandTreatmentStepsComplete.ts";
-import type { PresentationStreamView } from "./runtime/useAgentCanvasPresentationStreams.ts";
 import {
   installAgentCanvasWorkflowViewport,
   readAgentCanvasViewport,
@@ -159,6 +168,7 @@ import {
   reportProviderBalanceError,
   reportProviderBalanceNotice,
 } from "./notifications/providerBalanceNoticeStore.ts";
+import { isGuidedSourceImage } from "./model/nodeExecutionMode.ts";
 import { useAgentCanvasRuntime } from "./runtime/useAgentCanvasRuntime.ts";
 import {
   releaseWorkflowRefreshNodeFromEvent,
@@ -166,14 +176,21 @@ import {
 } from "./workflowRefreshReveal.ts";
 import { useAgentCanvasHistoryKeyboard } from "./history/useAgentCanvasHistoryKeyboard.ts";
 import { useAgentCanvasSession } from "./session/useAgentCanvasSession.ts";
+import { projectRemakeReferences } from "./remake/projectRemakeReferences";
 import { ScenePromptFailureNoticeHost } from "./notifications/ScenePromptFailureNoticeHost.tsx";
 
 const nodeTypes = { agentCanvas: AgentCanvasNodeRenderer };
 const edgeTypes = { [AGENT_CANVAS_EDGE_TYPE]: AgentCanvasEdge };
 
+const VideoRemakeDialog = lazy(() => import("./remake/VideoRemakeDialog").then(module => ({ default: module.VideoRemakeDialog })));
+
 const AgentAssetBrowser = lazy(() => import("./assets/AgentAssetBrowser.tsx").then((module) => ({
   default: module.AgentAssetBrowser,
 })));
+function dragPoint(event: MouseEvent | TouchEvent) {
+  return "changedTouches" in event ? event.changedTouches[0] ?? null : event;
+}
+
 const AgentCanvasChatPanel = lazy(() => import("./chat/AgentCanvasChatPanel.tsx").then((module) => ({
   default: module.AgentCanvasChatPanel,
 })));
@@ -234,8 +251,11 @@ export function AgentCanvasPage() {
   const reserveRevealNodeIdsRef = useRef<(nodeIds: readonly string[]) => void>(() => undefined);
   const releaseRevealNodeIdsRef = useRef<(nodeIds: readonly string[]) => void>(() => undefined);
   const immediateRevealNodeIdsRef = useRef(new Set<string>());
+  const [submittingRemake, setSubmittingRemake] = useState(false);
+  const [remakeProgress, setRemakeProgress] = useState("");
   useLayoutEffect(() => {
     immediateRevealNodeIdsRef.current.clear();
+    setSubmittingRemake(false);
   }, [workflow?.workflow_id]);
   const runtimeCallbacks = useMemo(() => ({
     applyWorkflow,
@@ -277,10 +297,35 @@ export function AgentCanvasPage() {
     beginNodeRun,
   } = live.actions;
   const [nodes, setNodes] = useNodesState<AgentCanvasFlowNode>([]);
+  const references = useMemo(() => projectRemakeReferences(workflow), [workflow]);
+  const renderedNodes = useMemo(() => references.cards.length
+    ? [...nodes, ...references.cards] : nodes, [nodes, references.cards]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const openRemake = (open: boolean) => setSearchParams(current => {
+    const next = new URLSearchParams(current);
+    if (open) next.set("tool", "video-remake");
+    else next.delete("tool");
+    return next;
+  }, { replace: true });
   const [assetsOpen, setAssetsOpen] = useState(false);
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [chatCollapsed, setChatCollapsed] = useState(false);
+  const [addMenu, setAddMenu] = useState<"hover" | "pinned" | null>(null);
+  const addMenuOpen = addMenu !== null;
+  const previewAddMenu = useCallback((open: boolean) => {
+    setAddMenu(current => current === "pinned" ? current : open ? "hover" : null);
+  }, []);
+  const addHover = useToolbarHover(previewAddMenu);
+  const [openedWorkflow, setOpenedWorkflow] = useState<{ id: string; hadNodes: boolean } | null>(null);
+  const briefPanelId = useId();
+  const [briefPreview, setBriefPreview] = useState(false);
+  const briefHover = useToolbarHover(setBriefPreview);
+  const [chatPreference, setChatCollapsed] = useState<boolean | null>(null);
+  if (workflow && workflow.workflow_id !== openedWorkflow?.id) {
+    setOpenedWorkflow({ id: workflow.workflow_id, hadNodes: workflow.nodes.length > 0 });
+    setBriefPreview(false);
+    setAddMenu(null);
+    setChatCollapsed(null);
+  }
   const [canvasInteracting, setCanvasInteracting] = useState(false);
   const [dragEdgeProjection, setDragEdgeProjection] = useState<{
     liveEdgeIds: ReadonlySet<string>;
@@ -308,7 +353,6 @@ export function AgentCanvasPage() {
   const [brandDecisionsRefreshing, setBrandDecisionsRefreshing] = useState(false);
   const [brandDecisionsResolved, setBrandDecisionsResolved] = useState(false);
   const [brandSkillsWorkflowId, setBrandSkillsWorkflowId] = useState<string | null>(null);
-  const [presentationStreams, setPresentationStreams] = useState<Record<string, PresentationStreamView>>({});
   const brandWorkflowId = workflow?.workflow_id ?? null;
   const refreshBrandDecisions = useCallback(async () => {
     if (!brandWorkflowId) return null;
@@ -374,6 +418,8 @@ export function AgentCanvasPage() {
   const previewPrefetchRef = useRef<CanvasPreviewPrefetchHandle | null>(null);
   const activeWorkflowIdRef = useRef(workflow?.workflow_id ?? "no-workflow");
   const workflowNodesRef = useRef(workflow?.nodes ?? []);
+  const composerDropRef = useRef<ComposerDrop>(null);
+  const draggedImageRef = useRef<DragImage | null>(null);
   const dragStartPositionsRef = useRef<CanvasLayoutPositionV2[]>([]);
   const canonicalNodesRef = useRef<readonly AgentCanvasFlowNode[]>([]);
   const visibleCanonicalNodesRef = useRef<readonly AgentCanvasFlowNode[]>([]);
@@ -584,9 +630,9 @@ export function AgentCanvasPage() {
     const node = workflow?.nodes.find((candidate) => candidate.node_id === nodeId);
     if (node) void runNode(node, { retryFailed }).catch((error) => {
       reportProviderBalanceError(error);
-      setSurfaceError(error instanceof Error ? error.message : t("Node run failed."));
+      setSurfaceError(error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Node run failed."));
     });
-  }, [runNode, workflow?.nodes]);
+  }, [runNode, t, workflow?.nodes]);
 
   const openEditing = useCallback((nodeId: string) => {
     setEditingNodeId(nodeId);
@@ -655,6 +701,7 @@ export function AgentCanvasPage() {
       setSurfaceError(t("Only image files can be attached as prompt references."));
       return;
     }
+    const batch = beginUpload(imageFiles);
     setSurfaceError(null);
     try {
       const startOrder = workflow.bindings.filter((binding) => (
@@ -673,6 +720,7 @@ export function AgentCanvasPage() {
           workflow.workflow_id,
           formData,
           createOperationKey("node-reference-upload"),
+          batch.file(index),
         );
         if (!uploaded.asset.version_id) {
           throw new Error(`Uploaded image ${uploaded.asset.display_name} has no immutable AssetVersion.`);
@@ -692,8 +740,10 @@ export function AgentCanvasPage() {
       await refreshWorkflow();
     } catch (error) {
       setSurfaceError(error instanceof Error ? error.message : t("Reference upload failed."));
+    } finally {
+      batch.finish();
     }
-  }, [createBinding, refreshWorkflow, session.state.selectedNode, workflow]);
+  }, [createBinding, refreshWorkflow, session.state.selectedNode, t, workflow]);
 
   const saveImageToLibrary = useCallback(async (
     assetId: string,
@@ -817,8 +867,11 @@ export function AgentCanvasPage() {
     return stableNodes;
   }, [live.state.runtime, nodeCallbacks, session.state.selectedNodeId, workflow]);
   useLayoutEffect(() => {
+    // Snapshots can arrive after a reconnect without the source materialization event.
+    const sourceIds = canonicalNodes.filter(node => isGuidedSourceImage(node.data.node)).map(node => node.id);
+    releaseRevealNodeIds(sourceIds);
     syncRevealCanonicalNodeIds(canonicalNodes.map((node) => node.id));
-  }, [canonicalNodes, syncRevealCanonicalNodeIds]);
+  }, [canonicalNodes, releaseRevealNodeIds, syncRevealCanonicalNodeIds]);
   const visibleCanonicalNodes = useMemo(() => {
     const nextNodes = canonicalNodes.filter((node) => visibleRevealNodeIds.has(node.id));
     const stableNodes = reuseCanvasArray(visibleCanonicalNodesRef.current, nextNodes);
@@ -855,15 +908,16 @@ export function AgentCanvasPage() {
       const nextEdges = workflow?.bindings
         ? toAgentCanvasFlowEdgesForNodeIds(
           workflow.bindings,
-          visibleCanonicalNodeIds,
+          [...visibleCanonicalNodeIds, ...references.cards.map(card => card.id)],
           canonicalEdgesRef.current,
+          references.sources,
         )
         : [];
       const stableEdges = reuseCanvasArray(canonicalEdgesRef.current, nextEdges);
       canonicalEdgesRef.current = stableEdges;
       return stableEdges;
     },
-    [visibleCanonicalNodeIds, workflow?.bindings],
+    [visibleCanonicalNodeIds, workflow?.bindings, references],
   );
   const presentedEdges = useMemo(
     () => {
@@ -949,6 +1003,8 @@ export function AgentCanvasPage() {
   }, [presentedNodes, setNodes]);
 
   const cancelActiveNodeDrag = useCallback(() => {
+    if (draggedImageRef.current) composerDropRef.current?.hover(null, draggedImageRef.current);
+    draggedImageRef.current = null;
     endCanvasInteraction("node-drag");
     setDragEdgeProjection(null);
     if (pendingDragNodeFrameRef.current !== null) {
@@ -1106,7 +1162,7 @@ export function AgentCanvasPage() {
       setSurfaceError(t("Connection policy is still loading."));
       return;
     }
-    setAddMenuOpen(false);
+    setAddMenu(null);
     setContextMenu(null);
     setSurfaceError(null);
     ignoreConnectionReleaseClickRef.current = true;
@@ -1159,7 +1215,7 @@ export function AgentCanvasPage() {
     event.stopPropagation();
     clearEdgeSelection();
     setSelectedNodeId(node.id);
-    setAddMenuOpen(false);
+    setAddMenu(null);
     setConnectedNodeMenu(null);
     setContextMenu({
       kind: "node",
@@ -1177,32 +1233,42 @@ export function AgentCanvasPage() {
     }
   }, [cancelRun]);
 
+  const canvasCenter = useCallback(() => {
+    const bounds = pointerSpotlight.hostRef.current?.getBoundingClientRect();
+    return bounds && flowRef.current?.screenToFlowPosition({
+      x: bounds.left + bounds.width / 2,
+      y: bounds.top + bounds.height / 2,
+    });
+  }, [pointerSpotlight.hostRef]);
+
+  const canvasDropPosition = useCallback((screen: CanvasPositionV2) => {
+    const hit = document.elementFromPoint(screen.x, screen.y);
+    if (!hit?.closest(".react-flow__renderer") || !pointerSpotlight.hostRef.current?.contains(hit)) return null;
+    return flowRef.current?.screenToFlowPosition(screen) ?? null;
+  }, [pointerSpotlight.hostRef]);
+
   const createNode = useCallback(async (
     nodeType: AgentCanvasVisibleNodeTypeV2,
     preferredPosition?: CanvasPositionV2,
   ) => {
     if (!workflow) return;
-    const instance = flowRef.current;
-    const defaultPosition = instance
-      ? instance.screenToFlowPosition({ x: window.innerWidth * 0.48, y: window.innerHeight * 0.46 })
-      : { x: 120, y: 120 };
     const position = findAvailableCanvasPosition(
       workflow.nodes,
-      preferredPosition ?? defaultPosition,
+      preferredPosition ?? canvasCenter() ?? { x: 120, y: 120 },
       {
         assets: workflow.assets,
         candidateNodeType: nodeType,
       },
     );
     setSurfaceError(null);
-    setAddMenuOpen(false);
+    setAddMenu(null);
     setContextMenu(null);
     try {
       await createCanvasNode(createDefaultCanvasNodeRequest(nodeType, position));
     } catch (error) {
-      setSurfaceError(error instanceof Error ? error.message : t("The node could not be created."));
+      setSurfaceError(error instanceof Error ? canvasAuthoringErrorMessage(error) : t("The node could not be created."));
     }
-  }, [createCanvasNode, workflow]);
+  }, [canvasCenter, createCanvasNode, t, workflow]);
 
   const addReferences = useCallback(async (selections: AgentAssetReferenceSelection[]) => {
     if (!workflow || !session.state.selectedNode) {
@@ -1227,17 +1293,17 @@ export function AgentCanvasPage() {
   const createReadySourceNode = useCallback(async (
     selection: AgentAssetSourceNodeSelection,
     requestedPosition?: CanvasPositionV2,
+    placement: "nearby" | "exact" = "nearby",
   ) => {
     if (!workflow) return;
-    const instance = flowRef.current;
-    const preferredPosition = requestedPosition ?? (instance
-      ? instance.screenToFlowPosition({ x: window.innerWidth * 0.5, y: window.innerHeight * 0.5 })
-      : { x: 180, y: 160 });
-    const position = findAvailableCanvasPosition(workflow.nodes, preferredPosition, {
-      assets: workflow.assets,
-      candidateNodeType: selection.mediaType,
-      candidateDimensions: { width: selection.width, height: selection.height },
-    });
+    const preferredPosition = requestedPosition ?? canvasCenter() ?? { x: 180, y: 160 };
+    const position = requestedPosition && placement === "exact"
+      ? requestedPosition
+      : findAvailableCanvasPosition(workflow.nodes, preferredPosition, {
+          assets: workflow.assets,
+          candidateNodeType: selection.mediaType,
+          candidateDimensions: { width: selection.width, height: selection.height },
+        });
     await createCanvasNode({
       node_type: selection.mediaType,
       creative_role: selection.mediaType === "image"
@@ -1255,7 +1321,11 @@ export function AgentCanvasPage() {
       position,
       source_asset_id: selection.assetId,
     });
-  }, [createCanvasNode, workflow]);
+  }, [canvasCenter, createCanvasNode, workflow]);
+
+  const addLibraryNode = useCallback((selection: AgentAssetSourceNodeSelection, drop?: CanvasPositionV2) => (
+    createReadySourceNode(selection, drop, "exact")
+  ), [createReadySourceNode]);
 
   const canvasMediaUpload = useCanvasMediaUpload({
     workflowId: workflow?.workflow_id,
@@ -1325,7 +1395,7 @@ export function AgentCanvasPage() {
     const instance = flowRef.current;
     if (!workflow || !instance || layoutPreviewActive) return;
 
-    const flowNodes = instance.getNodes();
+    const flowNodes = instance.getNodes().filter(node => !node.data.readOnlyReference);
     if (!flowNodes.length) return;
     const viewport = instance.getViewport();
     const isolatedRowWidth = Math.max(
@@ -1375,7 +1445,7 @@ export function AgentCanvasPage() {
     }
     installedViewportWorkflowIdRef.current = nextWorkflow.workflow_id;
     const workflowId = nextWorkflow.workflow_id;
-    const nodeIds = nextWorkflow.nodes.map((node) => node.node_id);
+    const nodeIds = [...nextWorkflow.nodes.map((node) => node.node_id), ...references.cards.map(card => card.id)];
     viewportInstallFrameRef.current = window.requestAnimationFrame(() => {
       viewportInstallFrameRef.current = null;
       if (activeWorkflowIdRef.current !== workflowId) return;
@@ -1391,7 +1461,7 @@ export function AgentCanvasPage() {
         reducedMotion,
       }).catch(() => undefined);
     });
-  }, []);
+  }, [references.cards]);
 
   const initializeFlow = useCallback((instance: ReactFlowInstance<AgentCanvasFlowNode, Edge>) => {
     flowRef.current = instance;
@@ -1419,7 +1489,7 @@ export function AgentCanvasPage() {
     const canvasPosition = flowRef.current?.screenToFlowPosition(menuPosition) ?? { x: 120, y: 120 };
     clearEdgeSelection();
     setSelectedNodeId(null);
-    setAddMenuOpen(false);
+    setAddMenu(null);
     setConnectedNodeMenu(null);
     setContextMenu({ kind: "canvas", menuPosition, canvasPosition });
   }, [clearEdgeSelection, setSelectedNodeId]);
@@ -1446,24 +1516,175 @@ export function AgentCanvasPage() {
     ? workflow.nodes.find((node) => node.node_id === connectedNodeMenu.anchorNodeId) ?? null
     : null;
   const running = Boolean(live.state.runtime?.active_execution_id);
+  const noticeError = canvasMediaUpload.error || surfaceError || session.state.authoringError || live.state.runtimeError;
+  const empty = workflow.nodes.length === 0;
+  const resumeBrandChat = brandDecisions?.workflow_id === workflow.workflow_id
+    && (openedWorkflow?.hadNodes || brandDecisions.journey.stage !== "brand-memory")
+    && !window.matchMedia?.("(max-width: 900px)").matches;
+  const chatCollapsed = chatPreference ?? !resumeBrandChat;
+
   return (
     <div className={`agent-canvas-page${chatCollapsed ? " is-chat-collapsed" : ""}${brandDecisions ? " is-brand-mode" : ""}`}>
+      {(submittingRemake || searchParams.get("tool") === "video-remake") && (
+        <Suspense fallback={null}>
+          <VideoRemakeDialog key={workflow.workflow_id} workflow={workflow} actions={session.actions}
+            origin={() => canvasCenter() ?? { x: 180, y: 160 }}
+            onDraftReady={node => { focusNode(node.node_id); openRemake(false); }}
+            onClose={() => openRemake(false)}
+            // Commit the route and submission state together so a failed request keeps the same retry draft.
+            onProgress={setRemakeProgress}
+            onSubmissionChange={state => startTransition(() => {
+              setRemakeProgress("");
+              setSubmittingRemake(state === "pending");
+              if (state !== "submitted") openRemake(state === "failed");
+            })}
+            onGenerate={async (node, batch) => {
+              const videos = new Set((batch?.nodes ?? [node]).map(item => item.node_id));
+              const flow = flowRef.current;
+              const inputs = flow?.getEdges().filter(edge => videos.has(edge.target)) ?? [];
+              const hasImages = inputs.some(edge => flow?.getNode(edge.source)?.data.node.node_type === "image");
+              if (batch || hasImages) {
+                setSelectedNodeId(node.node_id);
+                const ids = new Set([...videos, node.node_id]);
+                if (hasImages) inputs.forEach(edge => ids.add(edge.source));
+                void flowRef.current?.fitView({
+                  nodes: [...ids].map(id => ({ id })),
+                  // Leave room for the final video to appear to the right of Editing.
+                  padding: batch ? { left: "12%", right: hasImages ? "26%" : "39%", y: "14%" } : 0.22,
+                  maxZoom: 1, duration: reducedMotionPreference() ? 0 : 420,
+                });
+              } else {
+                focusNode(node.node_id);
+              }
+              if (batch) await live.actions.runRemakeBatch(batch.nodes, batch.operationId);
+              else await runNode(node);
+            }} />
+        </Suspense>
+      )}
       <ScenePromptFailureNoticeHost nodes={workflow.nodes} runtime={live.state.runtime}
         onInspect={nodeId => { setSelectedNodeId(nodeId); focusCanvasNode(nodeId); }} />
+      <aside className="workflow-rail" aria-label={t("Workspace tools")}>
+        <PrimaryNavigation placement="workflow" clearGlass={false} assetsItem={
+          <WorkflowAssetLibraryPreview key={workflow.workflow_id} onCreateNode={addLibraryNode} canvasDropPosition={canvasDropPosition} />
+        } />
+        <div className="agent-canvas-toolbar" role="group" aria-label={t("Canvas controls")}>
+          <div className="agent-canvas-toolbar__add" {...addHover}>
+            <button
+              type="button"
+              className={addMenuOpen ? "is-active" : ""}
+              aria-label={t("Add node")}
+              title={t("Add node")}
+              aria-expanded={addMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setAddMenu(current => current === "pinned" ? null : "pinned")}
+            >
+              <PlusIcon /><span>{t("Add node")}</span>
+            </button>
+            {addMenuOpen ? (
+              <AgentCanvasNodePicker
+                className="agent-canvas-node-picker agent-canvas-add-menu"
+                menuLabel={t("Add node types")}
+                onSelect={(nodeType) => void createNode(nodeType)}
+              />
+            ) : null}
+          </div>
+          <button
+            type="button"
+            aria-label={t("Remake")}
+            title={t("Remake a video")}
+            aria-haspopup="dialog"
+            disabled={submittingRemake}
+            onClick={() => {
+              setAddMenu(null);
+              openRemake(true);
+            }}
+          >
+            <VideoRemakeIcon /><span>{t("Remake")}</span>
+          </button>
+          <div className="agent-canvas-toolbar__layout">
+            <button
+              ref={layoutButtonRef}
+              type="button"
+              aria-label={t("Organize canvas")}
+              title={t("Organize canvas")}
+              disabled={!nodes.length || layoutPreview.active}
+              onClick={organizeCanvas}
+            >
+              <LayoutIcon /><span>{t("Organize canvas")}</span>
+            </button>
+            {layoutPreview.active ? (
+              <AgentCanvasLayoutConfirmation
+                status={layoutPreview.status === "idle" ? "previewing" : layoutPreview.status}
+                error={layoutPreview.error}
+                onUndo={undoLayoutPreview}
+                onDismiss={dismissLayoutPreview}
+                onKeep={() => void keepLayoutPreview()}
+                dismissExemptRef={pointerSpotlight.hostRef}
+              />
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className={assetsOpen ? "is-active" : ""}
+            aria-label={t("Open assets")}
+            title={t("Assets")}
+            onClick={() => setAssetsOpen(true)}
+          >
+            <AssetsIcon /><span>{t("Project assets")}</span>
+          </button>
+          {running ? (
+            <button
+              type="button"
+              aria-label={t("Cancel run")}
+              title={t("Cancel run")}
+              onClick={() => void cancelCurrentRun()}
+            >
+              <PauseIcon /><span>{t("Cancel run")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={hasRunnableDraft ? "agent-canvas-toolbar__run" : undefined}
+              aria-label={t("Run all draft nodes")}
+              title={t(hasRunnableDraft ? "Run all" : "No prompt-ready drafts")}
+              disabled={live.state.runPending || !hasRunnableDraft}
+              onClick={() => void runAll().catch((error) => {
+                reportProviderBalanceError(error);
+                setSurfaceError(error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Run could not start."));
+              })}
+            >
+              <PlayIcon /><span>{t("Run all")}</span>
+            </button>
+          )}
+          {brandDecisions && (
+            <button type="button" className="workflow-brand-trigger" {...briefHover}
+              aria-label={t("Brand decisions")} title={t("Brand decisions")}
+              aria-controls={briefPanelId} aria-expanded={briefPreview}
+              onFocus={event => {
+                briefHover.onFocus();
+                if (event.currentTarget.matches(":focus-visible")) setBriefPreview(true);
+              }}>
+              <DocumentIcon /><span>{t("Brand decisions")}</span>
+            </button>
+          )}
+        </div>
+        <span className={`agent-canvas-toolbar__connection is-${live.state.connectionState}`} title={live.state.runtimeError ?? undefined}>
+          <i aria-hidden="true" />
+          {t(live.state.connectionState)}
+        </span>
+      </aside>
       {brandDecisions ? (
-        <ResizableBrandPanel><BrandDecisionPanel
+        <ResizableBrandPanel id={briefPanelId} hidden={!briefPreview} {...briefHover}><BrandDecisionPanel
+          cardsOnly
           decisions={brandDecisions}
           projectName={savedProjects.find((project) => project.project_id === brandDecisions.project_id)?.name}
           onRenameProject={renameProject}
           refreshing={brandDecisionsRefreshing}
-          onChooseSkills={() => setBrandSkillsWorkflowId(brandDecisions.workflow_id)}
-          presentationStreams={Object.values(presentationStreams)}
           onRefresh={() => {
             void refreshBrandDecisions();
           }}
         /></ResizableBrandPanel>
       ) : null}
-      {brandDecisions ? <PrimaryNavigation placement="brand" /> : null}
       {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- React Flow owns canvas keyboard and pointer semantics; this listener only distinguishes pane double-clicks. */}
       <div
         ref={pointerSpotlight.hostRef}
@@ -1485,7 +1706,7 @@ export function AgentCanvasPage() {
         }}
       >
         <ReactFlow<AgentCanvasFlowNode, Edge>
-          nodes={nodes}
+          nodes={renderedNodes}
           edges={renderedEdges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
@@ -1510,6 +1731,7 @@ export function AgentCanvasPage() {
           onEdgesChange={onEdgesChange}
           onNodesChange={handleNodeChanges}
           onNodeClick={(_event, node) => {
+            if (node.data.readOnlyReference) return;
             clearEdgeSelection();
             setSelectedNodeId(node.id);
             scheduleExitForNodeSelection(node.id);
@@ -1517,11 +1739,13 @@ export function AgentCanvasPage() {
           onNodeDoubleClick={(event, node) => {
             event.preventDefault();
             event.stopPropagation();
+            if (node.data.readOnlyReference) return;
             clearEdgeSelection();
             setSelectedNodeId(node.id);
             focusCanvasNode(node.id);
           }}
           onNodeContextMenu={(event, node) => {
+            if (node.data.readOnlyReference) return event.preventDefault();
             openNodeContextMenu(event, node);
           }}
           onNodeDragStart={(_event, node, draggedNodes) => {
@@ -1533,6 +1757,11 @@ export function AgentCanvasPage() {
               node.id,
               ...draggedNodes.map((item) => item.id),
             ]);
+            const source = draggedNodeIds.size === 1 && workflow.nodes.find(item => item.node_id === node.id);
+            draggedImageRef.current = source && source.node_type === "image" && source.output_asset_id
+              ? { workflowId: workflow.workflow_id, nodeId: source.node_id,
+                assetId: source.output_asset_id, versionId: source.output_asset_version_id }
+              : null;
             dragStartPositionsRef.current = workflow.nodes
               .filter((item) => draggedNodeIds.has(item.node_id))
               .map((item) => ({ node_id: item.node_id, ...item.position }));
@@ -1555,7 +1784,19 @@ export function AgentCanvasPage() {
               setDragEdgeProjection(null);
             }
           }}
-          onNodeDragStop={(_event, node, draggedNodes) => {
+          onNodeDrag={event => {
+            if (draggedImageRef.current) composerDropRef.current?.hover(dragPoint(event), draggedImageRef.current);
+          }}
+          onNodeDragStop={(event, node, draggedNodes) => {
+            const image = draggedImageRef.current;
+            draggedImageRef.current = null;
+            if (image && composerDropRef.current?.hover(dragPoint(event), image)) {
+              cancelActiveNodeDrag();
+              dragCancellationPendingRef.current = false;
+              previewPrefetchRef.current?.setPaused(false);
+              composerDropRef.current.drop(image);
+              return;
+            }
             endCanvasInteraction("node-drag");
             previewPrefetchRef.current?.setPaused(false);
             setDragEdgeProjection(null);
@@ -1597,7 +1838,7 @@ export function AgentCanvasPage() {
             }
             clearEdgeSelection();
             setSelectedNodeId(null);
-            setAddMenuOpen(false);
+            setAddMenu(null);
             setConnectedNodeMenu(null);
             setContextMenu(null);
           }}
@@ -1627,7 +1868,7 @@ export function AgentCanvasPage() {
           {dragEdgeProjection ? (
             <FrozenCanvasEdgesOverlay snapshots={visibleFrozenSnapshots} />
           ) : null}
-          <Controls position="bottom-left" showInteractive={false} />
+          <Controls position="bottom-left" orientation="horizontal" showInteractive={false} />
         </ReactFlow>
 
         <CanvasPreviewPrefetcher
@@ -1636,97 +1877,16 @@ export function AgentCanvasPage() {
           boardRef={pointerSpotlight.hostRef}
         />
 
-        <div className="agent-canvas-toolbar" aria-label={t("Canvas controls")}>
-          <div className="agent-canvas-toolbar__add">
-            <button
-              type="button"
-              className={addMenuOpen ? "is-active" : ""}
-              aria-label={t("Add node")}
-              title={t("Add node")}
-              onClick={() => setAddMenuOpen((current) => !current)}
-            >
-              <PlusIcon />
-            </button>
-            {addMenuOpen ? (
-              <AgentCanvasNodePicker
-                className="agent-canvas-node-picker agent-canvas-add-menu"
-                menuLabel={t("Add node types")}
-                onSelect={(nodeType) => void createNode(nodeType)}
-              />
-            ) : null}
-          </div>
-          <div className="agent-canvas-toolbar__layout">
-            <button
-              ref={layoutButtonRef}
-              type="button"
-              aria-label={t("Organize canvas")}
-              title={t("Organize canvas")}
-              disabled={!nodes.length || layoutPreview.active}
-              onClick={organizeCanvas}
-            >
-              <LayoutIcon />
-            </button>
-            {layoutPreview.active ? (
-              <AgentCanvasLayoutConfirmation
-                status={layoutPreview.status === "idle" ? "previewing" : layoutPreview.status}
-                error={layoutPreview.error}
-                onUndo={undoLayoutPreview}
-                onDismiss={dismissLayoutPreview}
-                onKeep={() => void keepLayoutPreview()}
-                dismissExemptRef={pointerSpotlight.hostRef}
-              />
-            ) : null}
-          </div>
-          <button
-            type="button"
-            className={assetsOpen ? "is-active" : ""}
-            aria-label={t("Open assets")}
-            title={t("Assets")}
-            onClick={() => setAssetsOpen(true)}
-          >
-            <AssetsIcon />
-          </button>
-          {running ? (
-            <button
-              type="button"
-              aria-label={t("Cancel run")}
-              title={t("Cancel run")}
-              onClick={() => void cancelCurrentRun()}
-            >
-              <PauseIcon />
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="agent-canvas-toolbar__run"
-              aria-label={t("Run all draft nodes")}
-              title={t(hasRunnableDraft ? "Run all" : "No prompt-ready drafts")}
-              disabled={live.state.runPending || !hasRunnableDraft}
-              onClick={() => void runAll().catch((error) => {
-                reportProviderBalanceError(error);
-                setSurfaceError(error instanceof Error ? error.message : t("Run could not start."));
-              })}
-            >
-              <PlayIcon />
-            </button>
-          )}
-          <span className={`agent-canvas-toolbar__connection is-${live.state.connectionState}`} title={live.state.runtimeError ?? undefined}>
-            <i aria-hidden="true" />
-            {live.state.connectionState}
-          </span>
-        </div>
-
-        {workflow.nodes.length === 0 ? (
-          <div className="agent-canvas-empty">
-            <strong>{t("Start with a node or talk to AdCraft Video Agent.")}</strong>
-          </div>
-        ) : null}
+        {empty && (
+          <CanvasTemplateShowcase
+            onOpenChat={chatCollapsed ? () => setChatCollapsed(false) : undefined} />
+        )}
 
         {session.history.notice ? (
           <div className="agent-canvas-notice" role="status">{session.history.notice}</div>
         ) : null}
 
-        {!session.history.notice && (canvasMediaUpload.error || surfaceError || session.state.authoringError || live.state.runtimeError) ? (
+        {!session.history.notice && noticeError ? (
           <button
             type="button"
             className="agent-canvas-notice"
@@ -1736,11 +1896,11 @@ export function AgentCanvasPage() {
               clearAuthoringError();
             }}
           >
-            {canvasMediaUpload.error || surfaceError || session.state.authoringError || live.state.runtimeError}
+            {localizeCanvasError(noticeError, t)}
           </button>
         ) : null}
 
-        {live.state.runAdmissionNotice ? (
+        {live.state.runAdmissionNotice && !canvasMediaUpload.uploading && !submittingRemake ? (
           <button
             type="button"
             className="agent-canvas-notice agent-canvas-notice--info"
@@ -1751,13 +1911,13 @@ export function AgentCanvasPage() {
           </button>
         ) : null}
 
-        {canvasMediaUpload.uploading ? (
+        {submittingRemake || canvasMediaUpload.uploading ? (
           <div className="agent-canvas-notice agent-canvas-notice--info" role="status">
-            {t("Uploading media and adding it to the canvas…")}
+            {submittingRemake ? remakeProgress || t("Preparing video generation…") : t("Uploading media and adding it to the canvas…")}
           </div>
         ) : null}
 
-        {live.state.autoRunNotice && !canvasMediaUpload.uploading ? (
+        {live.state.autoRunNotice && !canvasMediaUpload.uploading && !submittingRemake ? (
           <button
             type="button"
             className="agent-canvas-notice agent-canvas-notice--info"
@@ -1866,11 +2026,12 @@ export function AgentCanvasPage() {
 
       <Suspense fallback={null}>
         <AgentCanvasChatPanel
+          key={workflow.workflow_id}
+          composerDropRef={composerDropRef}
           workflow={workflow}
           runtime={live.state.runtime}
           chatRevision={live.state.chatRevision}
           chatEvents={live.state.chatEvents}
-          documentEvents={live.state.documentEvents}
           onFocusNode={focusNode}
           onActionReceipt={placeReceiptNodes}
           onWorkflowRefresh={refreshWorkflow}
@@ -1883,7 +2044,6 @@ export function AgentCanvasPage() {
           onBrandSkillPickerOpen={() => setBrandSkillsWorkflowId(workflow.workflow_id)}
           onBrandSkillPickerClose={() => setBrandSkillsWorkflowId(null)}
           onBrandDecisionsUpdated={setBrandDecisions}
-          onPresentationStreamsChange={setPresentationStreams}
           brandContextReady={Boolean(
             !brandWorkflowId
             || (
@@ -1895,6 +2055,7 @@ export function AgentCanvasPage() {
           onBrandDecisionsRefresh={refreshBrandDecisions}
           onProjectsRefresh={refreshProjects}
           collapsed={chatCollapsed}
+          showCollapsedTrigger={!empty}
           onCollapsedChange={setChatCollapsed}
           onViewNodes={revealAvailableCanvasNodes}
           renderedCanvasNodeIds={renderedCanvasNodes.workflowId === workflow.workflow_id

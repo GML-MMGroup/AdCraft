@@ -18,6 +18,7 @@ from app.persistence.agent_canvas_operation_envelope_repository import (
     AgentCanvasOperationEnvelopeRepository,
 )
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
+from app.schemas.agent_canvas_conversation import ChatMediaReferenceV2
 from app.persistence.agent_canvas_requirement_repository import (
     AgentCanvasRequirementRepository,
 )
@@ -428,6 +429,15 @@ class DurableNextActionExecutionService:
                 )
                 command = NextActionCommandV1(action="finish")
                 message = "Guided production is complete."
+            elif (
+                journey_action.action == "wait_for_user"
+                and session.journey.stage == "product"
+                and session.interaction is not None
+                and session.interaction.content.content_kind == "product_source"
+                and session.interaction.content.input_kind == "main"
+            ):
+                message = "Choose a main product image to continue: upload one or generate one with the Agent."
+                command = NextActionCommandV1(action="reply", message=message)
             else:
                 command = NextActionCommandV1(
                     action="reply",
@@ -444,11 +454,11 @@ class DurableNextActionExecutionService:
                     ),
                 )
                 message = command.message
-                if self._latest_agent_message_equals(envelope.workflow_id, message):
-                    # The same notice is already in the chat history; republishing
-                    # it on every next_action poll spams the timeline while the
-                    # user works on the failing nodes.
-                    message = None
+            if command.action == "reply" and self._latest_agent_message_equals(
+                envelope.workflow_id, message
+            ):
+                # Polling while the user is choosing must not repeat the notice.
+                message = None
             self._conversations.complete_turn(
                 envelope.next_action_turn_id,
                 assistant_message=message,
@@ -556,6 +566,10 @@ class DurableNextActionExecutionService:
                 capability_id=command.command.capability_id,
                 objective=command.command.objective or envelope.objective,
                 explicit_node_ids=tuple(source_turn.request.get("mentioned_node_ids") or ()),
+                media_references=tuple(
+                    ChatMediaReferenceV2.model_validate(ref)
+                    for ref in source_turn.request.get("media_references") or ()
+                ),
                 explicit_image_asset_ids=tuple(
                     source_turn.request.get("mentioned_image_asset_ids") or ()
                 ),
@@ -818,6 +832,10 @@ class DurableNextActionExecutionService:
             capability_id=envelope.capability_id,
             objective=envelope.objective,
             explicit_node_ids=tuple(source_turn.request.get("mentioned_node_ids") or ()),
+            media_references=tuple(
+                ChatMediaReferenceV2.model_validate(ref)
+                for ref in source_turn.request.get("media_references") or ()
+            ),
             explicit_image_asset_ids=tuple(
                 source_turn.request.get("mentioned_image_asset_ids") or ()
             ),

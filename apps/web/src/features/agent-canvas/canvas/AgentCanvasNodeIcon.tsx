@@ -6,7 +6,7 @@ const NODE_ICON_ASSETS: Record<CanvasNodeTypeV2, string> = {
   image: "/imgs/node-icons/picture.svg",
   video: "/imgs/node-icons/video.svg",
   audio: "/imgs/node-icons/audio.svg",
-  editing: "/imgs/node-icons/video.svg",
+  editing: "/imgs/node-icons/scissors.svg",
 };
 
 export function AgentCanvasNodeIcon({ nodeType }: { nodeType: CanvasNodeTypeV2 }) {

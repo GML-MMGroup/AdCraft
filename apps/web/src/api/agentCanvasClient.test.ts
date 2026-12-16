@@ -243,6 +243,26 @@ describe("Agent Canvas client", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("sends ordered media versions separately from independent image mentions", async () => {
+    const request = {
+      text: "Use @Clip and @Hero",
+      mentioned_node_ids: ["clip", "hero"], mentioned_image_asset_ids: ["upload"],
+      media_references: [
+        { node_id: "clip", asset_id: "c", version_id: "v1", media_type: "video" as const, label: "Clip" },
+        { node_id: "hero", asset_id: "h", version_id: "v3", media_type: "image" as const, label: "Hero" },
+      ],
+      video_skill_run_id: null,
+    };
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toEqual(request);
+      return jsonResponse({
+        workflow_id: "workflow-1", conversation_id: "conversation-1", message_id: "message-1",
+        turn_id: "turn-1", status: "queued", events_cursor: 4,
+      }, { status: 202 });
+    }));
+    await v2Api.submitAgentCanvasChatMessage("workflow-1", request, "chat-key");
+  });
+
   it("keeps upload, chat, and export operational requests free of If-Match while protecting Run", async () => {
     v2EtagStore.set("workflow", "workflow-1", '"workflow-workflow-1-r7"');
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

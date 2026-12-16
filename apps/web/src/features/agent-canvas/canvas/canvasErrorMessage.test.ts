@@ -1,9 +1,25 @@
 import { describe, expect, it } from "vitest";
 
 import { V2ApiError } from "../../../api/v2Client.ts";
-import { canvasAuthoringErrorMessage } from "./canvasErrorMessage.ts";
+import { translateUi } from "../../../i18n/uiMessages.ts";
+import { canvasAuthoringErrorMessage, localizeCanvasError } from "./canvasErrorMessage.ts";
 
 describe("canvasAuthoringErrorMessage", () => {
+  it.each([
+    ["model_default_not_configured", { default_key: "image" }, "尚未设置默认图片模型"],
+    ["model_default_not_configured", { default_key: "audio" }, "尚未设置默认音频模型"],
+    ["model_not_configured", {}, "此类节点尚未设置默认模型"],
+  ] as const)("shows which model to configure for %s with %j", (code, details, expected) => {
+    const message = canvasAuthoringErrorMessage(new V2ApiError({
+      status: 409, code, details, message: "Missing default",
+      violations: [], suggestedActions: [], payload: null,
+    }));
+    expect(message).toContain("API Space");
+    const translated = localizeCanvasError(message, key => translateUi("zh-CN", key));
+    expect(translated).toContain(expected);
+    expect(translated).toContain("API 空间 → 默认模型");
+  });
+
   it("explains a retryable World Setting projection failure", () => {
     expect(canvasAuthoringErrorMessage(new V2ApiError({
       status: 409,

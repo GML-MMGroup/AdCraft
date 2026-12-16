@@ -131,8 +131,9 @@ describe("theme styles", () => {
     const pageBlock = declarationBlock(canvasStyles, ".agent-canvas-page");
     const boardBlock = declarationBlock(canvasStyles, ".agent-canvas-board");
 
-    expect(pageBlock).toContain("background: #0a0a0a");
-    expect(boardBlock).toContain("border-right: 1px solid #353535");
+    expect(pageBlock).toContain("background: var(--workflow-shell)");
+    expect(boardBlock).toContain("background: var(--workflow-board)");
+    expect(boardBlock).toContain("border: 1px solid #2d2d2d");
   });
 
   test("keeps the node prompt composer free of the global focus outline", () => {
@@ -249,12 +250,12 @@ describe("theme styles", () => {
 
   test("hides the project search placeholder on focus and uses the approved caret color", () => {
     const themeStyles = source("styles/theme.css");
-    const projectStyles = source("pages/projects.css");
+    const toolbarStyles = source("components/catalog-toolbar.css");
     const selectedControl = declarationBlock(themeStyles, ":root .clear-glass-control.is-active");
-    const searchBox = declarationBlock(projectStyles, ".projects-toolbar .search-box");
+    const searchBox = Array.from(toolbarStyles.matchAll(/\.catalog-search\s*\{([^}]+)\}/g), match => match[1]).join("\n");
     const interactiveSearchBox = declarationBlock(
-      projectStyles,
-      ".projects-toolbar .search-box.clear-glass-control.is-active:is(:hover, :focus, :focus-visible, :active)",
+      toolbarStyles,
+      ".catalog-search.clear-glass-control.is-active:is(:hover, :focus, :focus-visible, :active)",
     );
 
     expect(searchBox).toContain("caret-color: #9DAFE6");
@@ -269,7 +270,7 @@ describe("theme styles", () => {
       expect(interactiveSearchBox).toContain(selectedStyle);
     }
     expect(interactiveSearchBox).toContain("transform: none");
-    expect(declarationBlock(projectStyles, ".projects-toolbar .search-box:focus::placeholder")).toContain("color: transparent");
+    expect(declarationBlock(toolbarStyles, ".catalog-search:focus::placeholder")).toContain("color: transparent");
   });
 
   test("keeps the new project card on the shared clear-glass control treatment", () => {

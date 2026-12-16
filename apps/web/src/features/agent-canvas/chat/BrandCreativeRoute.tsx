@@ -7,9 +7,10 @@ import { ProposalOptionRow } from "./ProposalOptionRow.tsx";
 import { BRAND_STAGE_LABELS } from "../brand/brandStageLabels.ts";
 import { guidedInteractionCopy } from "./guidedInteractionCopy.ts";
 
-export function BrandCreativeRoute({ interaction, pending, disabled, issue, onSubmit }: {
+export function BrandCreativeRoute({ interaction, pending, disabled, issue, onSubmit, questionTitle }: {
   interaction: GuidedInteractionV1;
   pending: boolean;
+  questionTitle?: string;
   disabled?: boolean;
   issue: DecisionDockIssue | null;
   onSubmit: (request: GuidedInteractionSubmitRequestV1) => Promise<boolean>;
@@ -35,10 +36,10 @@ export function BrandCreativeRoute({ interaction, pending, disabled, issue, onSu
       setSubmitting(false);
     }
   };
-  return <DecisionDockFrame title={guidedInteractionCopy(interaction.title, t)} eyebrow={t(BRAND_STAGE_LABELS["creative-route"])}
-    pending={pending || submitting} issue={issue} showSubmitBar={false}>
-    <div className="agent-chat__decision-dock-options">
-      {interaction.content.options.map((option, index) => <ProposalOptionRow
+  return <DecisionDockFrame cover="personality" title={questionTitle ?? guidedInteractionCopy(interaction.title, t)} eyebrow={t(BRAND_STAGE_LABELS["creative-route"])}
+    className="agent-chat__decision-dock--concept" pending={pending || submitting} issue={issue} showSubmitBar={false}>
+    <div className="agent-chat__brand-form-options">
+      {interaction.content.options.map((option, index) => <ProposalOptionRow card
         key={option.option_id} index={index} optionId={option.option_id}
         title={guidedInteractionCopy(option.title, t)} summary={guidedInteractionCopy(option.summary, t)} disabled={locked}
         onSelect={() => { void choose(option.option_id); }}

@@ -30,6 +30,7 @@ export function VirtualizedTimeline<T>({
 
   useEffect(() => {
     const nextKeys = new Set(items.slice(0, initialVisibleCount).map(getKey));
+    if (items.length) nextKeys.add(getKey(items[items.length - 1]!, items.length - 1));
     setHydratedKeys((current) => {
       const next = new Set(current);
       nextKeys.forEach((key) => next.add(key));
@@ -78,7 +79,8 @@ export function VirtualizedTimeline<T>({
     <div ref={hostRef} className="agent-chat__timeline-virtualized">
       {items.map((item, index) => {
         const key = getKey(item, index);
-        const hydrated = hydratedKeys.has(key);
+        // A reply or choice at the tail replaces the working row in this render.
+        const hydrated = index === items.length - 1 || hydratedKeys.has(key);
         return (
           <div
             key={key}

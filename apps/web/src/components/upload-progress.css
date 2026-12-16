@@ -1,0 +1,52 @@
+.upload-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  gap: 5px;
+  min-width: 0;
+  color: #dedede;
+  font-size: .75rem;
+  font-variant-numeric: tabular-nums;
+}
+.upload-progress__track {
+  grid-column: 1 / -1;
+  height: 4px;
+  overflow: hidden;
+  background: #484848;
+  border-radius: 2px;
+}
+.upload-progress__track > span { display: block; height: 100%; border-radius: inherit; background: #efefef; }
+.upload-progress__track:not([aria-valuenow]) > span { width: 35%; }
+@media (prefers-reduced-motion: no-preference) {
+  .upload-progress__track:not([aria-valuenow]) > span { animation: upload-pending 1.2s ease-in-out infinite alternate; }
+  @keyframes upload-pending { from { transform: translateX(0); } to { transform: translateX(186%); } }
+}
+.upload-progress-list {
+  position: fixed;
+  z-index: 150;
+  right: 20px;
+  /* Leave the asset picker actions and chat composer visible. */
+  bottom: max(min(190px, 23vh), env(safe-area-inset-bottom));
+  width: min(300px, calc(100vw - 40px));
+  display: grid;
+  gap: 8px;
+  pointer-events: none;
+}
+.upload-progress-list__item {
+  min-width: 0;
+  padding: 12px 16px 14px;
+  background: #252525;
+  color: #fafafa;
+  border: 1px solid #484848;
+  border-radius: 12px;
+  box-shadow: 0 6px 24px #0004;
+}
+.upload-progress-list__item strong {
+  display: block;
+  margin-bottom: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .84rem;
+  font-weight: 550;
+}

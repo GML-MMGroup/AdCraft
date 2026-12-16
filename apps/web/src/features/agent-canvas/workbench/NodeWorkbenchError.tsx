@@ -4,13 +4,26 @@ import { Link } from "react-router-dom";
 import type { NodeWorkbenchDraft } from "./useNodeWorkbenchDraft.ts";
 import type { CanvasNodeErrorV2 } from "../../../types-v2.ts";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
-import { referenceImageRejection, REFERENCE_IMAGE_REJECTION_MESSAGE } from "./referenceImageRejection.ts";
+import { localizeCanvasError } from "../canvas/canvasErrorMessage.ts";
+import { referencePrivacyRejection, REFERENCE_IMAGE_REJECTION_MESSAGE } from "./referenceImageRejection.ts";
 
-function executionErrorMessage(message: string): string {
-  if (referenceImageRejection(message)) return REFERENCE_IMAGE_REJECTION_MESSAGE;
+function executionErrorMessage(message: string, t: ReturnType<typeof useTranslation>): string {
+  const rejection = referencePrivacyRejection(message);
+  if (rejection?.mediaType === "video") {
+    return t("The provider flagged the reference video as possibly containing a real person. Choose a different reference video.");
+  }
+  if (rejection?.mediaType === "image") return REFERENCE_IMAGE_REJECTION_MESSAGE;
   const detail = message.split(/\r?\npayload=/, 1)[0] ?? "";
   if (/\bSetLimitExceeded\b/i.test(detail)) {
     return "The model's usage limit was reached (SetLimitExceeded). Check its usage limit and Safe Experience Mode in the Ark console before running again.";
+  }
+  const maxSeconds = /\bvideo duration(?: \(seconds\))?(?: specified in the request)? must be less than or equal to (\d{1,5}(?:\.\d{1,4})?)\b/i.exec(detail)?.[1];
+  if (maxSeconds && /\bcontent\[\d+\]|\br2v\b|\breference video\b/i.test(detail)) {
+    return t("Trim the reference video to {limit} seconds or less, or use segmented generation in Remake a video.", { limit: maxSeconds });
+  }
+  const minPixels = /video pixel count[^\n]{0,120}?greater than or equal to (\d{1,9})\b/i.exec(detail)?.[1];
+  if (minPixels) {
+    return t("The reference video is too small. Use at least {pixels} pixels per frame (width × height).", { pixels: minPixels });
   }
   const hint = detail.match(/^user_action=(.+)$/m)?.[1]?.trim();
   if (hint) return hint.length > 320 ? `${hint.slice(0, 319)}…` : hint;
@@ -51,7 +64,7 @@ export function NodeWorkbenchError({ draft, executionError }: {
       </NodeWorkbenchFeedback>
     );
   }
-  const message = draft.error ?? (executionError ? executionErrorMessage(executionError.message) : null);
+  const message = draft.error ?? (executionError ? executionErrorMessage(executionError.message, t) : null);
   if (!message) {
     return draft.promptSaveStatus === "saved" && draft.prompt.trim()
       ? <p className="agent-node-workbench__prompt-saved" role="status">{t("Prompt ready · direct-ready")}</p>
@@ -61,7 +74,7 @@ export function NodeWorkbenchError({ draft, executionError }: {
   return (
     <NodeWorkbenchFeedback>
       <p className="agent-node-workbench__error" role="alert">
-        <span>{message === REFERENCE_IMAGE_REJECTION_MESSAGE ? t(REFERENCE_IMAGE_REJECTION_MESSAGE) : message}</span>
+        <span>{localizeCanvasError(message, t)}</span>
         {action === "open_api_space" ? <Link to="/api-space">{t("Configure provider")}</Link> : null}
         {action === "sync_models" ? <Link to="/api-space">{t("Sync models")}</Link> : null}
         {action === "choose_model" ? <span> {t("Choose a compatible model below.")}</span> : null}

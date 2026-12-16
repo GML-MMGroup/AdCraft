@@ -2556,7 +2556,7 @@ export interface ChatMessageV2 {
   proposal_id: string | null;
   capability_id: AgentCapabilityIdV2 | null;
   /** Structured presentation metadata retained from the authoritative timeline. */
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> & { media_references?: ChatMediaReferenceV2[] };
   sequence: number;
   created_at: string;
 }
@@ -2723,6 +2723,7 @@ export interface ChatCapabilityActivityV2 extends CapabilityIdentityV2 {
   turn_id: string;
   /** The persisted workflow step, independent of the role executing it. */
   journey_stage?: string | null;
+  document_id?: string | null;
   status: "working" | "completed" | "failed" | "superseded";
   sequence: number;
   started_at: string;
@@ -3349,7 +3350,16 @@ export interface SaveAgentCanvasImageToLibraryRequestV2 {
   display_name: string;
 }
 
+export interface ChatMediaReferenceV2 {
+  node_id: string | null;
+  asset_id: string;
+  version_id: string;
+  media_type: AgentCanvasAssetMediaTypeV2;
+  label: string;
+}
+
 export interface AgentCanvasChatMessageRequestV2 {
+  media_references?: ChatMediaReferenceV2[];
   text: string;
   mentioned_node_ids: string[];
   mentioned_image_asset_ids: string[];
@@ -3937,6 +3947,7 @@ export type AgentContinuationDeliveryStatusV2 =
 
 export interface AgentCanvasContinuationV2 {
   continuation_id: string;
+  operation?: string | null;
   delivery_status: AgentContinuationDeliveryStatusV2;
   attempt_count: number;
   next_attempt_at: string | null;

@@ -52,7 +52,8 @@ describe("ProjectList authoritative covers", () => {
 
     await act(async () => {});
 
-    expect(view.container.querySelectorAll(".project-card")).toHaveLength(16);
+    // Four columns, four visible rows and one overscan row at 1024 × 768.
+    expect(view.container.querySelectorAll(".project-card")).toHaveLength(20);
     expect(view.container.querySelector('[data-project-list-virtualized="true"]')).toBeTruthy();
     expect(fixture.listAgentCanvasProjectAssets).not.toHaveBeenCalled();
     expect(fixture.agentCanvasWorkflowWithEtag).not.toHaveBeenCalled();
@@ -107,6 +108,12 @@ describe("ProjectList authoritative covers", () => {
     expect(image.src).toContain("/api/v2/assets/cover-asset/preview?v=cover-version&size=320");
     expect(image.getAttribute("loading")).toBe("eager");
     expect(image.getAttribute("fetchpriority")).toBe("high");
+
+    const preview = image.parentElement!;
+    expect(preview.style.getPropertyValue("--project-cover")).toBe("");
+    Object.defineProperty(image, "currentSrc", { value: "blob:cached-cover" });
+    fireEvent.load(image);
+    expect(preview.style.getPropertyValue("--project-cover")).toBe('url("blob:cached-cover")');
     expect(fixture.listAgentCanvasProjectAssets).not.toHaveBeenCalled();
   });
 

@@ -183,7 +183,7 @@ const chineseSkillCopy: Record<string, { title: string; summary: string }> = {
     "summary": "以手绘叠加、旅行观察、地点节奏和剪贴簿连续性组织具有个人记录感的生活方式影像。"
   },
   "gentle-everyday-vlog": {
-    "title": "温柔日常Vlog影像",
+    "title": "温柔日常影像日志",
     "summary": "以亲密手持观察、柔和日常、自然手势和温暖环境细节组织可信而不做作的生活方式内容。"
   },
   "japanese-summer-sensory-film": {
@@ -398,15 +398,6 @@ const englishSkillTitles: Readonly<Record<string, string>> = {
   "craft-process-film": "Craft Process Film",
 };
 
-export function skillBilingualTitles(skill: { skill_id: string; title: string }): { chinese: string; english: string } {
-  const original = skill.title.trim() || skill.skill_id;
-  const originallyChinese = /\p{Script=Han}/u.test(original);
-  return {
-    chinese: originallyChinese ? original : chineseSkillCopy[skill.skill_id]?.title ?? original,
-    english: originallyChinese ? englishSkillTitles[skill.skill_id] ?? original : original,
-  };
-}
-
 const chineseCategoryTitles: Record<string, string> = {
   "commercial-craft": "商业广告",
   "luxury-fashion": "奢华与时尚",
@@ -417,7 +408,9 @@ const chineseCategoryTitles: Record<string, string> = {
 };
 
 export function skillDisplayTitle(skill: { skill_id: string; title: string }, locale: string): string {
-  return isChineseLocale(locale) ? chineseSkillCopy[skill.skill_id]?.title ?? skill.title : skill.title;
+  const original = skill.title.trim() || skill.skill_id;
+  if (isChineseLocale(locale)) return chineseSkillCopy[skill.skill_id]?.title ?? original;
+  return /\p{Script=Han}/u.test(original) ? englishSkillTitles[skill.skill_id] ?? original : original;
 }
 
 export function skillDisplaySummary(skill: { skill_id: string; summary: string }, locale: string): string {

@@ -23,6 +23,16 @@ describe("HomePage hero title", () => {
 
   afterEach(() => cleanup());
 
+  it("lets the remake button receive clicks over the film sphere and open the workflow tool", () => {
+    const navigate = vi.fn();
+    render(<HomePage navigate={navigate} />);
+    expect(styles).toMatch(/\.home-product-hero__remake\s*\{[^}]*pointer-events:\s*auto;/);
+    screen.getByRole("button", { name: "Remake a video" }).click();
+    expect(navigate).toHaveBeenCalledWith("workflow", {
+      state: { startNewProject: true, openVideoRemake: true },
+    });
+  });
+
   it("renders the brand statement as three deliberate lines", () => {
     render(<HomePage navigate={vi.fn()} />);
 
@@ -62,13 +72,11 @@ describe("HomePage hero title", () => {
     expect(lines[2]?.querySelector("svg")).toBeNull();
   });
 
-  it("plays the bundled product film when no environment override is configured", () => {
+  it("places the film wall inside the first section above Recent Projects", () => {
     const view = render(<HomePage navigate={vi.fn()} />);
-
-    const media = view.container.querySelector<HTMLElement>(".home-product-hero__media");
-    expect(media?.querySelector("video")?.getAttribute("src")).toBe(
-      "/assets/home-hero-loop.mp4",
-    );
+    const hero = view.container.querySelector(".home-film-hero");
+    expect(hero?.contains(screen.getByRole("slider", { name: "Film gallery" }))).toBe(true);
+    expect(hero?.nextElementSibling?.contains(screen.getByRole("heading", { name: "Recent Projects" }))).toBe(true);
   });
 
   it("uses the exported typography system while retaining the accent treatment", () => {
@@ -130,7 +138,7 @@ describe("HomePage hero title", () => {
     expect(styles).toMatch(
       /\.home-product-hero__content\s*\{[^}]*text-align:\s*center;/s,
     );
-    expect(styles).toMatch(
+    expect(readFileSync(resolve(process.cwd(), "src/pages/home-typography-lab.css"), "utf8")).toMatch(
       /\.home-product-hero__visual > :is\(img, video\)\s*\{[^}]*object-fit:\s*cover;/s,
     );
     expect(styles).toMatch(
