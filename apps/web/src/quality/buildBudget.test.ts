@@ -34,6 +34,7 @@ describe("build budget", () => {
 
     for (const asset of [
       "index-fixture.js",
+      "chat-fixture.js",
       "WorkflowPage-fixture.js",
       "WorkflowPage-fixture.css",
       "vendor-react-flow-fixture.js",
@@ -49,7 +50,12 @@ describe("build budget", () => {
     writeFileSync(join(manifestDirectory, "manifest.json"), JSON.stringify({
       "index.html": {
         file: "assets/index-fixture.js",
+        dynamicImports: ["src/features/agent-canvas/chat/AgentCanvasChatPanel.tsx"],
         css: ["assets/global-fixture.css"],
+      },
+      "src/features/agent-canvas/chat/AgentCanvasChatPanel.tsx": {
+        file: "assets/chat-fixture.js",
+        isDynamicEntry: true,
       },
       "src/pages/HomePage.tsx": {
         file: "assets/home-fixture.js",
@@ -81,6 +87,37 @@ describe("build budget", () => {
     expect(result.status).toBe(0);
     expect(result.stderr).not.toContain("Agent Canvas Workflow route chunk is missing");
     expect(result.stderr).not.toContain("Agent Canvas Workflow route does not own the React Flow vendor chunk");
+  });
+
+  test("charges shared and orphan chunks to core and enforces the editor and lazy chat ceilings", () => {
+    const dist = mkdtempSync(join(tmpdir(), "adcraft-budget-entries-"));
+    temporaryDirectories.push(dist);
+    const assets = join(dist, "assets");
+    mkdirSync(assets);
+    mkdirSync(join(dist, ".vite"));
+    const chat = "src/features/agent-canvas/chat/AgentCanvasChatPanel.tsx";
+    const manifest = {
+      "index.html": { file: "assets/app.js", dynamicImports: ["shared", chat], imports: [] as string[] },
+      "cutia-editor.html": { file: "assets/editor.js", imports: ["shared"], dynamicImports: ["encoder"] },
+      shared: { file: "assets/shared.js" },
+      encoder: { file: "assets/encoder.js" },
+      [chat]: { file: "assets/chat.js", isDynamicEntry: true },
+    };
+    const run = () => {
+      writeFileSync(join(dist, ".vite", "manifest.json"), JSON.stringify(manifest));
+      return spawnSync(process.execPath, [budgetScriptPath, "--dist", dist], { encoding: "utf8" });
+    };
+    for (const [file, kib] of Object.entries({ app: 10, shared: 400, orphan: 900, editor: 1200, encoder: 1210, chat: 385 })) {
+      writeAsset(assets, file + ".js", kib * 1024);
+    }
+    const over = run();
+    expect(over.status).toBe(1);
+    expect(over.stderr).toContain("core JS is 1310 KiB");
+    expect(over.stderr).toContain("editor JS is 2410 KiB");
+    expect(over.stderr).toContain("chat JS is 385 KiB");
+    expect(over.stderr).not.toContain("chat must stay a lazy");
+    manifest["index.html"].imports.push(chat);
+    expect(run().stderr).toContain("chat must stay a lazy application chunk");
   });
 
   test("keeps Agent Canvas and React Flow out of the initial application chunk", () => {
@@ -241,6 +278,7 @@ describe("build budget", () => {
     ], { encoding: "utf8" });
 
     expect(result.status).toBe(1);
+    expect(result.stderr).toContain("chat must stay a lazy application chunk");
     expect(result.stderr).toContain(
       "Agent Canvas Workflow route does not own the React Flow vendor chunk",
     );

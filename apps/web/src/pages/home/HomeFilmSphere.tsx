@@ -61,6 +61,11 @@ export function HomeFilmSphere({ reducedMotion }: { reducedMotion: boolean }) {
 
     function draw() {
       const { yaw } = pose.current;
+      const degrees = String((Math.round(yaw * 360 / fullTurn) + 360) % 360);
+      if (surface.getAttribute("aria-valuenow") !== degrees) {
+        surface.setAttribute("aria-valuenow", degrees);
+        surface.setAttribute("aria-valuetext", degrees + "°");
+      }
       const pitch = pose.current.pitch + waveAmplitude * Math.sin(wavePhase.current);
       if (renderer && hasTexture) renderer.draw(yaw, pitch);
       else {
@@ -88,7 +93,7 @@ export function HomeFilmSphere({ reducedMotion }: { reducedMotion: boolean }) {
     function animate(now: number) {
       const elapsed = Math.min(now - (lastFrameTime ?? now), 100);
       lastFrameTime = now;
-      if (!drag.current) {
+      if (!drag.current && document.activeElement !== surface) {
         // Negative yaw turns clockwise as viewed from above.
         pose.current.yaw = (pose.current.yaw - fullTurn * elapsed / turnPeriodMs) % fullTurn;
         wavePhase.current = (wavePhase.current + fullTurn * elapsed / wavePeriodMs) % fullTurn;
@@ -205,12 +210,19 @@ export function HomeFilmSphere({ reducedMotion }: { reducedMotion: boolean }) {
   }
 
   return (
-    <div ref={stage} className="film-sphere" role="group" aria-label={labels.filmWall}
-      tabIndex={0} aria-keyshortcuts="ArrowLeft ArrowRight"
+    <div ref={stage} className="film-sphere" role="slider" aria-label={labels.filmWall}
+      tabIndex={0} aria-valuemin={0} aria-valuemax={359} aria-valuenow={0}
       onKeyDown={event => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        let yaw = pose.current.yaw;
+        switch (event.key) {
+          case "ArrowLeft": case "ArrowDown": yaw -= step; break;
+          case "ArrowRight": case "ArrowUp": yaw += step; break;
+          case "Home": yaw = 0; break;
+          case "End": yaw = 359 * fullTurn / 360; break;
+          default: return;
+        }
         event.preventDefault();
-        rotate(pose.current.yaw + (event.key === "ArrowLeft" ? -step : step), pose.current.pitch);
+        rotate(yaw, pose.current.pitch);
       }}
       onPointerDown={start} onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}>
       <canvas ref={canvas} aria-hidden="true" style={{ opacity: ready ? 1 : 0 }} />

@@ -13,7 +13,7 @@ function parseArguments(argumentsList) {
   const options = {
     entry: DEFAULT_ENTRY,
     json: false,
-    manifestPath: DEFAULT_MANIFEST.pathname,
+    manifestPath: DEFAULT_MANIFEST,
     staticOnly: false,
   };
 

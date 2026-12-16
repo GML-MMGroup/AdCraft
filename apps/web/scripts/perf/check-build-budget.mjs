@@ -1,11 +1,17 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const DEFAULT_DIST_DIRECTORY = new URL("../../dist/", import.meta.url).pathname;
+const DEFAULT_DIST_DIRECTORY = fileURLToPath(new URL("../../dist/", import.meta.url));
 const MAX_MAIN_JS_BYTES = 650 * 1024;
 const MAX_INITIAL_JS_BYTES = 475 * 1024;
 // The core total includes lazy route chunks such as the Project cover preview UI.
 const MAX_TOTAL_JS_BYTES = 1281 * 1024;
+// Separate ceilings for the standalone editor (including its encoder), the
+// on-demand chat panel and the complete output across all HTML entries.
+const MAX_EDITOR_JS_BYTES = 2400 * 1024;
+const MAX_CHAT_JS_BYTES = 384 * 1024;
+const MAX_ALL_JS_BYTES = 4200 * 1024;
 const MAX_AGENT_CANVAS_ROUTE_JS_BYTES = 96 * 1024;
 const MAX_AGENT_CANVAS_ROUTE_CSS_BYTES = 48 * 1024;
 const MAX_VENDOR_REACT_FLOW_JS_BYTES = 220 * 1024;
@@ -65,7 +71,7 @@ function readManifest() {
   }
 }
 
-function staticManifestEntries(manifest, rootEntryName) {
+function manifestEntries(manifest, rootEntryName, includeDynamic = false) {
   const entries = new Set();
   const queue = [rootEntryName];
   while (queue.length) {
@@ -77,7 +83,8 @@ function staticManifestEntries(manifest, rootEntryName) {
       process.exit(1);
     }
     entries.add(entryName);
-    for (const importedEntry of entry.imports ?? []) queue.push(importedEntry);
+    queue.push(...(entry.imports ?? []));
+    if (includeDynamic) queue.push(...(entry.dynamicImports ?? []));
   }
   return [...entries].map((entryName) => manifest[entryName]);
 }
@@ -99,11 +106,26 @@ function manifestEntryName(manifest, sourcePath, chunkName) {
 const assets = listAssets();
 const manifest = readManifest();
 const homeEntry = manifest["src/pages/HomePage.tsx"];
-const initialEntries = staticManifestEntries(manifest, "index.html");
-const homeEntries = homeEntry ? staticManifestEntries(manifest, "src/pages/HomePage.tsx") : [];
+const initialEntries = manifestEntries(manifest, "index.html");
+const homeEntries = homeEntry ? manifestEntries(manifest, "src/pages/HomePage.tsx") : [];
 const jsAssets = assets.filter((asset) => asset.name.endsWith(".js"));
 const cssAssets = assets.filter((asset) => asset.name.endsWith(".css"));
-const mainJs = jsAssets.find((asset) => asset.name.startsWith("index-"));
+const mainJs = jsAssets.find((asset) => asset.name === assetName(manifest["index.html"].file));
+// Attribute only editor-exclusive output to the second HTML entry. Shared
+// dependencies, app lazy routes and unreferenced JS still count against core.
+const appFiles = new Set(manifestEntries(manifest, "index.html", true).map((entry) => entry.file));
+const editorFiles = new Set(
+  (manifest["cutia-editor.html"] ? manifestEntries(manifest, "cutia-editor.html", true) : [])
+    .filter((entry) => !appFiles.has(entry.file))
+    .map((entry) => assetName(entry.file)),
+);
+const editorJs = jsAssets.filter((asset) => editorFiles.has(asset.name));
+const editorJsBytes = editorJs.reduce((sum, asset) => sum + asset.size, 0);
+const chatEntry = "src/features/agent-canvas/chat/AgentCanvasChatPanel.tsx";
+const chat = manifest[chatEntry];
+const chatJs = chat && jsAssets.find((asset) => asset.name === assetName(chat.file));
+const chatIsLazy = chat?.isDynamicEntry && appFiles.has(chat.file)
+  && !Object.values(manifest).some((entry) => entry.imports?.includes(chatEntry));
 const agentCanvasRouteJs = jsAssets.find((asset) => asset.name.startsWith("WorkflowPage-"));
 const agentCanvasRouteCss = cssAssets.find((asset) => asset.name.startsWith("WorkflowPage-"));
 const vendorReactFlowJs = jsAssets.find((asset) => asset.name.startsWith("vendor-react-flow-"));
@@ -114,6 +136,8 @@ const featureJsAssets = [
   agentCanvasRouteJs,
   vendorReactFlowJs,
   assetViewerJs,
+  ...editorJs,
+  chatIsLazy && chatJs,
 ].filter(Boolean);
 const featureJsNames = new Set(featureJsAssets.map((asset) => asset.name));
 const initialNames = new Set(initialEntries.map((entry) => assetName(entry.file)));
@@ -139,7 +163,7 @@ const agentCanvasEntryName = manifestEntryName(
 );
 const agentCanvasEntry = manifest[agentCanvasEntryName];
 const agentCanvasStaticFiles = agentCanvasEntry
-  ? new Set(staticManifestEntries(manifest, agentCanvasEntryName).map((entry) => assetName(entry.file)))
+  ? new Set(manifestEntries(manifest, agentCanvasEntryName).map((entry) => assetName(entry.file)))
   : new Set();
 
 console.log("Bundle budget report");
@@ -147,12 +171,25 @@ for (const asset of assets.sort((a, b) => b.size - a.size)) {
   console.log(`- ${asset.name}: ${bytes(asset.size)}`);
 }
 console.log(`- core JS total: ${bytes(coreJsBytes)}`);
+console.log(`- editor-exclusive JS total: ${bytes(editorJsBytes)}`);
+console.log(`- lazy chat JS: ${bytes(chatJs?.size ?? 0)}`);
 console.log(`- all JS total: ${bytes(totalJs)}`);
 console.log(`- core CSS total: ${bytes(coreCssBytes)}`);
 console.log(`- Home route CSS total: ${bytes(homeRouteCssBytes)}`);
 console.log(`- all CSS total: ${bytes(totalCss)}`);
 
 const failures = [];
+if (editorJsBytes > MAX_EDITOR_JS_BYTES) {
+  failures.push(`editor JS is ${bytes(editorJsBytes)}, expected <= ${bytes(MAX_EDITOR_JS_BYTES)}`);
+}
+if ((agentCanvasEntry && !chat) || (chat && (!chatJs || !chatIsLazy))) {
+  failures.push("Agent Canvas chat must stay a lazy application chunk");
+} else if (chatJs && chatJs.size > MAX_CHAT_JS_BYTES) {
+  failures.push(`chat JS is ${bytes(chatJs.size)}, expected <= ${bytes(MAX_CHAT_JS_BYTES)}`);
+}
+if (totalJs > MAX_ALL_JS_BYTES) {
+  failures.push(`all JS is ${bytes(totalJs)}, expected <= ${bytes(MAX_ALL_JS_BYTES)}`);
+}
 if (mainJs && mainJs.size > MAX_MAIN_JS_BYTES) {
   failures.push(`main JS ${mainJs.name} is ${bytes(mainJs.size)}, expected <= ${bytes(MAX_MAIN_JS_BYTES)}`);
 }

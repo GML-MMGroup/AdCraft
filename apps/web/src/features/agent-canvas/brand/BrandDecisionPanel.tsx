@@ -1,3 +1,4 @@
+import "../../../styles/brand-chinese-font.css";
 import { useTranslation } from "../../../i18n/useTranslation";
 import type { UiMessageKey } from "../../../i18n/uiMessages";
 import { BrandDecisionContent } from "./BrandDecisionContent.tsx";

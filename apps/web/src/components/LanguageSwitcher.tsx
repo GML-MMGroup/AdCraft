@@ -1,3 +1,4 @@
+import "../styles/language-switcher.css";
 import { useLocale } from "../i18n/locale.tsx";
 
 export function LanguageSwitcher() {

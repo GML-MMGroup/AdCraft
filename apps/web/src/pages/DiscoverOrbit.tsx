@@ -1,3 +1,4 @@
+import "./discover-orbit.css";
 import { useReducedMotion } from "./useReducedMotion";
 import {
   useEffect,
