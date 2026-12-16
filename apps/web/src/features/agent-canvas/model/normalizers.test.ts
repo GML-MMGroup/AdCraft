@@ -3773,6 +3773,19 @@ describe("Agent Canvas normalizers", () => {
     expect(timeline.presentation_items).toBeNull();
   });
 
+  it("keeps versioned references and ignores incomplete snapshots in message history", () => {
+    const ref = { node_id: "n", asset_id: "a", version_id: "v1", media_type: "audio", label: "Sound" };
+    const timeline = normalizeAgentCanvasChatTimelineV2({
+      workflow_id: "workflow-1", conversation_id: "conversation-1", next_cursor: 1,
+      items: [{
+        entry_id: "entry-1", workflow_id: "workflow-1", conversation_id: "conversation-1", sequence_no: 1,
+        entry_type: "message", speaker: "user", content: "Use @Sound",
+        metadata: { media_references: [ref, null, { ...ref, version_id: "" }] }, created_at: "2026-08-29T00:00:18Z",
+      }],
+    });
+    expect(timeline.items[0]).toMatchObject({ metadata: { media_references: [ref] } });
+  });
+
   it("preserves structured guided answer metadata in the chat message projection", () => {
     const timeline = normalizeAgentCanvasChatTimelineV2({
       workflow_id: "workflow-1",

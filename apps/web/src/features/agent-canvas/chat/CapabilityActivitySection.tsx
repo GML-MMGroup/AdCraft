@@ -15,6 +15,7 @@ import {
   failureUserAction,
 } from "./actionableFailure.ts";
 import { resolveAgentRoleMotionState } from "./agent-role-animation/resolveAgentRoleMotionState.ts";
+import { turnMediaReferenceMessage } from "./conversationRecovery.ts";
 import { capabilityDisplayName } from "./capabilityDisplayName.ts";
 
 const SCRIPT_COMPLETION_MESSAGES: Record<string, UiMessageKey> = {
@@ -127,10 +128,11 @@ export function CapabilityActivityRow({
     : capabilityDisplayName(activity.capability_id, displayName, locale);
   const [technicalDetailsOpen, setTechnicalDetailsOpen] = useState(false);
   const actionableFailure = activityActionableFailure(activity, turn);
-  const retryable = canRetryFailureInScope(actionableFailure, "turn");
+  const mediaMessage = activity.status === "failed" ? turnMediaReferenceMessage(turn, activity.error_code) : null;
+  const retryable = !mediaMessage && canRetryFailureInScope(actionableFailure, "turn");
   const canRevise = failureUserAction(actionableFailure) === "revise";
-  const errorCode = turn?.operation_failure?.code ?? activity.error_code;
-  const errorMessage = turn?.operation_failure?.message ?? activity.message;
+  const errorCode = turn?.operation_failure?.code ?? activity.error_code ?? (mediaMessage ? turn?.error_code : null);
+  const errorMessage = turn?.operation_failure?.message ?? activity.message ?? (mediaMessage ? turn?.error_message : null);
   const stage = activityStageLabel(activity, turn, retrying);
   const stageLabel = completionMessage ? null : t(stage);
   const duration = formatActivityDuration(activity.elapsed_ms);
@@ -195,10 +197,10 @@ export function CapabilityActivityRow({
       ) : renderHeader(name)}
       {hasActivityContent ? (
         <div className="agent-chat__activity-content">
-          {body ? <p>{body}</p> : null}
+          {body && !mediaMessage ? <p>{body}</p> : null}
           {activity.status === "failed" ? (
             <>
-              <small>This step could not be completed.</small>
+              <small>{mediaMessage ? t(mediaMessage) : "This step could not be completed."}</small>
               {technicalFailure ? (
                 <details open={technicalDetailsOpen}>
                   <summary
@@ -207,7 +209,7 @@ export function CapabilityActivityRow({
                       setTechnicalDetailsOpen((current) => !current);
                     }}
                   >
-                    Technical details
+                    {t("Technical details")}
                   </summary>
                   {technicalDetailsOpen ? <code>{technicalFailure}</code> : null}
                 </details>

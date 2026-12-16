@@ -6,6 +6,7 @@ import { canvasConnectionColor } from "./canvas/connection-effects/connectionCol
 import { PrimaryNavigation } from "../../components/Layout";
 import { WorkflowAssetLibraryPreview } from "./assets/WorkflowAssetLibraryPreview";
 import { ResizableBrandPanel } from "./brand/ResizableBrandPanel";
+import type { ComposerDrop, DragImage } from "./chat/useMediaMentions.ts";
 import { useToolbarHover } from "./useToolbarHover";
 import { useModeLaunch } from "../mode-selection/ModeLaunchContext";
 import {
@@ -186,6 +187,10 @@ const VideoRemakeDialog = lazy(() => import("./remake/VideoRemakeDialog").then(m
 const AgentAssetBrowser = lazy(() => import("./assets/AgentAssetBrowser.tsx").then((module) => ({
   default: module.AgentAssetBrowser,
 })));
+function dragPoint(event: MouseEvent | TouchEvent) {
+  return "changedTouches" in event ? event.changedTouches[0] ?? null : event;
+}
+
 const AgentCanvasChatPanel = lazy(() => import("./chat/AgentCanvasChatPanel.tsx").then((module) => ({
   default: module.AgentCanvasChatPanel,
 })));
@@ -413,6 +418,8 @@ export function AgentCanvasPage() {
   const previewPrefetchRef = useRef<CanvasPreviewPrefetchHandle | null>(null);
   const activeWorkflowIdRef = useRef(workflow?.workflow_id ?? "no-workflow");
   const workflowNodesRef = useRef(workflow?.nodes ?? []);
+  const composerDropRef = useRef<ComposerDrop>(null);
+  const draggedImageRef = useRef<DragImage | null>(null);
   const dragStartPositionsRef = useRef<CanvasLayoutPositionV2[]>([]);
   const canonicalNodesRef = useRef<readonly AgentCanvasFlowNode[]>([]);
   const visibleCanonicalNodesRef = useRef<readonly AgentCanvasFlowNode[]>([]);
@@ -996,6 +1003,8 @@ export function AgentCanvasPage() {
   }, [presentedNodes, setNodes]);
 
   const cancelActiveNodeDrag = useCallback(() => {
+    if (draggedImageRef.current) composerDropRef.current?.hover(null, draggedImageRef.current);
+    draggedImageRef.current = null;
     endCanvasInteraction("node-drag");
     setDragEdgeProjection(null);
     if (pendingDragNodeFrameRef.current !== null) {
@@ -1748,6 +1757,11 @@ export function AgentCanvasPage() {
               node.id,
               ...draggedNodes.map((item) => item.id),
             ]);
+            const source = draggedNodeIds.size === 1 && workflow.nodes.find(item => item.node_id === node.id);
+            draggedImageRef.current = source && source.node_type === "image" && source.output_asset_id
+              ? { workflowId: workflow.workflow_id, nodeId: source.node_id,
+                assetId: source.output_asset_id, versionId: source.output_asset_version_id }
+              : null;
             dragStartPositionsRef.current = workflow.nodes
               .filter((item) => draggedNodeIds.has(item.node_id))
               .map((item) => ({ node_id: item.node_id, ...item.position }));
@@ -1770,7 +1784,19 @@ export function AgentCanvasPage() {
               setDragEdgeProjection(null);
             }
           }}
-          onNodeDragStop={(_event, node, draggedNodes) => {
+          onNodeDrag={event => {
+            if (draggedImageRef.current) composerDropRef.current?.hover(dragPoint(event), draggedImageRef.current);
+          }}
+          onNodeDragStop={(event, node, draggedNodes) => {
+            const image = draggedImageRef.current;
+            draggedImageRef.current = null;
+            if (image && composerDropRef.current?.hover(dragPoint(event), image)) {
+              cancelActiveNodeDrag();
+              dragCancellationPendingRef.current = false;
+              previewPrefetchRef.current?.setPaused(false);
+              composerDropRef.current.drop(image);
+              return;
+            }
             endCanvasInteraction("node-drag");
             previewPrefetchRef.current?.setPaused(false);
             setDragEdgeProjection(null);
@@ -2000,6 +2026,8 @@ export function AgentCanvasPage() {
 
       <Suspense fallback={null}>
         <AgentCanvasChatPanel
+          key={workflow.workflow_id}
+          composerDropRef={composerDropRef}
           workflow={workflow}
           runtime={live.state.runtime}
           chatRevision={live.state.chatRevision}

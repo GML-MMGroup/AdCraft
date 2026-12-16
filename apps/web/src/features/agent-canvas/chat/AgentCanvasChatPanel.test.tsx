@@ -206,8 +206,64 @@ describe("chat composer textarea", () => {
   });
 });
 
+function referenceWorkflow() {
+  const id = roleMotionWorkflow.workflow_id;
+  return {
+    ...roleMotionWorkflow,
+    nodes: [{ workflow_id: id, node_id: "shot", node_type: "image", title: "Closeup", status: "ready",
+      creative_role: "storyboard_sequence", metadata: { sequence_index: 2 }, output_asset_id: "a", output_asset_version_id: "v3" }],
+    assets: [{ workflow_id: id, status: "ready", asset_id: "a", version_id: "v3", media_type: "image", display_name: "Shot image" }],
+  } as AgentCanvasWorkflowV2;
+}
+
 describe("AgentCanvasChatPanel optimistic composer", () => {
   afterEach(cleanup);
+
+  it("rejects a versionless image captured before its output became available", () => {
+    panelMocks.useAgentCanvasChat.mockReturnValue(mockChatResult());
+    const workflow = referenceWorkflow();
+    const composerDropRef = { current: null as import("./useMediaMentions.ts").ComposerDrop | null };
+    render(<AgentCanvasChatPanel workflow={workflow} chatRevision={0} chatEvents={[]} onFocusNode={vi.fn()}
+      composerDropRef={composerDropRef} />);
+    const input = screen.getByRole("textbox", { name: "Message AdCraft Video Agent" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "Keep this" } });
+    act(() => composerDropRef.current!.drop({ workflowId: workflow.workflow_id, nodeId: "shot", assetId: "a", versionId: null }));
+    expect(input.value).toBe("Keep this");
+    expect(screen.getByText(/This media changed/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Remove reference/ })).toBeNull();
+  });
+
+  it("confirms an inline reference after IME input and keeps it until acceptance", async () => {
+    const chat = mockChatResult();
+    panelMocks.useAgentCanvasChat.mockReturnValue(chat);
+    const workflow = referenceWorkflow();
+    const props = { workflow, chatRevision: 0, chatEvents: [], onFocusNode: vi.fn() };
+    const { rerender } = render(<AgentCanvasChatPanel {...props} />);
+    const input = screen.getByRole("textbox", { name: "Message AdCraft Video Agent" }) as HTMLTextAreaElement;
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: "参考@分镜图2" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(chat.actions.submit).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+    expect(screen.getByRole("option").getAttribute("data-node-id")).toBe("shot");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("参考 @Storyboard image 2 ");
+    chat.actions.submit.mockResolvedValue(false);
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(chat.actions.submit).toHaveBeenCalledWith(expect.objectContaining({
+      mentionedNodeIds: ["shot"], mentionedImageAssetIds: [],
+      mediaReferences: [{ node_id: "shot", asset_id: "a", version_id: "v3", media_type: "image", label: "Storyboard image 2" }],
+    }));
+    expect(input.value).toBe("参考 @Storyboard image 2 ");
+    rerender(<AgentCanvasChatPanel {...props} workflow={{ ...workflow, assets: [] }} />);
+    expect(screen.getByText(/This media changed/)).toBeTruthy();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(chat.actions.submit).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: /Remove reference/ }));
+    expect(input.value.trim()).toBe("参考");
+    rerender(<AgentCanvasChatPanel {...props} workflow={{ ...workflow, workflow_id: "other" }} />);
+    expect(input.value).toBe("");
+  });
 
   function renderPendingSubmission(retry = false) {
     const chat = mockChatResult();
@@ -2171,7 +2227,7 @@ describe("AgentCanvasChatPanel Style integration", () => {
     const panelSource = readFileSync(panelPath, "utf8");
     const timelineShellIndex = panelSource.indexOf('<div className="agent-chat__timeline-shell">');
     const overlayInteractionIndex = panelSource.indexOf('agent-chat__current-interaction--overlay');
-    const composerIndex = panelSource.indexOf('<div className="agent-chat__composer">');
+    const composerIndex = panelSource.indexOf('<div ref={mentions.composer}');
 
     expect(overlayInteractionIndex).toBeGreaterThan(timelineShellIndex);
     expect(composerIndex).toBeGreaterThan(overlayInteractionIndex);
@@ -2511,6 +2567,46 @@ describe("AgentCanvasChatPanel decision dock overlay", () => {
       allowed_actions: ["select", "custom"],
     };
   }
+
+  it.each(["world_setting", "brand_hypothesis"])("isolates a pending media draft while %s takes over the composer", async capability => {
+    const chat = mockChatResult();
+    const props = { workflow: referenceWorkflow(), chatRevision: 0, chatEvents: [], onFocusNode: vi.fn() };
+    const state = {
+      ...chat.state, composerRecovery: { scope: "composer", title: "Failed", message: "Try again", action: "retry" },
+      failedDraft: { text: "Use @Storyboard image 2", mediaReferences: [{}] },
+    };
+    panelMocks.useAgentCanvasChat.mockReturnValue({ ...chat, state });
+    const { rerender } = render(<AgentCanvasChatPanel {...props} />);
+    const input = screen.getByRole("textbox", { name: "Message AdCraft Video Agent" }) as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "Use @分镜图2" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toBe("Use @Storyboard image 2 ");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+
+    const interaction = directionInteraction();
+    if (interaction.content.content_kind !== "concept_choice") throw new Error("Expected directions");
+    interaction.content = { ...interaction.content, capability_id: capability };
+    panelMocks.useAgentCanvasChat.mockReturnValue({ ...chat, state: { ...state, guidedInteraction: interaction } });
+    rerender(<AgentCanvasChatPanel {...props} />);
+    expect(input.value).toBe("");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove reference/ })).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(chat.actions.submitGuidedInteraction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("radio", { name: /Quiet world/ }));
+    fireEvent.change(input, { target: { value: "New direction" } });
+    chat.actions.submitGuidedInteraction.mockResolvedValue(true);
+    await act(async () => { fireEvent.keyDown(input, { key: "Enter" }); });
+    expect(chat.actions.submitGuidedInteraction).toHaveBeenCalledWith(interaction,
+      expect.objectContaining({ custom_text: "New direction" }));
+    expect(chat.actions.submit).not.toHaveBeenCalled();
+
+    panelMocks.useAgentCanvasChat.mockReturnValue({ ...chat, state });
+    rerender(<AgentCanvasChatPanel {...props} />);
+    expect(input.value).toBe("Use @Storyboard image 2 ");
+    expect(screen.getByRole("button", { name: /Remove reference/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  });
 
   function submitDirection() {
     fireEvent.click(screen.getByRole("radio", { name: /Quiet world/ }));

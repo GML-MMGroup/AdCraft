@@ -2939,11 +2939,12 @@ button.agent-chat__node-links--related:hover {
 .agent-chat__mention-menu {
   position: absolute;
   right: 0;
-  bottom: 116px;
+  bottom: calc(100% + 6px);
+  z-index: 3;
   left: 0;
   display: grid;
-  max-height: 300px;
-  grid-template-columns: 1fr 1fr;
+  max-height: min(40vh, 300px);
+  grid-template-columns: minmax(0, 1fr);
   overflow: auto;
   border: 1px solid var(--agent-chat-border);
   border-radius: 8px;
@@ -2974,8 +2975,8 @@ button.agent-chat__node-links--related:hover {
 .agent-chat__mention-menu button {
   display: grid;
   width: 100%;
-  grid-template-columns: 18px 1fr;
-  gap: 1px 6px;
+  grid-template-columns: 34px minmax(0, 1fr);
+  gap: 1px 8px;
   align-items: center;
   padding: 6px;
   border: 0;
@@ -2988,6 +2989,82 @@ button.agent-chat__node-links--related:hover {
 .agent-chat__mention-menu button:hover,
 .agent-chat__mention-menu button.is-selected {
   background: var(--agent-chat-raised);
+}
+
+.agent-chat__mention-menu img,
+.agent-chat__reference img {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 5px;
+  grid-row: span 2;
+}
+
+.agent-chat__references {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  max-height: 104px;
+  overflow-y: auto;
+  max-width: 100%;
+  padding-bottom: 5px;
+}
+
+.agent-chat__reference {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 100%;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--agent-chat-border);
+  font-size: 12px;
+}
+
+.agent-chat__reference span,
+.agent-chat__reference small {
+  display: block;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-chat__reference small {
+  color: var(--agent-chat-muted);
+  font-size: 10px;
+}
+
+.agent-chat__reference button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.agent-chat__reference svg {
+  width: 14px;
+  height: 14px;
+}
+
+.agent-chat__composer.is-drop-target {
+  outline: 2px solid var(--agent-chat-accent, #4a7ff7);
+}
+
+.agent-chat__drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  background: var(--agent-chat-panel);
+  border-radius: inherit;
+  font-size: 13px;
+  pointer-events: none;
 }
 
 .agent-chat__mention-menu svg {

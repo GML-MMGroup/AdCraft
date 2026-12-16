@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { LanguageSwitcher } from "../../../components/LanguageSwitcher.tsx";
 import { LocaleProvider } from "../../../i18n/locale.tsx";
-import type { AgentCapabilityIdV2, ChatCapabilityActivityV2 } from "../../../types-v2.ts";
+import { FailedTurnBubble } from "./FailedTurnBubble.tsx";
+import type { AgentCanvasChatTurnV2, AgentCapabilityIdV2, ChatCapabilityActivityV2 } from "../../../types-v2.ts";
 import { CapabilityActivityRow } from "./CapabilityActivitySection.tsx";
 
 const roles: Array<[AgentCapabilityIdV2, string, string]> = [
@@ -32,6 +33,46 @@ function activity(id: AgentCapabilityIdV2, name: string, body: string): ChatCapa
 afterEach(() => {
   cleanup();
   localStorage.removeItem("adcraft.locale");
+});
+
+describe("media reference errors after submission", () => {
+  it.each([
+    ["capability_reference_plan_invalid", "Remove media that this task cannot use", "请移除当前任务不支持的素材"],
+    ["guided_reference_model_incompatible", "Select fewer items or switch models", "减少引用数量或更换模型"],
+    ["media_reference_stale", "Select it again", "请重新选择"],
+    ["proposal_reference_revision_stale", "Select it again", "请重新选择"],
+  ])("localizes %s in failed replies and activities", (code, english, chinese) => {
+    const turn = {
+      request: { media_references: [{ media_type: "image" }] }, error_code: code,
+      error_message: "Technical failure", status: "failed",
+    } as AgentCanvasChatTurnV2;
+    render(<LocaleProvider initialLocale="en-US">
+      <LanguageSwitcher />
+      <FailedTurnBubble turn={turn} retrying={false} onRetry={() => {}} />
+      <CapabilityActivityRow compact turn={{ ...turn, error_code: null }}
+        activity={{ ...activity("bgm_direction", "BGM Director", "Technical failure"), status: "failed", error_code: code }} />
+    </LocaleProvider>);
+    for (const role of ["alert", "status"]) expect(screen.getByRole(role).textContent).toContain(english);
+    expect(screen.queryByText("Technical failure")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "切换到中文" }));
+    for (const role of ["alert", "status"]) expect(screen.getByRole(role).textContent).toContain(chinese);
+    fireEvent.click(screen.getByText("技术详情"));
+    expect(screen.getByRole("status").textContent).toContain(code);
+  });
+
+  it("leaves automatic reference planning failures alone", () => {
+    const turn = {
+      request: {}, error_code: "capability_reference_plan_invalid", error_message: "No automatic plan",
+    } as AgentCanvasChatTurnV2;
+    render(<>
+      <FailedTurnBubble turn={turn} retrying={false} onRetry={() => {}} />
+      <CapabilityActivityRow compact turn={turn}
+        activity={{ ...activity("bgm_direction", "BGM Director", "Plan failed"), status: "failed", error_code: turn.error_code }} />
+    </>);
+    expect(screen.getByText("No automatic plan")).toBeTruthy();
+    expect(screen.getByText("Plan failed")).toBeTruthy();
+    expect(screen.getByText("This step could not be completed.")).toBeTruthy();
+  });
 });
 
 describe("capability work status", () => {

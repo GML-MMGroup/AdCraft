@@ -298,7 +298,22 @@ class CapabilityDispatchService:
                         turn_kind="capability",
                         status="queued",
                         request_json=json.dumps(
-                            {"schema_version": "1", "envelope_id": envelope_id},
+                            {
+                                "schema_version": "1",
+                                "envelope_id": envelope_id,
+                                **(
+                                    {
+                                        key: source_turn.request.get(key, [])
+                                        for key in (
+                                            "media_references",
+                                            "mentioned_node_ids",
+                                            "mentioned_image_asset_ids",
+                                        )
+                                    }
+                                    if source_turn.request.get("media_references")
+                                    else {}
+                                ),
+                            },
                             separators=(",", ":"),
                             sort_keys=True,
                         ),

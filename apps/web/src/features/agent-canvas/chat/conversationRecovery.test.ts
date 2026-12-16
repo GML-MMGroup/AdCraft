@@ -20,6 +20,15 @@ it("classifies Brand context changes as authority conflicts", () => {
 });
 
 describe("conversationRecoveryFromError", () => {
+  it.each([
+    [409, "media_reference_stale", "Select it again"],
+    [422, "media_reference_invalid", "Remove duplicate or invalid references"],
+    [422, "guided_reference_model_incompatible", "This model cannot use"],
+  ] as const)("requires correcting a %s %s selection before retrying", (status, code, copy) => {
+    expect(conversationRecoveryFromError("composer", apiError(status, code, "Rejected"), { retryable: true }))
+      .toMatchObject({ action: "none", message: expect.stringContaining(copy) });
+  });
+
   it("keeps message-send failures concise while preserving exact technical detail", () => {
     const recovery = conversationRecoveryFromError(
       "composer",

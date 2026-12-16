@@ -18,6 +18,7 @@ from app.persistence.agent_canvas_operation_envelope_repository import (
     AgentCanvasOperationEnvelopeRepository,
 )
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
+from app.schemas.agent_canvas_conversation import ChatMediaReferenceV2
 from app.persistence.agent_canvas_requirement_repository import (
     AgentCanvasRequirementRepository,
 )
@@ -565,6 +566,10 @@ class DurableNextActionExecutionService:
                 capability_id=command.command.capability_id,
                 objective=command.command.objective or envelope.objective,
                 explicit_node_ids=tuple(source_turn.request.get("mentioned_node_ids") or ()),
+                media_references=tuple(
+                    ChatMediaReferenceV2.model_validate(ref)
+                    for ref in source_turn.request.get("media_references") or ()
+                ),
                 explicit_image_asset_ids=tuple(
                     source_turn.request.get("mentioned_image_asset_ids") or ()
                 ),
@@ -827,6 +832,10 @@ class DurableNextActionExecutionService:
             capability_id=envelope.capability_id,
             objective=envelope.objective,
             explicit_node_ids=tuple(source_turn.request.get("mentioned_node_ids") or ()),
+            media_references=tuple(
+                ChatMediaReferenceV2.model_validate(ref)
+                for ref in source_turn.request.get("media_references") or ()
+            ),
             explicit_image_asset_ids=tuple(
                 source_turn.request.get("mentioned_image_asset_ids") or ()
             ),
