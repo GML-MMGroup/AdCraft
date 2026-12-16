@@ -31,6 +31,7 @@ import { AgentCanvasAudioPlayer } from "./AgentCanvasAudioPlayer.tsx";
 import { AgentCanvasMediaGenerationLoader } from "./AgentCanvasMediaGenerationLoader.tsx";
 import { AgentCanvasNodeContent } from "./AgentCanvasNodeContent.tsx";
 import { AgentCanvasNodeHeader } from "./AgentCanvasNodeHeader.tsx";
+import { VideoGenerationStatus } from "./VideoGenerationStatus.tsx";
 import { CanvasVideoPreview } from "./CanvasVideoPreview.tsx";
 import { EditingNodeSurface } from "./EditingNodeSurface.tsx";
 import { canvasNodeDisplayName } from "./canvasNodeDisplayName.ts";
@@ -79,6 +80,12 @@ export interface AgentCanvasNodeCallbacks {
   renderWorkbench?: (node: CanvasNodeV2, runtime: NodeRuntimeV2 | null) => ReactNode;
 }
 
+export interface VideoSubmission {
+  startedAt: number;
+  phase: "submitting" | "accepted" | "rejected";
+  endedAt?: number;
+}
+
 export interface AgentCanvasNodeData extends Record<string, unknown>, AgentCanvasNodeCallbacks {
   node: CanvasNodeV2;
   asset?: ProjectAssetSummaryV2 | null;
@@ -86,6 +93,7 @@ export interface AgentCanvasNodeData extends Record<string, unknown>, AgentCanva
   workbenchActive?: boolean;
   readOnlyReference?: boolean;
   runPending?: boolean;
+  videoSubmission?: VideoSubmission;
   disabled?: boolean;
   showInputHandle?: boolean;
   showOutputHandle?: boolean;
@@ -107,6 +115,7 @@ interface AgentCanvasNodeCardProps extends AgentCanvasNodeCallbacks {
   runtime?: NodeRuntimeV2 | null;
   selected?: boolean;
   runPending?: boolean;
+  videoSubmission?: VideoSubmission;
   disabled?: boolean;
   onMediaDimensionsResolved?: (dimensions: { width: number; height: number }) => void;
   onScriptContentHeightResolved?: (height: number) => void;
@@ -227,6 +236,7 @@ export function AgentCanvasNodeCard({
   asset,
   selected = false,
   runPending = false,
+  videoSubmission,
   onOpenVideoPreview,
   onOpenEditing,
   onMediaDimensionsResolved,
@@ -235,9 +245,12 @@ export function AgentCanvasNodeCard({
 }: AgentCanvasNodeCardProps) {
   const t = useTranslation();
   const activity = nodeRunActivity(node);
-  const status = runPending || activity ? "working" : node.status;
+  const video = node.node_type === "video" && node.execution_mode !== "source_only";
+  const pending = runPending && !(video && videoSubmission?.phase === "rejected");
+  const status = pending || activity ? "working" : node.status;
   const activityLabel = activity === "queued" ? t("Queued")
-    : activity === "waiting" ? t("Waiting to generate") : undefined;
+    : activity === "waiting" ? t("Waiting to generate")
+    : video && !activity && pending ? t(videoSubmission?.phase === "accepted" ? "Queued" : "Submitting") : undefined;
   const previousNodeRef = useRef({
     nodeId: node.node_id, status, canonicalWorking: node.status === "working",
     outputAssetId: node.output_asset_id, outputVersionId: node.output_asset_version_id,
@@ -297,7 +310,7 @@ export function AgentCanvasNodeCard({
       data-node-status={status}
       aria-label={`${label} node, ${activityLabel ?? NODE_STATUS_LABELS[status]}`}
     >
-      <AgentCanvasNodeHeader node={node} status={status} dimensions={resolvedMediaDimensions} activityLabel={activityLabel} />
+      <AgentCanvasNodeHeader node={node} status={status} dimensions={resolvedMediaDimensions} activityLabel={video ? undefined : activityLabel} />
       <div className="agent-canvas-node__surface">
         {(!generatingMediaType || hasPriorMediaOutput) ? (
           <NodeSurface
@@ -317,7 +330,7 @@ export function AgentCanvasNodeCard({
             mediaType={generatingMediaType}
             nodeId={node.node_id}
             overMedia={hasPriorMediaOutput}
-            statusLabel={activityLabel}
+            statusLabel={activityLabel ?? (video ? t("Generating video") : undefined)}
           />
         ) : status === "working" && node.node_type !== "audio" ? (
           <div className="agent-canvas-node__working" aria-label={`${node.node_type} node is working`}>
@@ -325,6 +338,10 @@ export function AgentCanvasNodeCard({
             <span className="agent-canvas-node__working-sheen" aria-hidden="true" />
           </div>
         ) : null}
+        {video && (
+          <VideoGenerationStatus node={node} activity={activity} pending={pending}
+            submission={videoSubmission} revealed={Boolean(generationRevealToken)} />
+        )}
       </div>
 
       {usedDeterministicFallback ? (
@@ -421,6 +438,7 @@ function AgentCanvasNodeRendererComponent({
         asset={data.asset}
         runtime={data.runtime}
         runPending={data.runPending}
+        videoSubmission={data.videoSubmission}
         selected={selected}
         onOpenVideoPreview={data.onOpenVideoPreview}
         onOpenEditing={data.onOpenEditing}

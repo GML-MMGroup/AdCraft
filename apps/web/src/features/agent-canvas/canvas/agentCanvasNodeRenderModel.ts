@@ -55,6 +55,7 @@ export function areAgentCanvasNodePropsEqual(
     && previousData.node.output_asset_id === nextData.node.output_asset_id
     && previousData.node.output_asset_version_id === nextData.node.output_asset_version_id
     && previousData.node.latest_attempt?.execution_id === nextData.node.latest_attempt?.execution_id
+    && previousData.node.latest_attempt?.created_at === nextData.node.latest_attempt?.created_at
     && previousData.node.latest_attempt?.status === nextData.node.latest_attempt?.status
     && previousData.node.latest_attempt?.updated_at === nextData.node.latest_attempt?.updated_at
     && previousData.node.latest_attempt?.error?.code === nextData.node.latest_attempt?.error?.code
@@ -76,6 +77,9 @@ export function areAgentCanvasNodePropsEqual(
     && previous.isConnectable === next.isConnectable
     && sameNode
     && previousData.runPending === nextData.runPending
+    && previousData.videoSubmission?.phase === nextData.videoSubmission?.phase
+    && previousData.videoSubmission?.startedAt === nextData.videoSubmission?.startedAt
+    && previousData.videoSubmission?.endedAt === nextData.videoSubmission?.endedAt
     && sameAgentCanvasAssetPresentation(previousData.asset, nextData.asset)
     && sameRuntime
     && sameWorkbench

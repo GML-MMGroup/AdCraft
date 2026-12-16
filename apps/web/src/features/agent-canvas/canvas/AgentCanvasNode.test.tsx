@@ -20,6 +20,7 @@ import {
 } from "./AgentCanvasNode.tsx";
 import { mediaGenerationLoaderDelays } from "./AgentCanvasMediaGenerationLoader.tsx";
 import { areAgentCanvasNodePropsEqual } from "./agentCanvasNodeRenderModel.ts";
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import { creativeRoleDisplayName } from "./creativeRoleDisplayName.ts";
 
 const updateNodeInternals = vi.hoisted(() => vi.fn());
@@ -133,6 +134,99 @@ afterEach(() => {
   ensureVideoPosterFromElement.mockReset();
   requestNativeVideoFirstFrame.mockReset();
   vi.useRealTimers();
+});
+
+describe("Video generation feedback", () => {
+  const node = makeNode("video", "ready");
+  const attempt = {
+    execution_id: "run", member_id: "member", run_intent_snapshot_id: null, error: null,
+    created_at: node.created_at, updated_at: "2026-07-28T09:01:03Z",
+  };
+  const start = Date.parse(attempt.created_at);
+
+  it("shows local submission, queue and rejection over an existing result without claiming a new generation", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+    const original = { ...node, latest_attempt: { ...attempt, status: "succeeded" as const } };
+    const view = render(<AgentCanvasNodeCard node={original} runPending videoSubmission={{ phase: "submitting", startedAt: start }} />);
+    expect(screen.getByText("Submitting")).toBeTruthy();
+    expect(screen.queryByText("Video generation complete")).toBeNull();
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(screen.getByText("Elapsed 00:03")).toBeTruthy();
+    view.rerender(<AgentCanvasNodeCard node={original} runPending videoSubmission={{ phase: "accepted", startedAt: start }} />);
+    expect(screen.getByText("Queued")).toBeTruthy();
+    expect(screen.queryByText("Generating video")).toBeNull();
+    view.rerender(<AgentCanvasNodeCard node={original} videoSubmission={{ phase: "rejected", startedAt: start, endedAt: start + 4000 }} />);
+    act(() => { vi.advanceTimersByTime(10000); });
+    expect(screen.getByText("Video submission failed")).toBeTruthy();
+    expect(screen.getByText("Elapsed 00:04")).toBeTruthy();
+    expect(view.container.querySelector(".agent-canvas-node__working")).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("follows the persisted attempt through execution, freezes on success and restores the same elapsed time", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start + 10000);
+    const view = render(<AgentCanvasNodeCard node={{ ...node, latest_attempt: { ...attempt, status: "running" } }}
+      runPending videoSubmission={{ phase: "accepted", startedAt: start - 5000 }} />);
+    expect(screen.getByText("Generating video")).toBeTruthy();
+    expect(screen.getByText("Elapsed 00:10")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(2000); });
+    expect(screen.getByText("Elapsed 00:12")).toBeTruthy();
+    const finished = <AgentCanvasNodeCard node={{ ...node, latest_attempt: { ...attempt, status: "succeeded" } }} />;
+    view.rerender(finished);
+    expect(screen.getByText("Video generation complete")).toBeTruthy();
+    expect(screen.getByText("Elapsed 01:03")).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+    view.unmount();
+    act(() => { vi.advanceTimersByTime(600000); });
+    render(finished);
+    expect(screen.getByText("Elapsed 01:03")).toBeTruthy();
+  });
+
+  it("keeps playback available after failed regeneration and never renders provider details", () => {
+    render(<LocaleProvider initialLocale="zh-CN"><AgentCanvasNodeCard node={{ ...node,
+      latest_attempt: { ...attempt, status: "failed", error: { code: "internal", message: "secret response", retryable: false } },
+    }} asset={makeAsset("video")} onOpenVideoPreview={vi.fn()} /></LocaleProvider>);
+    expect(screen.getByText("视频生成失败")).toBeTruthy();
+    expect(screen.getByText("已用时 01:03")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Play video output" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("secret response");
+  });
+
+  it.each([
+    ["cancelled", "Video generation cancelled"],
+    ["blocked", "Video generation blocked"],
+    ["skipped_dependency", "Video generation blocked"],
+  ] as const)("stops the %s clock before a new run begins", (status, label) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start + 4_000_000);
+    const view = render(<AgentCanvasNodeCard node={{ ...node, latest_attempt: {
+      ...attempt, status, updated_at: "2026-07-28T10:02:03Z",
+    } }} />);
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByText("Elapsed 01:02:03")).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+    const next = {
+      ...attempt, status: "queued" as const, execution_id: "another-run",
+      created_at: new Date(Date.now()).toISOString(), updated_at: new Date(Date.now()).toISOString(),
+    };
+    view.rerender(<AgentCanvasNodeCard node={{ ...node, latest_attempt: next }} />);
+    expect(screen.getByText("Elapsed 00:00")).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(screen.getByText("Elapsed 00:05")).toBeTruthy();
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not infer video work from an old output, a draft or unrelated runtime", () => {
+    const view = render(<AgentCanvasNodeCard node={node} runtime={makeRuntime("working")} />);
+    expect(view.container.querySelector(".agent-canvas-node__video-status")).toBeNull();
+    view.rerender(<AgentCanvasNodeCard node={makeNode("video")} />);
+    expect(view.container.querySelector(".agent-canvas-node__video-status")).toBeNull();
+    view.rerender(<AgentCanvasNodeCard node={{ ...node, execution_mode: "source_only", latest_attempt: { ...attempt, status: "succeeded" } }} />);
+    expect(view.container.querySelector(".agent-canvas-node__video-status")).toBeNull();
+  });
 });
 
 describe("AgentCanvasNodeCard", () => {
@@ -1337,6 +1431,13 @@ describe("AgentCanvasNodeRenderer", () => {
     });
 
     expect(areAgentCanvasNodePropsEqual(previous, next)).toBe(true);
+  });
+
+  it("rerenders when an optimistic video enters the queue even if the run remains pending", () => {
+    const previous = rendererProps({ node: makeNode("video"), runPending: true,
+      videoSubmission: { startedAt: 100, phase: "submitting" } });
+    const accepted = rendererProps({ ...previous.data, videoSubmission: { startedAt: 100, phase: "accepted" } });
+    expect(areAgentCanvasNodePropsEqual(previous, accepted)).toBe(false);
   });
 
   it("rerenders for optimistic Run feedback even when canonical node and runtime are unchanged", () => {

@@ -91,8 +91,8 @@ describe("runtimeEventPolicy", () => {
     }
   });
 
-  it("refreshes the canonical node when media generation starts", () => {
-    expect(runtimeEventPolicy(event("node_generation_started"))).toMatchObject({
+  it.each(["node_queued", "node_generation_started"])("refreshes the canonical node on %s", (type) => {
+    expect(runtimeEventPolicy(event(type))).toMatchObject({
       refreshRuntime: true,
       refreshWorkflow: false,
       refreshNodeId: "node-1",

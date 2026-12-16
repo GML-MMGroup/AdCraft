@@ -309,6 +309,7 @@ function canReuseFlowNode(
     && previousData.node.output_asset_id === node.output_asset_id
     && previousData.node.output_asset_version_id === node.output_asset_version_id
     && previousData.node.latest_attempt?.execution_id === node.latest_attempt?.execution_id
+    && previousData.node.latest_attempt?.created_at === node.latest_attempt?.created_at
     && previousData.node.latest_attempt?.status === node.latest_attempt?.status
     && previousData.node.latest_attempt?.updated_at === node.latest_attempt?.updated_at
     && previousData.node.latest_attempt?.error?.code === node.latest_attempt?.error?.code

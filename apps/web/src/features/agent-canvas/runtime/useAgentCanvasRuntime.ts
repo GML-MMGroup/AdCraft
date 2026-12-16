@@ -72,7 +72,7 @@ export function useAgentCanvasRuntime(
   const [connectionState, setConnectionState] = useState<"idle" | "connecting" | "live" | "reconnecting" | "unavailable">("idle");
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [runPending, setRunPending] = useState(false);
-  const { beginRun, beginPreparation, pendingNodeIds, awaitingAcknowledgement } = useNodeRunFeedback(workflow);
+  const { beginRun, beginPreparation, pendingNodeIds, videoSubmissions, awaitingAcknowledgement } = useNodeRunFeedback(workflow);
   const [chatRevision, setChatRevision] = useState(0);
   const [chatEvents, setChatEvents] = useState<CanvasRuntimeEventV2[]>([]);
   const [settingsRevision, setSettingsRevision] = useState(0);
@@ -692,6 +692,7 @@ export function useAgentCanvasRuntime(
       runtimeError,
       runPending: runPending || pendingNodeIds.size > 0,
       pendingNodeIds,
+      videoSubmissions,
       chatRevision,
       chatEvents,
       settingsRevision,
