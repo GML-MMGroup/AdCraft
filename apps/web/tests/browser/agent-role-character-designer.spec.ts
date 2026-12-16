@@ -97,7 +97,7 @@ async function seek(page: Page, time: number) {
   }, time);
 }
 
-test("drawing retains intrinsic colors in construction, refinement and Waiting", async ({ page }) => {
+test("drawing retains intrinsic colors in construction, refinement and Idle", async ({ page }) => {
   await start(page);
   const assertColors = async () => {
     const colors = await page.locator(ROOT).evaluate((root) => [...root.querySelectorAll<SVGPathElement>("[data-active-stroke]")].map((path) => {
@@ -120,7 +120,7 @@ test("drawing retains intrinsic colors in construction, refinement and Waiting",
     return animations.length === 16 && animations.every((a) => a.effect!.getTiming().iterations === Infinity);
   }, ROOT);
   for (const time of [900, 2100, 3600]) { await seek(page, time); await assertColors(); }
-  await page.getByRole("button", { name: "Waiting", exact: true }).click();
+  await page.getByRole("button", { name: "Idle", exact: true }).click();
   await assertColors();
   await expect(page.locator(`${ROOT} [data-part="reveal-right-lapel"]`)).toHaveCSS("opacity", "1");
   await expect(page.locator(`${ROOT} [data-completed-stroke="right-lapel"]`)).toHaveCSS("opacity", "1");
@@ -217,7 +217,7 @@ test("construction and refinement have matching seams and bounded long-running p
   expect(await root.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(16);
   await root.evaluate((el) => el.getAnimations({ subtree: true }).forEach((a) => a.play()));
   await expect.poll(() => root.evaluate((el) => el.getAnimations({ subtree: true }).every((a) => a.playState === "running" && Number(a.currentTime) > 14400))).toBe(true);
-  await page.getByRole("button", { name: "Waiting", exact: true }).click();
+  await page.getByRole("button", { name: "Idle", exact: true }).click();
   await expect.poll(() => root.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0);
   await page.getByRole("button", { name: "Working", exact: true }).click();
   await page.emulateMedia({ reducedMotion: "reduce" });
