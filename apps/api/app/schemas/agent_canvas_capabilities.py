@@ -637,6 +637,7 @@ class TurnIntentContextV2(_CapabilityModel):
     session_exists: bool
     mentioned_node_ids: tuple[str, ...] = Field(default=(), max_length=16)
     mentioned_image_asset_ids: tuple[str, ...] = Field(default=(), max_length=16)
+    explicit_media_summaries: tuple[str, ...] = Field(default=(), max_length=32)
     requirement_revision_id: str = Field(min_length=1, max_length=160)
     requirement_revision_no: int = Field(ge=1)
     requirement_digest: str = Field(pattern=r"^[a-f0-9]{64}$")

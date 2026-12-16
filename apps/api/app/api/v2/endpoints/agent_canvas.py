@@ -1718,6 +1718,8 @@ def create_agent_canvas_runtime(
             project_asset_lister=asset_service.list_project_assets,
         ),
         asset_resolver=asset_service.resolve_asset,
+        resolve_asset_version=asset_service.resolve_asset_version,
+        history_version_lookup=asset_service.find_versions_by_id,
         connection_policy=connection_policy,
         command_compiler=command_compiler,
         command_service=command_service,
@@ -1816,18 +1818,12 @@ def create_agent_canvas_runtime(
     ) -> tuple[int | None, str | None]:
         """Freeze the same source versions for guided and compatibility routes."""
 
-        return (
-            (
-                workflow_repository.get_node(workflow_id, reference.source_id).revision
-                if reference.source_kind == "node"
-                else None
-            ),
-            (
-                asset_service.resolve_asset(reference.source_id).version_id
-                if reference.source_kind == "image_asset"
-                else None
-            ),
-        )
+        if reference.source_kind == "node":
+            node = workflow_repository.get_node(workflow_id, reference.source_id)
+            return node.revision, node.output_asset_version_id
+        if reference.source_kind == "image_asset":
+            return None, asset_service.resolve_asset(reference.source_id).version_id
+        return None, None
 
     guided_interactions = GuidedInteractionService(
         guided_interaction_repository,
@@ -2079,6 +2075,7 @@ def create_agent_canvas_runtime(
         workflow_repository,
         conversation_repository,
         asset_resolver=asset_service.resolve_asset,
+        resolve_asset_version=asset_service.resolve_asset_version,
     )
     guidance_advances = GuidanceAdvanceService(
         workflows=workflow_repository,
@@ -3409,6 +3406,7 @@ def submit_chat_message(
             text=request.text,
             mentioned_node_ids=request.mentioned_node_ids,
             mentioned_image_asset_ids=request.mentioned_image_asset_ids,
+            media_references=request.media_references,
             video_skill_run_id=request.video_skill_run_id,
             response_locale=request.response_locale,
             idempotency_key=idempotency_key,
@@ -4807,6 +4805,8 @@ def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
         "editing_export_cancel_failed": 409,
         "asset_range_invalid": 416,
         "asset_range_unsatisfiable": 416,
+        "media_reference_invalid": 422,
+        "media_reference_stale": 409,
         "mentioned_node_not_found": 422,
         "mentioned_asset_not_found": 422,
         "mentioned_asset_media_type_unsupported": 422,

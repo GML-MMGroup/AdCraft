@@ -21,6 +21,7 @@ import type {
   CanvasRuntimeEventV2,
   CanvasRuntimeSnapshotV2,
   ChatCapabilityActivityV2,
+  ChatMediaReferenceV2,
   ChatMessageV2,
   ChatTimelineItemV2,
   ChatTimelinePresentationViewItemV2,
@@ -77,6 +78,7 @@ import { useBrandCardRecovery } from "./useBrandCardRecovery";
 import type { BrandDecisionPanelV1, BrandStageV2 } from "../brand/brandDecisions.ts";
 
 type SubmitDraft = {
+  mediaReferences?: ChatMediaReferenceV2[];
   text: string;
   mentionedNodeIds: string[];
   mentionedImageAssetIds: string[];
@@ -1650,6 +1652,7 @@ export function useAgentCanvasChat({
       speaker: "user",
       text: draft.text.trim(),
       linked_node_ids: draft.mentionedNodeIds,
+      ...(draft.mediaReferences?.length ? { metadata: { media_references: draft.mediaReferences } } : {}),
       script_node_id: null,
       proposal_id: null,
       capability_id: null,
@@ -1663,6 +1666,7 @@ export function useAgentCanvasChat({
       const accepted = await agentCanvasApi.submitAgentCanvasChatMessage(workflowId, {
         text: draft.text.trim(),
         mentioned_node_ids: draft.mentionedNodeIds,
+        ...(draft.mediaReferences?.length ? { media_references: draft.mediaReferences } : {}),
         mentioned_image_asset_ids: draft.mentionedImageAssetIds,
         video_skill_run_id: videoSkillRunId,
         response_locale: responseLocale,

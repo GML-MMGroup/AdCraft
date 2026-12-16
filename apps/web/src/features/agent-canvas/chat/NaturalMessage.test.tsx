@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { LocaleProvider, useLocale } from "../../../i18n/locale.tsx";
-import type { ChatMessageV2 } from "../../../types-v2.ts";
+import type { AgentCanvasWorkflowV2, ChatMessageV2 } from "../../../types-v2.ts";
 import { NaturalMessage } from "./NaturalMessage.tsx";
 import type { NaturalMessagePresentation } from "./naturalMessagePresentation.ts";
 
@@ -40,6 +40,38 @@ function presentation(showAgentIdentity: boolean): NaturalMessagePresentation {
 }
 
 describe("NaturalMessage", () => {
+  it("does not reuse cached thumbnails after deletion is confirmed by the timeline", () => {
+    const user = message("user", "Use the product");
+    user.metadata = {
+      media_references: [{ node_id: "photo", asset_id: "p", version_id: "old", label: "Photo", media_type: "image" }],
+      unavailable_media_version_ids: ["old"],
+    };
+    const { container } = render(<NaturalMessage message={user} presentation={presentation(false)} />);
+    expect(screen.getByText("Unavailable · old")).toBeTruthy();
+    expect(container.querySelector(".agent-chat__reference img")).toBeNull();
+  });
+
+  it("distinguishes superseded versions and removed sources from explicitly unavailable media", () => {
+    const user = message("user", "Use these references");
+    user.metadata = { media_references: [
+      { node_id: "clip", asset_id: "v", version_id: "v1", label: "Clip", media_type: "video" },
+      { node_id: "music", asset_id: "m", version_id: "m1", label: "Music", media_type: "audio" },
+      { node_id: "photo", asset_id: "p", version_id: "p1", label: "Photo", media_type: "image" },
+    ] };
+    const workflow = {
+      nodes: [{ node_id: "clip", output_asset_id: "v", output_asset_version_id: "v2" }],
+      assets: [
+        { asset_id: "p", version_id: "p1", status: "unavailable" },
+        { asset_id: "v", version_id: "v2", status: "unavailable" },
+      ],
+    } as AgentCanvasWorkflowV2;
+    const { container } = render(<NaturalMessage message={user} presentation={presentation(false)} workflow={workflow} />);
+    expect(screen.getByText("No longer the current output · v1")).toBeTruthy();
+    expect(screen.getByText("Source node removed · m1")).toBeTruthy();
+    expect(screen.getByText("Unavailable · p1")).toBeTruthy();
+    expect(container.querySelector(".agent-chat__reference img")).toBeNull();
+  });
+
   it("adds Editing card guidance and switches existing readiness messages to Chinese", () => {
     function LanguageSwitch() {
       const { setLocale } = useLocale();

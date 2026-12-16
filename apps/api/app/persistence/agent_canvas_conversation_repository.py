@@ -78,6 +78,7 @@ from app.schemas.agent_canvas_conversation import (
     AgentActionReceiptV2,
     ChatTimelineEntryV2,
     ChatTimelineListResponseV2,
+    ChatMediaReferenceV2,
     ChatTurnAcceptedV2,
     ChatTurnV2,
     ConceptOptionRecordV2,
@@ -1992,6 +1993,41 @@ class AgentCanvasConversationRepository:
             ) from error
         return self.get_creative_memory(workflow_id)
 
+    def replay_media_message(
+        self, workflow_id: str, idempotency_key: str, request: dict[str, object]
+    ) -> ChatTurnAcceptedV2 | None:
+        """Replay accepted selections even if the canvas or active style has changed."""
+        existing = self.get_turn_by_idempotency_key(idempotency_key)
+        if existing is None:
+            return None
+        expected = dict(request)
+        if expected["video_skill_run_id"] is None:
+            expected["video_skill_run_id"] = existing.request.get("video_skill_run_id")
+        if (
+            existing.workflow_id != workflow_id
+            or existing.turn_kind != "message"
+            or existing.retry_of_turn_id is not None
+            or existing.request != expected
+        ):
+            raise _error("idempotency_conflict", "Idempotency key was reused.")
+        with self._database.engine.connect() as connection:
+            cursor = connection.execute(
+                select(func.min(WorkflowEventRow.seq)).where(
+                    WorkflowEventRow.workflow_id == workflow_id,
+                    func.json_extract(WorkflowEventRow.payload_json, "$.turn_id")
+                    == existing.turn_id,
+                    WorkflowEventRow.event_type.in_(("agent_turn_queued", "chat_turn_completed")),
+                )
+            ).scalar_one()
+            return ChatTurnAcceptedV2(
+                workflow_id=workflow_id,
+                conversation_id=existing.conversation_id,
+                message_id=self._message_id_for_turn(connection, existing.turn_id),
+                turn_id=existing.turn_id,
+                events_cursor=int(cursor or 0),
+                replayed=True,
+            )
+
     def create_user_turn(
         self,
         workflow_id: str,
@@ -1999,6 +2035,7 @@ class AgentCanvasConversationRepository:
         text: str,
         mentioned_node_ids: tuple[str, ...],
         mentioned_image_asset_ids: tuple[str, ...],
+        media_references: tuple[ChatMediaReferenceV2, ...] = (),
         video_skill_run_id: str | None,
         idempotency_key: str,
         response_locale: str | None = None,
@@ -2010,6 +2047,10 @@ class AgentCanvasConversationRepository:
             "video_skill_run_id": video_skill_run_id,
             "response_locale": response_locale,
         }
+        if media_references:
+            request["media_references"] = [
+                item.model_dump(mode="json") for item in media_references
+            ]
         return self._create_turn(
             workflow_id,
             turn_kind="message",
@@ -2025,11 +2066,13 @@ class AgentCanvasConversationRepository:
         text: str,
         mentioned_node_ids: tuple[str, ...],
         mentioned_image_asset_ids: tuple[str, ...],
+        media_references: tuple[ChatMediaReferenceV2, ...] = (),
         video_skill_run_id: str | None,
         idempotency_key: str,
         interaction: GuidedInteractionV1,
         awaiting: GuidanceAwaitingV2,
         expected_session_revision: int,
+        response_locale: str | None = None,
     ) -> ChatTurnAcceptedV2:
         """Persist one informational message while typed media review owns progress."""
 
@@ -2039,6 +2082,11 @@ class AgentCanvasConversationRepository:
             "mentioned_image_asset_ids": list(mentioned_image_asset_ids),
             "video_skill_run_id": video_skill_run_id,
         }
+        if media_references:
+            request["response_locale"] = response_locale
+            request["media_references"] = [
+                item.model_dump(mode="json") for item in media_references
+            ]
         request_json = _dump(request)
         now = _now()
         try:
@@ -2134,7 +2182,7 @@ class AgentCanvasConversationRepository:
                             entry_type="message",
                             speaker="user",
                             content=text,
-                            metadata_json=_dump({"turn_id": turn_id}),
+                            metadata_json=_dump(_user_message_metadata(turn_id, request)),
                             created_at=now,
                         )
                     )
@@ -2239,14 +2287,23 @@ class AgentCanvasConversationRepository:
         action: ProposalActionRequestV2,
         idempotency_key: str,
     ) -> ChatTurnAcceptedV2:
-        self.get_proposal(proposal_id)
+        proposal = self.get_proposal(proposal_id)
+        if proposal.workflow_id != workflow_id:
+            raise _error("proposal_not_found", "Concept proposal was not found.")
+        request: dict[str, object] = {
+            "proposal_id": proposal_id,
+            "action": action.model_dump(mode="json", exclude_none=True),
+        }
+        if action.action in {"revise_options", "revise_direction"}:
+            # Revised proposals point to this action turn, including on later revisions.
+            source = self.get_turn(proposal.turn_id)
+            if source.workflow_id != workflow_id:
+                raise _error("proposal_not_found", "Concept proposal was not found.")
+            request.update(_turn_media_request(source))
         return self._create_turn(
             workflow_id,
             turn_kind="proposal_action",
-            request={
-                "proposal_id": proposal_id,
-                "action": action.model_dump(mode="json", exclude_none=True),
-            },
+            request=request,
             idempotency_key=idempotency_key,
             user_message=None,
         )
@@ -2610,7 +2667,7 @@ class AgentCanvasConversationRepository:
                                 entry_type="message",
                                 speaker="user",
                                 content=user_message,
-                                metadata_json=_dump({"turn_id": turn_id}),
+                                metadata_json=_dump(_user_message_metadata(turn_id, request)),
                                 created_at=now,
                             )
                         )
@@ -3776,7 +3833,8 @@ class AgentCanvasConversationRepository:
                 "envelope_digest": operation_envelope_digest(envelope),
             }
         )
-        request = {"schema_version": "1", "envelope_id": envelope_id}
+        request: dict[str, object] = {"schema_version": "1", "envelope_id": envelope_id}
+        request.update(_turn_media_request(source))
         try:
             with self._database.engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -6383,6 +6441,22 @@ def _turn_retry_snapshot(
             str(item) for item in request.get("mentioned_image_asset_ids", ()) if str(item)
         ),
     }
+
+
+def _turn_media_request(source: ChatTurnV2) -> dict[str, object]:
+    if not source.request.get("media_references"):
+        return {}
+    return {
+        key: source.request.get(key, [])
+        for key in ("media_references", "mentioned_node_ids", "mentioned_image_asset_ids")
+    }
+
+
+def _user_message_metadata(turn_id: str, request: dict[str, object]) -> dict[str, object]:
+    metadata: dict[str, object] = {"turn_id": turn_id}
+    if request.get("media_references"):
+        metadata["media_references"] = request["media_references"]
+    return metadata
 
 
 def _append_timeline_entry(

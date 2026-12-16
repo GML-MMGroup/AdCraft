@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
 from app.persistence.errors import V2PersistenceError
-from app.schemas.agent_canvas import ProjectAssetSummaryV2
+from app.schemas.agent_canvas import AgentCanvasWorkflowV2, ProjectAssetSummaryV2
+from app.schemas.agent_canvas_conversation import ChatMediaReferenceV2, ChatTimelineEntryV2
+from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.schemas.agent_operation_contexts import (
     DirectorTurnContextV2,
     InteractionMessageSummary,
@@ -17,6 +19,161 @@ from app.schemas.agent_canvas_creative_session import (
     ProjectCreativeMemoryV2,
     ResolvedImageTargetV2,
 )
+
+
+AssetVersionResolver = Callable[[str, str], ProjectAssetSummaryV2]
+HistoryVersionLookup = Callable[[tuple[str, ...]], dict[str, AssetVersionMetadataV2]]
+
+
+def annotate_media_availability(
+    items: tuple[ChatTimelineEntryV2, ...],
+    lookup: HistoryVersionLookup | None,
+) -> tuple[ChatTimelineEntryV2, ...]:
+    """Keep deleted media out of cached previews without changing the accepted request."""
+    if lookup is None:
+        return items
+    selections = {
+        index: refs
+        for index, item in enumerate(items)
+        if item.speaker == "user"
+        and isinstance(refs := item.metadata.get("media_references"), list)
+    }
+    if not selections:
+        return items
+    ids = tuple(
+        dict.fromkeys(
+            ref["version_id"]
+            for refs in selections.values()
+            for ref in refs
+            if isinstance(ref, dict) and isinstance(ref.get("version_id"), str)
+        )
+    )
+    versions = {}
+    for start in range(0, len(ids), 500):
+        versions.update(lookup(ids[start : start + 500]))
+    result = list(items)
+    for index, refs in selections.items():
+        item = items[index]
+        missing = []
+        for ref in refs:
+            if not isinstance(ref, dict) or not isinstance(ref.get("version_id"), str):
+                continue
+            version = versions.get(ref["version_id"])
+            if (
+                version is None
+                or version.status != "ready"
+                or version.asset_id != ref.get("asset_id")
+                or version.source_workflow_id != item.workflow_id
+            ):
+                missing.append(ref["version_id"])
+        if missing:
+            result[index] = item.model_copy(
+                update={"metadata": {**item.metadata, "unavailable_media_version_ids": missing}}
+            )
+    return tuple(result)
+
+
+def validate_media_references(
+    workflow: AgentCanvasWorkflowV2,
+    request: Mapping[str, object],
+    *,
+    resolve_asset_version: AssetVersionResolver | None,
+) -> tuple[ChatMediaReferenceV2, ...]:
+    """Check ordered selections against the live canvas and immutable asset records."""
+    if not request.get("media_references"):
+        return ()
+    invalid = _context_error(
+        "media_reference_invalid", "Media selections must match the mentioned sources exactly once."
+    )
+    stale = _context_error(
+        "media_reference_stale", "A selected media version is no longer available. Select it again."
+    )
+    raw = request["media_references"]
+    if not isinstance(raw, (tuple, list)) or len(raw) > 32:
+        raise invalid
+    try:
+        references = tuple(ChatMediaReferenceV2.model_validate(item) for item in raw)
+    except ValueError as error:
+        raise invalid from error
+
+    nodes = {node.node_id: node for node in workflow.nodes}
+    node_ids = tuple(request.get("mentioned_node_ids") or ())
+    image_ids = tuple(request.get("mentioned_image_asset_ids") or ())
+    if (
+        len(set(node_ids)) != len(node_ids)
+        or len(set(image_ids)) != len(image_ids)
+        or len({(item.asset_id, item.version_id) for item in references}) != len(references)
+    ):
+        raise invalid
+    if any(node_id not in nodes for node_id in node_ids):
+        raise stale
+    media_ids = {
+        key
+        for key in node_ids
+        if nodes[key].node_type in {"image", "video", "audio", "editing"}
+        and nodes[key].output_asset_id
+    }
+    selected_ids = [item.node_id for item in references if item.node_id is not None]
+    direct_ids = [item.asset_id for item in references if item.node_id is None]
+    if (
+        len(selected_ids) != len(set(selected_ids))
+        or len(direct_ids) != len(set(direct_ids))
+        or not set(selected_ids).issubset(node_ids)
+    ):
+        raise invalid
+    if not media_ids.issubset(selected_ids):
+        raise invalid
+    outputs = {node.output_asset_id for node in workflow.nodes}
+    if outputs.intersection(image_ids):
+        raise invalid
+
+    for item in references:
+        if item.node_id is None:
+            if item.asset_id not in image_ids or item.media_type != "image":
+                raise invalid
+        else:
+            node = nodes[item.node_id]
+            if (
+                node.workflow_id != workflow.workflow_id
+                or node.status != "ready"
+                or node.output_asset_id != item.asset_id
+                or node.output_asset_version_id != item.version_id
+                or ("video" if node.node_type == "editing" else node.node_type) != item.media_type
+            ):
+                raise stale
+        if resolve_asset_version is None:
+            raise stale
+        try:
+            asset = resolve_asset_version(item.asset_id, item.version_id)
+        except (KeyError, OSError, V2PersistenceError) as error:
+            raise stale from error
+        if (
+            asset.asset_id != item.asset_id
+            or asset.version_id != item.version_id
+            or asset.workflow_id != workflow.workflow_id
+            or asset.status != "ready"
+            or asset.media_type != item.media_type
+            or (asset.source_node_id and asset.source_node_id != item.node_id)
+        ):
+            raise stale
+    return references
+
+
+def media_reference_summaries(
+    workflow: AgentCanvasWorkflowV2, references: tuple[ChatMediaReferenceV2, ...]
+) -> tuple[str, ...]:
+    nodes = {node.node_id: node for node in workflow.nodes}
+    summaries: list[str] = []
+    for index, item in enumerate(references, 1):
+        node = nodes.get(item.node_id)
+        data = item.model_dump()
+        data["order"] = index
+        data["source"] = "node_output" if node else "project_image"
+        if node:
+            data["title"] = node.title[:160]
+            data["description"] = (node.summary_prompt or node.generation_prompt or "")[:320]
+        summaries.append(json.dumps(data, ensure_ascii=False))
+    return tuple(summaries)
 
 
 class AgentMentionResolver:

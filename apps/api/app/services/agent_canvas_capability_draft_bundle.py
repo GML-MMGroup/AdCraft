@@ -676,6 +676,13 @@ def _draft_nodes(
                 None,
             )
             if snapshot is not None:
+                if snapshot.asset_version_id is not None:
+                    if intent.source_kind == "node":
+                        metadata["chat_media_version_id"] = snapshot.asset_version_id
+                    else:
+                        source = source.model_copy(
+                            update={"source_asset_version_id": snapshot.asset_version_id}
+                        )
                 metadata = {
                     **metadata,
                     **(

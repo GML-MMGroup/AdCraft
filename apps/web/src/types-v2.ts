@@ -2556,7 +2556,7 @@ export interface ChatMessageV2 {
   proposal_id: string | null;
   capability_id: AgentCapabilityIdV2 | null;
   /** Structured presentation metadata retained from the authoritative timeline. */
-  metadata?: Record<string, unknown>;
+  metadata?: Record<string, unknown> & { media_references?: ChatMediaReferenceV2[] };
   sequence: number;
   created_at: string;
 }
@@ -3350,7 +3350,16 @@ export interface SaveAgentCanvasImageToLibraryRequestV2 {
   display_name: string;
 }
 
+export interface ChatMediaReferenceV2 {
+  node_id: string | null;
+  asset_id: string;
+  version_id: string;
+  media_type: AgentCanvasAssetMediaTypeV2;
+  label: string;
+}
+
 export interface AgentCanvasChatMessageRequestV2 {
+  media_references?: ChatMediaReferenceV2[];
   text: string;
   mentioned_node_ids: string[];
   mentioned_image_asset_ids: string[];

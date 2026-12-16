@@ -3251,6 +3251,19 @@ describe("useAgentCanvasChat", () => {
     expect(api.agentCanvasChatTurn).toHaveBeenCalledWith("workflow-1", "turn-1");
   });
 
+  it("retries the exact version snapshot with the original idempotency key", async () => {
+    api.submitAgentCanvasChatMessage.mockRejectedValue(new Error("offline"));
+    const { result } = renderHook(() => useAgentCanvasChat({ workflow: workflow(), chatRevision: 0, chatEvents: [] }));
+    const mediaReferences = [{ node_id: "n", asset_id: "a", version_id: "v1", media_type: "video" as const, label: "Demo" }];
+    await act(async () => {
+      await result.current.actions.submit({ text: "Use @Demo", mentionedNodeIds: ["n"], mentionedImageAssetIds: [], mediaReferences });
+    });
+    const failed = result.current.state.failedDraft!;
+    await act(async () => { await result.current.actions.submit(failed); });
+    expect(api.submitAgentCanvasChatMessage.mock.calls[1]).toEqual(api.submitAgentCanvasChatMessage.mock.calls[0]);
+    expect(api.submitAgentCanvasChatMessage.mock.calls[0][1].media_references).toEqual(mediaReferences);
+  });
+
   it("keeps the selected Skill in frontend-only message presentation metadata", async () => {
     api.submitAgentCanvasChatMessage.mockResolvedValue({
       workflow_id: "workflow-1",

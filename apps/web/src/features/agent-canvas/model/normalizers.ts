@@ -3532,6 +3532,17 @@ function normalizeProposalApplicationSummaryV2(
   };
 }
 
+function chatMessageMetadata(metadata: Record<string, unknown>): ChatMessageV2["metadata"] {
+  const { media_references, ...rest } = metadata;
+  if (!Array.isArray(media_references)) return rest;
+  // Keep historical messages readable if an optional snapshot was incomplete.
+  const references = media_references.filter((ref) => ref && typeof ref === "object"
+    && (ref.node_id === null || typeof ref.node_id === "string")
+    && [ref.asset_id, ref.version_id, ref.label].every(value => typeof value === "string" && value.trim())
+    && ASSET_MEDIA_TYPES.has(ref.media_type));
+  return { ...rest, media_references: references };
+}
+
 function normalizeChatMessageV2(value: unknown, path: string): ChatMessageV2 {
   const record = expectRecord(value, path);
   forbidUnknownFields(record, ["item_type", "message_id", "conversation_id", "speaker", "text", "linked_node_ids", "script_node_id", "proposal_id", "metadata", "sequence", "created_at"], path);
@@ -3548,7 +3559,7 @@ function normalizeChatMessageV2(value: unknown, path: string): ChatMessageV2 {
     capability_id: null,
     ...(record.metadata === undefined
       ? {}
-      : { metadata: optionalUnknownRecord(record.metadata, `${path}.metadata`, {}) }),
+      : { metadata: chatMessageMetadata(optionalUnknownRecord(record.metadata, `${path}.metadata`, {})) }),
     sequence: expectNonNegativeInteger(record.sequence, `${path}.sequence`),
     created_at: expectIsoDateTimeString(record.created_at, `${path}.created_at`),
   };
@@ -4234,7 +4245,7 @@ export function normalizeAgentCanvasChatTimelineV2(
               AGENT_CAPABILITY_IDS,
               `${path}.items.metadata.capability_id`,
             ),
-          ...(Object.keys(entry.metadata).length > 0 ? { metadata: entry.metadata } : {}),
+          ...(Object.keys(entry.metadata).length > 0 ? { metadata: chatMessageMetadata(entry.metadata) } : {}),
           sequence: entry.sequence_no,
           created_at: entry.created_at,
         }];
@@ -4424,7 +4435,7 @@ export function normalizeAgentCanvasChatTimelineV2(
           conversation_id: entry.conversation_id,
           speaker: "adcraft_video_agent",
           text: entry.content,
-          ...(Object.keys(entry.metadata).length > 0 ? { metadata: entry.metadata } : {}),
+          ...(Object.keys(entry.metadata).length > 0 ? { metadata: chatMessageMetadata(entry.metadata) } : {}),
           linked_node_ids: [],
           script_node_id: null,
           proposal_id: typeof entry.metadata.proposal_id === "string"

@@ -18,6 +18,7 @@ from app.schemas.agent_canvas_capabilities import (
     PlannedCapabilityReferenceV1,
 )
 from app.schemas.agent_canvas_capability_identity import CapabilityIdV1
+from app.schemas.agent_canvas_conversation import ChatMediaReferenceV2
 from app.schemas.agent_canvas_creative_session import GuidedSessionStateV2
 from app.services.agent_canvas_capability_policy import CapabilityPolicyService
 from app.services.agent_canvas_connection_policy import AgentCanvasConnectionPolicyService
@@ -125,6 +126,7 @@ class CapabilityReferencePlanner:
         objective: str,
         explicit_node_ids: tuple[str, ...] = (),
         explicit_image_asset_ids: tuple[str, ...] = (),
+        media_references: tuple[ChatMediaReferenceV2, ...] = (),
         approved_node_ids: Mapping[str, tuple[str, ...]] | None = None,
         asset_resolver: Callable[[str], ProjectAssetSummaryV2] | None = None,
         max_reference_images: int | None = None,
@@ -155,17 +157,30 @@ class CapabilityReferencePlanner:
             capability_id=capability_id,
         )
         candidates: list[PlannedCapabilityReferenceV1] = []
+        # Explicit media is ordered by the message, even when image assets and
+        # node outputs are interleaved. Older, unversioned mentions keep their policy.
+        pins = {
+            ("node", ref.node_id) if ref.node_id else ("image_asset", ref.asset_id): (order, ref)
+            for order, ref in enumerate(media_references)
+        }
 
         for order, node_id in enumerate(explicit_node_ids):
             node = nodes.get(node_id)
             if node is None:
                 raise _error("Mentioned Node does not belong to the current workflow.")
+            pin = pins.get(("node", node_id))
+            if pin and (
+                node.status != "ready"
+                or node.output_asset_id != pin[1].asset_id
+                or node.output_asset_version_id != pin[1].version_id
+            ):
+                raise _stale_media()
             reference = self._node_reference(
                 node=node,
                 target_type=target_type,
-                priority=order,
+                priority=pin[0] if pin else len(pins) + order,
                 explicit=True,
-                required=self._required_reference(capability_id, node.creative_role),
+                required=bool(pin) or self._required_reference(capability_id, node.creative_role),
                 target_role=(role_policy.target_role if role_policy is not None else None),
             )
             if reference is not None:
@@ -185,6 +200,9 @@ class CapabilityReferencePlanner:
                 raise _error("Mentioned image asset does not belong to the current project.")
             if asset.media_type != "image":
                 raise _error("Mentioned asset is not an image reference.")
+            pin = pins.get(("image_asset", asset_id))
+            if pin and (asset.version_id != pin[1].version_id or asset.status != "ready"):
+                raise _stale_media()
             decision = self._connections.decide(
                 source_node_type="image",
                 target_node_type=target_type,
@@ -198,7 +216,7 @@ class CapabilityReferencePlanner:
                     source_kind="image_asset",
                     source_id=asset.asset_id,
                     input_role="image_reference",
-                    required=False,
+                    required=bool(pin),
                     default_selected=True,
                     semantic_reference_role=(
                         _SEMANTIC_ROLE.get(asset.source_semantic_role or "")
@@ -208,11 +226,14 @@ class CapabilityReferencePlanner:
                             else None
                         )
                     ),
-                    priority=10 + order,
+                    priority=pin[0] if pin else len(pins) + 10 + order,
                     display_name=asset.display_name,
                     media_type="image",
                 )
             )
+
+        if pins.keys() - {(item.source_kind, item.source_id) for item in candidates}:
+            raise _error("A selected media source cannot be used by the requested capability.")
 
         if capability_id == "product_design" and role_policy is None:
             # Auto-attach the user's uploaded Product source node so the generated
@@ -393,6 +414,7 @@ class CapabilityReferencePlanner:
             else {
                 "image": "image_reference",
                 "video": "video_reference",
+                "editing": "video_reference",
                 "audio": "audio_reference",
             }.get(node.node_type)
         )
@@ -416,7 +438,7 @@ class CapabilityReferencePlanner:
             semantic_reference_role=_SEMANTIC_ROLE.get(node.creative_role),
             priority=priority,
             display_name=node.title,
-            media_type="text" if node.node_type in {"text", "script"} else node.node_type,
+            media_type={"script": "text", "editing": "video"}.get(node.node_type, node.node_type),
             occurrence_id=(
                 str(node.metadata["occurrence_id"])
                 if node.creative_role == "character" and node.metadata.get("occurrence_id")
@@ -488,6 +510,14 @@ class CapabilityReferencePlanner:
         if not isinstance(limits, Mapping):
             return int(metadata.get("max_references", 0))
         return int(limits.get("image", 0))
+
+
+def _stale_media() -> V2PersistenceError:
+    return V2PersistenceError(
+        "media_reference_stale",
+        "A selected media version changed. Select it again.",
+        stage="capability_reference_planning",
+    )
 
 
 def _error(message: str) -> V2PersistenceError:

@@ -57,6 +57,7 @@ from app.schemas.agent_canvas import (
 from app.schemas.brand_professional_mode import BrandJourneyStateV1, BrandTreatmentDocumentV1
 from app.schemas.agent_canvas_conversation import (
     ChatTimelineListResponseV2,
+    ChatMediaReferenceV2,
     ChatTurnAcceptedV2,
     ChatTurnV2,
     ConceptProposalCreateV2,
@@ -109,6 +110,7 @@ from app.schemas.agent_canvas_role_prompt_preparation import (
     RolePromptPreparationContextV2,
 )
 from app.schemas.agent_canvas_creative_session import (
+    ProposedDraftReferenceV2,
     CreativeElementDecisionV2,
     CreativeGoalV2,
     GuidanceCompletionProjectionV2,
@@ -159,7 +161,14 @@ from app.services.agent_canvas_command_compiler import (
     ResolvedAgentMentionsV2,
 )
 from app.services.agent_canvas_commands import AgentCanvasCommandService
-from app.services.agent_canvas_context import AgentLocalContextAssembler
+from app.services.agent_canvas_context import (
+    AgentLocalContextAssembler,
+    AssetVersionResolver,
+    HistoryVersionLookup,
+    annotate_media_availability,
+    media_reference_summaries,
+    validate_media_references,
+)
 from app.services.agent_canvas_connection_policy import AgentCanvasConnectionPolicyService
 from app.services.agent_canvas_capability_dispatch import (
     CapabilityDispatchService,
@@ -1459,6 +1468,8 @@ class AgentConversationService:
             tuple[str, ...],
         ]
         | None = None,
+        resolve_asset_version: AssetVersionResolver | None = None,
+        history_version_lookup: HistoryVersionLookup | None = None,
         asset_resolver: Callable[[str], ProjectAssetSummaryV2] | None = None,
         connection_policy: AgentCanvasConnectionPolicyService | None = None,
         continuation_outbox: AgentCanvasContinuationOutboxRepository | None = None,
@@ -1485,6 +1496,8 @@ class AgentConversationService:
             ),
         )
         self._run_nodes = run_nodes
+        self._resolve_asset_version = resolve_asset_version
+        self._history_version_lookup = history_version_lookup
         self._asset_resolver = asset_resolver
         self._brand_interaction_resumer = brand_interaction_resumer
         self._progressive_storyboard_advance = progressive_storyboard_advance
@@ -1499,20 +1512,18 @@ class AgentConversationService:
             workflows.database,
             EventRepository(workflows.database),
         )
-        submission_kwargs = {
-            "reference_snapshot": lambda workflow_id, reference: (
-                (
-                    workflows.get_node(workflow_id, reference.source_id).revision
-                    if reference.source_kind == "node"
-                    else None
-                ),
-                (
-                    self._asset_resolver(reference.source_id).version_id
-                    if reference.source_kind == "image_asset" and self._asset_resolver is not None
-                    else None
-                ),
-            )
-        }
+
+        def reference_snapshot(
+            workflow_id: str, reference: ProposedDraftReferenceV2
+        ) -> tuple[int | None, str | None]:
+            if reference.source_kind == "node":
+                node = workflows.get_node(workflow_id, reference.source_id)
+                return node.revision, node.output_asset_version_id
+            if reference.source_kind == "image_asset" and self._asset_resolver is not None:
+                return None, self._asset_resolver(reference.source_id).version_id
+            return None, None
+
+        submission_kwargs = {"reference_snapshot": reference_snapshot}
         materializations = AgentCanvasMaterializationRepository(
             workflows.database,
             EventRepository(workflows.database),
@@ -1581,10 +1592,34 @@ class AgentConversationService:
         idempotency_key: str,
         mentioned_node_ids: tuple[str, ...] = (),
         mentioned_image_asset_ids: tuple[str, ...] = (),
+        media_references: tuple[ChatMediaReferenceV2, ...] = (),
         video_skill_run_id: str | None = None,
         response_locale: str | None = None,
     ) -> ChatTurnAcceptedV2:
-        self._workflows.get_workflow(workflow_id)
+        workflow = self._workflows.get_workflow(workflow_id)
+        if media_references:
+            request = {
+                "text": text,
+                "mentioned_node_ids": list(mentioned_node_ids),
+                "mentioned_image_asset_ids": list(mentioned_image_asset_ids),
+                "media_references": [item.model_dump(mode="json") for item in media_references],
+                "video_skill_run_id": video_skill_run_id,
+                "response_locale": response_locale,
+            }
+            replay = self._conversations.replay_media_message(workflow_id, idempotency_key, request)
+            if replay is not None:
+                return replay
+            validate_media_references(
+                workflow, request, resolve_asset_version=self._resolve_asset_version
+            )
+        if self._context_assembler is not None:
+            self._context_assembler.assemble_director_turn(
+                workflow_id,
+                conversation_id=f"pending:{idempotency_key}",
+                user_input=text,
+                mentioned_node_ids=mentioned_node_ids,
+                mentioned_image_asset_ids=mentioned_image_asset_ids,
+            )
         current_session = self._conversations.get_guidance_session_or_none(workflow_id)
         if (
             current_session is not None
@@ -1606,6 +1641,8 @@ class AgentConversationService:
                 text=text,
                 mentioned_node_ids=mentioned_node_ids,
                 mentioned_image_asset_ids=mentioned_image_asset_ids,
+                media_references=media_references,
+                response_locale=response_locale,
                 video_skill_run_id=video_skill_run_id,
                 idempotency_key=idempotency_key,
                 interaction=current_session.interaction,
@@ -1631,19 +1668,12 @@ class AgentConversationService:
                     "Style Skill Run is not active for this Workflow.",
                     stage="agent_conversation_service",
                 )
-        if self._context_assembler is not None:
-            self._context_assembler.assemble_director_turn(
-                workflow_id,
-                conversation_id=f"pending:{idempotency_key}",
-                user_input=text,
-                mentioned_node_ids=mentioned_node_ids,
-                mentioned_image_asset_ids=mentioned_image_asset_ids,
-            )
         return self._conversations.create_user_turn(
             workflow_id,
             text=text,
             mentioned_node_ids=mentioned_node_ids,
             mentioned_image_asset_ids=mentioned_image_asset_ids,
+            media_references=media_references,
             video_skill_run_id=video_skill_run_id,
             response_locale=response_locale,
             idempotency_key=idempotency_key,
@@ -1842,6 +1872,9 @@ class AgentConversationService:
     ) -> ChatTurnV2:
         workflow = self._workflows.get_workflow(turn.workflow_id)
         existing_session = self._conversations.get_guidance_session_or_none(turn.workflow_id)
+        validated_refs = validate_media_references(
+            workflow, turn.request, resolve_asset_version=self._resolve_asset_version
+        )
         mentioned_node_ids = tuple(
             str(item) for item in turn.request.get("mentioned_node_ids") or ()
         )
@@ -1867,6 +1900,7 @@ class AgentConversationService:
                 session_exists=existing_session is not None,
                 mentioned_node_ids=mentioned_node_ids,
                 mentioned_image_asset_ids=mentioned_asset_ids,
+                explicit_media_summaries=media_reference_summaries(workflow, validated_refs),
                 requirement_revision_id=requirements.revision_id,
                 requirement_revision_no=requirements.revision_no,
                 requirement_digest=requirements.digest,
@@ -2458,6 +2492,7 @@ class AgentConversationService:
             objective=command.command.objective or intent.objective,
             explicit_node_ids=mentioned_node_ids,
             explicit_image_asset_ids=mentioned_asset_ids,
+            media_references=validated_refs,
             approved_node_ids=self._conversations.get_creative_memory(
                 turn.workflow_id
             ).approved_node_ids,
@@ -2663,6 +2698,9 @@ class AgentConversationService:
             ),
         )
         workflow = self._workflows.get_workflow(turn.workflow_id)
+        validate_media_references(
+            workflow, turn.request, resolve_asset_version=self._resolve_asset_version
+        )
         plan = self._command_compiler.compile(
             workflow=workflow,
             turn=turn,
@@ -3131,6 +3169,10 @@ class AgentConversationService:
     ) -> tuple[WorkflowConversationAgentContext, WorkflowConversationAnswerContextV1 | None]:
         workflow = self._workflows.get_workflow(turn.workflow_id)
         session = self._conversations.get_guidance_session_or_none(turn.workflow_id)
+        references = validate_media_references(
+            workflow, turn.request, resolve_asset_version=self._resolve_asset_version
+        )
+        summaries = media_reference_summaries(workflow, references)
         if session is None:
             return (
                 WorkflowConversationAgentContext(
@@ -3140,6 +3182,7 @@ class AgentConversationService:
                     conversation_id=turn.conversation_id,
                     workflow_revision=workflow.revision,
                     workflow_summary=_workflow_conversation_summary(workflow),
+                    explicit_media_summaries=summaries,
                     response_locale=response_locale,
                     workflow_context=workflow_context,
                     document_excerpt=document_excerpt,
@@ -3215,6 +3258,7 @@ class AgentConversationService:
                 conversation_id=turn.conversation_id,
                 workflow_revision=workflow.revision,
                 workflow_summary=_workflow_conversation_summary(workflow),
+                explicit_media_summaries=summaries,
                 response_locale=session.response_locale,
                 journey_stage=session.journey.stage,
                 journey_status=session.journey.stage_status,
@@ -3274,9 +3318,11 @@ class AgentConversationService:
             after_seq=after_seq,
             limit=limit,
         )
+        items = annotate_media_availability(raw.items, self._history_version_lookup)
         return raw.model_copy(
             update={
-                "presentation_items": AgentCanvasTimelinePresentation().project(raw.items),
+                "items": items,
+                "presentation_items": AgentCanvasTimelinePresentation().project(items),
             }
         )
 
@@ -3303,6 +3349,10 @@ class AgentConversationService:
         action: ProposalActionRequestV2,
     ) -> str:
         assert action.instruction is not None
+        workflow = self._workflows.get_workflow(proposal.workflow_id)
+        validate_media_references(
+            workflow, turn.request, resolve_asset_version=self._resolve_asset_version
+        )
         source_options = tuple(proposal.options)
         operation_definition = VideoAgentOperationRegistry().for_capability(
             proposal.capability_id,
@@ -3401,7 +3451,7 @@ class AgentConversationService:
         )
         projection = AgentCanvasRequirementProjectionService().project(
             requirements,
-            workflow=self._workflows.get_workflow(proposal.workflow_id),
+            workflow=workflow,
             capability_id=proposal.capability_id,
             goal_summary=objective,
             reference_plan=reference_plan,
@@ -3418,7 +3468,7 @@ class AgentConversationService:
         style_projection = {}
         if proposal.capability_id == "prop_design":
             snapshot = build_capability_context_snapshot(
-                workflow=self._workflows.get_workflow(proposal.workflow_id),
+                workflow=workflow,
                 session=session,
                 conversations=self._conversations,
                 capability_id="prop_design",

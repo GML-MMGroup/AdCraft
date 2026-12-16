@@ -100,7 +100,8 @@ import { projectNaturalMessagePresentation } from "./naturalMessagePresentation.
 import { agentWorkingMessage } from "./agentWorkingMessage.ts";
 import type { UiMessageKey } from "../../../i18n/uiMessages.ts";
 import { EMPTY_RENDERED_CANVAS_NODE_IDS, useCanvasReceiptVisibility } from "./useCanvasReceiptVisibility.ts";
-import { useComposerContext } from "./useComposerContext.ts";
+import { useMediaMentions, type ComposerDrop } from "./useMediaMentions.ts";
+import { compactVersion, emptyDraft } from "./mediaMentions.ts";
 import { GuidedAnswerBubble } from "./GuidedAnswerBubble.tsx";
 import { GuidedQuestionBubble } from "./GuidedQuestionBubble.tsx";
 import { AgentThinkingBlock } from "./AgentThinkingBlock.tsx";
@@ -180,6 +181,7 @@ function interactionRevisionKey(interaction: GuidedInteractionV1): string {
 
 export function AgentCanvasChatPanel({
   workflow,
+  composerDropRef,
   chatRevision,
   chatEvents,
   onFocusNode,
@@ -207,6 +209,7 @@ export function AgentCanvasChatPanel({
   runtime,
 }: {
   workflow: AgentCanvasWorkflowV2;
+  composerDropRef?: React.Ref<ComposerDrop>;
   chatRevision: number;
   chatEvents: CanvasRuntimeEventV2[];
   onFocusNode: (nodeId: string) => void;
@@ -255,12 +258,10 @@ export function AgentCanvasChatPanel({
     onPresentationStreamsChange?.(chat.state.presentationStreams ?? {});
   }, [chat.state.presentationStreams, onPresentationStreamsChange]);
   const [skillSubmissionIssue, setSkillSubmissionIssue] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const collapsed = controlledCollapsed ?? internalCollapsed;
   const [chatPanelWidth, setChatPanelWidth] = useState<number | null>(null);
   const [chatPanelResizing, setChatPanelResizing] = useState(false);
-  const [mentionOpen, setMentionOpen] = useState(false);
   const skillLocale = useUiLocale(chat.state.guidanceSession?.response_locale ?? "en-US");
   const activeSkillTitle = workflow.active_style_skill ? skillDisplayTitle(workflow.active_style_skill, skillLocale) : null;
   const [selectedSkillTitle, setSelectedSkillTitle] = useState<string | null>(activeSkillTitle);
@@ -303,12 +304,6 @@ export function AgentCanvasChatPanel({
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const [pendingContextFiles, setPendingContextFiles] = useState<File[]>([]);
   const optimisticInteractionSubmitSeqRef = useRef<number | null>(null);
-  const composerContext = useComposerContext({
-    workflow,
-    onWorkflowRefresh,
-    assetsEnabled: mentionOpen,
-  });
-  const imageAssets = composerContext.availableImageAssets;
 
   useEffect(() => {
     setSelectedSkillTitle(activeSkillTitle);
@@ -355,6 +350,16 @@ export function AgentCanvasChatPanel({
   const conceptInteraction = standaloneGuidedInteraction?.content.content_kind === "concept_choice"
     ? standaloneGuidedInteraction
     : null;
+  const mentions = useMediaMentions({
+    workflow, onWorkflowRefresh, textarea: composerTextareaRef, dropRef: composerDropRef,
+    guidedKey: conceptInteraction ? interactionRevisionKey(conceptInteraction) : undefined,
+    disabled: Boolean(conceptInteraction) || chat.state.sending, collapsed,
+  });
+  const { context: composerContext, open: mentionOpen } = mentions;
+  const { text: draft, bindings } = mentions.draft;
+  function setDraft(text: string) {
+    mentions.setDraft({ text, bindings: [] });
+  }
   const conceptContent = conceptInteraction?.content.content_kind === "concept_choice"
     ? conceptInteraction.content
     : null;
@@ -792,10 +797,6 @@ export function AgentCanvasChatPanel({
     return accepted;
   }
 
-  useEffect(() => {
-    if (conceptInteraction?.interaction_id) setMentionOpen(false);
-  }, [conceptInteraction?.interaction_id]);
-
   useLayoutEffect(() => {
     if (composerTextareaRef.current) {
       resizeChatComposerTextarea(composerTextareaRef.current);
@@ -827,11 +828,11 @@ export function AgentCanvasChatPanel({
         }));
       }
       setDraft("");
-      setMentionOpen(false);
+      mentions.close();
       const accepted = await submitGuidedInteraction(conceptInteraction, request);
       if (!accepted) {
         if (shownInteractionKeyRef.current === interactionRevisionKey(conceptInteraction)) {
-          setDraft((current) => current || submittedDraft);
+          mentions.setDraft(current => current.text ? current : mentions.draft);
         }
         if (optimisticProposalId) {
           setOptimisticProposalSelections((current) => {
@@ -848,25 +849,30 @@ export function AgentCanvasChatPanel({
       return;
     }
 
-    if (!text) return;
+    if (!text || mentions.error) return;
     timelineScroll.followLatest();
-    const submittedNodeIds = [...composerContext.selectedNodeIds];
-    const submittedAssetIds = [...composerContext.selectedAssetIds];
+    const { nodeIds: submittedNodeIds, assetIds: submittedAssetIds } = mentions;
     const submittedSkillTitle = selectedSkillTitle?.trim() || null;
     const request = {
       text,
       mentionedNodeIds: submittedNodeIds,
       mentionedImageAssetIds: submittedAssetIds,
+      ...(mentions.media.length ? { mediaReferences: mentions.media } : {}),
       skillTitle: submittedSkillTitle,
     };
-    // Clear with the optimistic message, before waiting for server acceptance.
-    setDraft("");
-    setMentionOpen(false);
-    const accepted = await chat.actions.submit(request);
+    const failed = chat.state.failedDraft;
+    const sameRequest = failed && failed.text === text
+      && JSON.stringify(failed.mediaReferences ?? []) === JSON.stringify(mentions.media)
+      && JSON.stringify(failed.mentionedNodeIds) === JSON.stringify(submittedNodeIds)
+      && JSON.stringify(failed.mentionedImageAssetIds) === JSON.stringify(submittedAssetIds);
+    if (!bindings.length) setDraft("");
+    mentions.close();
+    const accepted = await chat.actions.submit(sameRequest ? failed : request);
     if (!accepted) {
-      setDraft((current) => current || submittedDraft);
+      if (!bindings.length) mentions.setDraft(current => current.text ? current : mentions.draft);
       return;
     }
+    if (bindings.length) mentions.setDraft(current => current === mentions.draft ? emptyDraft : current);
     composerContext.actions.consumeSubmittedContext({
       nodeIds: submittedNodeIds,
       assetIds: submittedAssetIds,
@@ -1012,6 +1018,7 @@ export function AgentCanvasChatPanel({
       const playbackKey = stream ? `stream:${stream.stream_id}` : `message:${item.message_id}`;
       return <NaturalMessage
         key={`message-${item.message_id}`}
+        workflow={workflow}
         message={item}
         animate={(chat.state.initialTimelineSequence != null && item.sequence > chat.state.initialTimelineSequence)
           || Boolean(stream && typewriterPlayback.cache.has(playbackKey))}
@@ -1488,21 +1495,22 @@ export function AgentCanvasChatPanel({
 
       {chat.state.brandCardRecovery ? <BrandCardRecoveryNotice
         state={chat.state.brandCardRecovery} busy={chat.state.brandCardRecoveryBusy}
-        onRefresh={() => { setSelectedConceptOptionId(null); setDraft(""); void chat.actions.refreshBrandCard(); }}
+        onRefresh={() => { setSelectedConceptOptionId(null); if (conceptInteraction) setDraft(""); void chat.actions.refreshBrandCard(); }}
       /> : null}
 
-      {chat.state.composerRecovery ? (
+      {!conceptInteraction && chat.state.composerRecovery ? (
         <ConversationRecoverySurface
           recovery={chat.state.composerRecovery}
           onAction={chat.state.failedDraft ? async () => {
             const failedDraft = chat.state.failedDraft!;
+            if (bindings.length || failedDraft.mediaReferences?.length) return send();
             const draftAtRetry = draft;
             const retryingCurrentDraft = draftAtRetry.trim() === failedDraft.text;
             if (retryingCurrentDraft) setDraft("");
-            setMentionOpen(false);
+            mentions.close();
             const accepted = await chat.actions.submit(failedDraft);
             if (!accepted) {
-              if (retryingCurrentDraft) setDraft((current) => current || draftAtRetry);
+              if (retryingCurrentDraft) mentions.setDraft(current => current.text ? current : mentions.draft);
               return;
             }
             composerContext.actions.consumeSubmittedContext({
@@ -1562,8 +1570,30 @@ export function AgentCanvasChatPanel({
         />
       ) : null}
 
-      <div className="agent-chat__composer">
-        {pendingContextFiles.length ? (
+      <div ref={mentions.composer} className={"agent-chat__composer" + (mentions.target ? " is-drop-target" : "")}>
+        {mentions.target && <div className="agent-chat__drop-hint">{t("Drop to reference this image")}</div>}
+        {!conceptInteraction && (bindings.length > 0 || composerContext.view.assets.length > 0) && <div className="agent-chat__references">
+          {bindings.map(binding => {
+            const item = binding.item;
+            return <span className="agent-chat__reference" key={item.key} data-node-id={item.nodeId}
+              data-version-id={item.media?.version_id} title={item.detail}>
+              {item.thumbnail && <img src={item.thumbnail} alt="" draggable={false} />}
+              <span>{item.label}{item.media && <small>{compactVersion(item.media.version_id)}</small>}</span>
+              <button type="button" aria-label={t("Remove reference {name}", { name: item.label })}
+                disabled={chat.state.sending} onClick={() => mentions.remove(binding)}><CloseIcon /></button>
+            </span>;
+          })}
+          {composerContext.view.assets.map(asset => (
+            <span className="agent-chat__reference" key={asset.assetId} data-asset-id={asset.assetId}>
+              {asset.thumbnailUrl && <img src={asset.thumbnailUrl} alt="" draggable={false} />}
+              <span>{asset.displayName}</span>
+              <button type="button" aria-label={t("Remove reference {name}", { name: asset.displayName })}
+                disabled={chat.state.sending} onClick={() => composerContext.actions.removeAsset(asset.assetId)}><CloseIcon /></button>
+            </span>
+          ))}
+        </div>}
+        {!conceptInteraction && mentions.notice && <small role="status">{mentions.notice}</small>}
+        {!conceptInteraction && pendingContextFiles.length ? (
           <div className="agent-chat__product-upload-choice" role="status">
             <span>
               {pendingContextFiles.length === 1
@@ -1656,10 +1686,19 @@ export function AgentCanvasChatPanel({
           onChange={(event) => {
             const nextDraft = event.target.value;
             if (conceptInteraction && nextDraft.trim()) setSelectedConceptOptionId(null);
-            setDraft(nextDraft);
+            mentions.change(event.currentTarget);
           }}
+          aria-autocomplete="list"
+          aria-controls={mentionOpen ? mentions.menuId : undefined}
+          aria-activedescendant={mentions.activeId}
+          readOnly={Boolean(bindings.length && chat.state.sending)}
+          onCompositionStart={event => mentions.composition(event.currentTarget, true)}
+          onCompositionEnd={event => mentions.composition(event.currentTarget, false)}
+          onBlur={mentions.close}
+          onClick={mentions.atCaret}
           onScroll={(event) => snapChatComposerScroll(event.currentTarget)}
           onKeyDown={(event) => {
+            if (mentions.keyDown(event)) return;
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               void send();
@@ -1674,7 +1713,9 @@ export function AgentCanvasChatPanel({
               aria-label={t("Mention node or image asset")}
               title={t("Mention node or image asset")}
               disabled={Boolean(conceptInteraction) || chat.state.sending}
-              onClick={() => setMentionOpen((current) => !current)}
+              aria-expanded={mentionOpen}
+              onMouseDown={event => event.preventDefault()}
+              onClick={mentions.toggle}
             >
               @
             </button>
@@ -1727,45 +1768,30 @@ export function AgentCanvasChatPanel({
             disabled={conceptInteraction
               ? (!draft.trim() || !conceptCustomAllowed || chat.state.sending
                 || conceptInteractionPending)
-              : (!draft.trim() || chat.state.sending)}
+              : (!draft.trim() || Boolean(mentions.error) || chat.state.sending)}
             onClick={() => void send()}
           >
             <SendIcon />
           </button>
         </div>
         {mentionOpen ? (
-          <div className="agent-chat__mention-menu">
+          <div className="agent-chat__mention-menu" role="listbox" id={mentions.menuId} aria-label={t("Mention node or image asset")}>
             <section>
-              <h4>{t("Nodes")}</h4>
-              {workflow.nodes.map((node) => (
-                <button
-                  type="button"
-                  key={node.node_id}
-                  className={composerContext.selectedNodeIds.includes(node.node_id) ? "is-selected" : ""}
-                  disabled={chat.state.sending}
-                  onClick={() => composerContext.actions.toggleNode(node.node_id)}
-                >
-                  <DocumentIcon />
-                  <span>{node.title}</span>
-                  <small>{node.node_type}</small>
-                </button>
-              ))}
-            </section>
-            <section>
-              <h4>{t("Image assets")}</h4>
-              {imageAssets.map((asset) => (
-                <button
-                  type="button"
-                  key={asset.asset_id}
-                  className={composerContext.selectedAssetIds.includes(asset.asset_id) ? "is-selected" : ""}
-                  disabled={chat.state.sending}
-                  onClick={() => composerContext.actions.toggleAsset(asset.asset_id)}
-                >
-                  <AssetsIcon />
-                  <span>{asset.display_name}</span>
-                  <small>image</small>
-                </button>
-              ))}
+              {!mentions.options.length && <h4>{t("No matching references")}</h4>}
+              {mentions.options.map((item, index) => {
+                const id = mentions.menuId + "-" + index;
+                return <Fragment key={item.nodeId ?? item.key}>
+                  {item.group !== mentions.options[index - 1]?.group && <h4>{t(item.group)}</h4>}
+                  <button type="button" role="option" id={id} data-node-id={item.nodeId}
+                    aria-selected={id === mentions.activeId} tabIndex={-1}
+                    className={id === mentions.activeId ? "is-selected" : ""}
+                    onMouseDown={event => event.preventDefault()} onClick={() => mentions.choose(item)}>
+                    {item.thumbnail ? <img loading="lazy" src={item.thumbnail} alt="" draggable={false} /> : <DocumentIcon />}
+                    <span>{item.label}</span>
+                    <small title={item.detail}>{item.detail}</small>
+                  </button>
+                </Fragment>;
+              })}
             </section>
           </div>
         ) : null}

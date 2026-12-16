@@ -566,6 +566,7 @@ class AgentCanvasBindingService:
             source_structured_content: dict[str, object] = {}
             if isinstance(binding.source, CanvasBindingSourceNodeV2):
                 source = self._workflows.get_node(workflow_id, binding.source.node_id)
+                _check_chat_media_version(binding.metadata, source.output_asset_version_id)
                 if source.output_asset_id is None or source.output_asset_version_id is None:
                     optional_omissions.append(
                         {
@@ -809,6 +810,7 @@ class AgentCanvasBindingService:
             if binding.source_kind == "node_output":
                 source_asset_id = binding.source_asset_id
                 version_id = binding.source_asset_version_id
+                _check_chat_media_version(binding.binding_metadata, version_id)
                 if source_asset_id is None and version_id is None:
                     optional_omissions.append(
                         {
@@ -1058,6 +1060,16 @@ def _binding_model_incompatible_error(decision: object) -> V2PersistenceError:
         "switch_model_required": True,
     }
     return error
+
+
+def _check_chat_media_version(metadata: dict[str, object], version_id: str | None) -> None:
+    pinned = metadata.get("chat_media_version_id")
+    if pinned is not None and pinned != version_id:
+        raise V2PersistenceError(
+            "media_reference_stale",
+            "A selected media version changed. Select it again.",
+            stage="agent_canvas_bindings",
+        )
 
 
 def _frozen_binding_error() -> V2PersistenceError:

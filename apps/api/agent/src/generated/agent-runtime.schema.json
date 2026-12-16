@@ -36332,6 +36332,15 @@
           "title": "Editable Directives",
           "type": "array"
         },
+        "explicit_media_summaries": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Explicit Media Summaries",
+          "type": "array"
+        },
         "mentioned_image_asset_ids": {
           "default": [],
           "items": {
@@ -39357,6 +39366,15 @@
             }
           ],
           "default": null
+        },
+        "explicit_media_summaries": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Explicit Media Summaries",
+          "type": "array"
         },
         "journey_stage": {
           "anyOf": [

@@ -1,3 +1,5 @@
+import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { turnMediaReferenceMessage } from "./conversationRecovery.ts";
 import type { AgentCanvasChatTurnV2 } from "../../../types-v2.ts";
 import { canRetryFailureInScope, turnActionableFailure } from "./actionableFailure.ts";
 
@@ -10,18 +12,20 @@ export function FailedTurnBubble({
   retrying: boolean;
   onRetry: () => void;
 }) {
-  const detail = turn.error_message?.trim()
+  const t = useTranslation();
+  const mediaMessage = turnMediaReferenceMessage(turn);
+  const detail = mediaMessage ? t(mediaMessage) : turn.error_message?.trim()
     || turn.operation_failure?.message.trim()
     || "The Agent could not complete this response.";
-  const canRetry = canRetryFailureInScope(turnActionableFailure(turn), "turn");
+  const canRetry = !mediaMessage && canRetryFailureInScope(turnActionableFailure(turn), "turn");
 
   return (
     <section
       className="agent-chat__failed-turn"
       role="alert"
-      aria-label="Agent response failed"
+      aria-label={t("Agent response failed")}
     >
-      <strong>Agent response failed</strong>
+      <strong>{t("Agent response failed")}</strong>
       <p>{detail}</p>
       {canRetry ? (
         <button

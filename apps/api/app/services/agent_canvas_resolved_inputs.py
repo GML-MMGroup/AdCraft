@@ -62,6 +62,26 @@ class AgentCanvasResolvedInputCompiler:
                 target_node_id,
             )
         else:
+            # A queued run may outlive a regeneration of a selected source.
+            # A previously frozen version must not be silently replaced.
+            selected = {
+                binding.source_id: binding.binding_metadata["chat_media_version_id"]
+                for binding in binding_snapshots
+                if binding.source_kind == "node_output"
+                and binding.binding_metadata.get("chat_media_version_id")
+            }
+            if selected:
+                current = {
+                    node.node_id: node.output_asset_version_id
+                    for node in workflow.nodes
+                    if node.status == "ready"
+                }
+                if any(current.get(key) != pin for key, pin in selected.items()):
+                    raise V2PersistenceError(
+                        "media_reference_stale",
+                        "A selected media version changed. Select it again.",
+                        stage="agent_canvas_resolved_input_compiler",
+                    )
             frozen = self._bindings.resolve_frozen_run_input_resolution(
                 workflow_id,
                 target_node_id,
@@ -275,6 +295,12 @@ def apply_provider_reference_limits(
         )
         over_total_limit = total_limit is not None and len(selected) >= total_limit
         if over_media_limit or over_total_limit:
+            if item.binding_metadata.get("chat_media_version_id"):
+                raise V2PersistenceError(
+                    "guided_reference_model_incompatible",
+                    f"The selected model cannot use all selected {item.media_type} references.",
+                    stage="agent_canvas_resolved_input_compiler",
+                )
             if item.binding_id not in already_omitted:
                 omitted.append(
                     OmittedOptionalInputV2(

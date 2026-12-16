@@ -1,4 +1,35 @@
 import { isV2ApiError } from "../../../api/agentCanvasApi.ts";
+import type { UiMessageKey } from "../../../i18n/uiMessages.ts";
+import type { AgentCanvasChatTurnV2 } from "../../../types-v2.ts";
+
+function mediaReferenceMessage(code: string | null | undefined): UiMessageKey | null {
+  switch (code) {
+    case "media_reference_stale":
+    case "proposal_reference_revision_stale":
+      return "This media changed or is unavailable. Select it again.";
+    case "media_reference_invalid":
+      return "Remove duplicate or invalid references and select again.";
+    case "guided_reference_model_incompatible":
+      return "This model cannot use these references. Select fewer items or switch models.";
+    case "capability_reference_plan_invalid":
+      return "Remove media that this task cannot use, then send your request again.";
+    default:
+      return null;
+  }
+}
+
+export function turnMediaReferenceMessage(
+  turn?: AgentCanvasChatTurnV2 | null, activityCode?: string | null,
+): UiMessageKey | null {
+  const selected = turn?.request?.media_references;
+  // Planning and proposal errors can also come from automatically chosen inputs.
+  for (const code of [turn?.operation_failure?.code, activityCode, turn?.error_code]) {
+    if (!code?.startsWith("media_reference_") && !(Array.isArray(selected) && selected.length)) continue;
+    const message = mediaReferenceMessage(code);
+    if (message) return message;
+  }
+  return null;
+}
 
 export type ConversationRecoveryScope =
   | "interaction"
@@ -74,6 +105,11 @@ export function conversationRecoveryFromError(
 ): ConversationRecoveryView {
   const copy = scopeCopy(scope);
   const detail = technicalDetail(error);
+
+  if (scope === "composer" && isV2ApiError(error)) {
+    const message = mediaReferenceMessage(error.code);
+    if (message) return { scope, ...copy, message, technicalDetail: detail, action: "none" };
+  }
 
   if (isV2ApiError(error) && error.code === "guidance_orphaned_stall") {
     return {

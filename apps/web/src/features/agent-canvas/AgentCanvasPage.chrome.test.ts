@@ -300,7 +300,7 @@ describe("AgentCanvasPage chrome", () => {
     expect(source).toContain("cancelActiveNodeDrag();");
     expect(source).toContain("dragCancellationPendingRef.current = true;");
     expect(source).toMatch(
-      /onNodeDragStop=\{\(_event, node, draggedNodes\) => \{[\s\S]*?if \(dragCancellationPendingRef\.current\) \{[\s\S]*?dragCancellationPendingRef\.current = false;[\s\S]*?return;/,
+      /onNodeDragStop=\{\(event, node, draggedNodes\) => \{[\s\S]*?if \(dragCancellationPendingRef\.current\) \{[\s\S]*?dragCancellationPendingRef\.current = false;[\s\S]*?return;/,
     );
     expect(source).toMatch(
       /moveNodes\(dragStartPositionsRef\.current, dragResult\.positions\)[\s\S]*?catch\(\(\) => \{[\s\S]*?refreshWorkflow\(\)/,
