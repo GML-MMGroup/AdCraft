@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from "react";
 import { subscribeProviderConfigurationChanges } from "../../../api/providerConfigurationEvents";
-import { v2Api, type RemakePlan } from "../../../api/v2Client";
+import { agentCanvasApi, type RemakePlan } from "../../../api/agentCanvasApi";
 import type { AgentAssetBrowserItem } from "../assets/assetSelection";
 import { canvasAuthoringErrorMessage } from "../canvas/canvasErrorMessage";
 
@@ -14,7 +14,7 @@ export function useRemakeVideoDuration(workflowId: string, video: AgentAssetBrow
   useEffect(() => {
     if (!assetId || !version) return;
     const controller = new AbortController();
-    v2Api.remakePlan(workflowId, { asset_id: assetId, version_id: version }, controller.signal)
+    agentCanvasApi.remakePlan(workflowId, { asset_id: assetId, version_id: version }, controller.signal)
       .then(plan => {
         if (!controller.signal.aborted) setResult({ key, plan });
       })

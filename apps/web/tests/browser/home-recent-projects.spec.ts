@@ -25,6 +25,7 @@ async function mockApi(page: Page, getResponse: () => { status?: number; items?:
     const url = new URL(route.request().url());
     apiRequests.push(url.pathname + url.search);
     if (url.pathname.endsWith("/health")) return route.fulfill({ json: { service: "AdCraft", mode: "mock" } });
+    if (url.pathname === "/api/v1/providers") return route.fulfill({ json: { items: [] } });
     if (url.pathname === "/api/v2/projects") {
       expect(url.searchParams.get("status")).toBe("active");
       expect(url.searchParams.get("limit")).toBe("4");
@@ -54,13 +55,19 @@ for (const width of [1440, 390]) {
     await expect(section.locator(".section-title p")).toHaveCount(0);
     await expect(section.locator(".home-recent-actions")).toHaveCount(0);
     await section.scrollIntoViewIfNeeded();
-    await expect(section.getByText("No cover yet")).toHaveCount(2);
+    await expect(section.getByText("No cover yet")).toHaveCount(0);
+    for (const project of fixtures.filter((item) => !item.cover)) {
+      const card = section.locator(`[data-project-id="${project.project_id}"]`);
+      await expect(card).toContainText(project.name);
+      await expect(card.locator("img")).toHaveCount(0);
+    }
+    await expect(section.locator(".recent-card__missing")).toHaveCount(0);
     for (const img of await section.locator("img").all()) {
       await img.scrollIntoViewIfNeeded();
       await expect.poll(() => img.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
     }
     expect(requests.mediaRequests.sort()).toEqual(["/media/recent-poster-1.webp", "/media/recent-preview-0.webp"]);
-    expect(requests.apiRequests.filter((url) => !url.endsWith("/health"))).toEqual(["/api/v2/projects?status=active&limit=4"]);
+    expect(requests.apiRequests.filter((url) => !url.endsWith("/health") && url !== "/api/v1/providers")).toEqual(["/api/v2/projects?status=active&limit=4"]);
     await expect(section.locator("video")).toHaveCount(0);
     await expect(section.getByText("New fragrance product reel")).toHaveCount(0);
     expect(await section.locator("[data-project-id]").first().evaluate((element) => getComputedStyle(element).backgroundImage)).not.toContain("card1");
@@ -117,13 +124,16 @@ test("broken cover falls back without preventing project navigation", async ({ p
 });
 
 test("does not load the Recent module or catalog while far outside the viewport", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 300 });
+  // The landscape hero has a 360px minimum height. Leave a full preload margin below the fold.
+  const viewport = { width: 1440, height: 80 };
+  await page.setViewportSize(viewport);
   const { apiRequests } = await mockApi(page);
   const modules: string[] = [];
   page.on("request", (request) => { if (request.url().includes("/home/HomeRecentProjects")) modules.push(request.url()); });
   await page.goto("/");
   const section = page.getByRole("region", { name: "Recent Projects" });
   await expect(section.getByRole("status")).toHaveCount(1);
+  expect((await section.boundingBox())!.y).toBeGreaterThan(viewport.height + 320);
   await page.waitForTimeout(350);
   expect(modules).toEqual([]);
   expect(apiRequests.filter((url) => url.startsWith("/api/v2/projects"))).toEqual([]);

@@ -3,7 +3,7 @@ import { createOperationKey } from "../../../api/operationKey";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Clapperboard, FolderOpen, Library, MapPin, Package, Play, Upload, UserRound, X } from "lucide-react";
 import type { AgentCanvasWorkflowV2, CanvasNodeV2, CanvasPositionV2, ProjectAssetSummaryV2 } from "../../../types-v2";
-import { v2Api, isNetworkError, isV2ApiError } from "../../../api/v2Client";
+import { agentCanvasApi, isNetworkError, isV2ApiError } from "../../../api/agentCanvasApi";
 import { useUiLocale } from "../../../i18n/locale";
 import { useTranslation } from "../../../i18n/useTranslation";
 import { VideoRemakeIcon } from "../../../icons";
@@ -211,7 +211,7 @@ export function VideoRemakeDialog({ workflow, actions, origin, onClose, onDraftR
           return image?.identity.versionId ? [{ role, asset_id: image.assetId, version_id: image.identity.versionId }] : [];
         });
         setAnalyzing(true);
-        const result = await v2Api.analyzeRemakeScript(workflowId, {
+        const result = await agentCanvasApi.analyzeRemakeScript(workflowId, {
           asset_id: clip.assetId, version_id: selected.video.identity.versionId, segment,
           locale: chinese ? "zh-CN" : "en", images, direction,
         });

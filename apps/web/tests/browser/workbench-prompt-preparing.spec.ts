@@ -6,19 +6,21 @@ for (const nodeType of nodeTypes) {
   test(`${nodeType} prompt preparation uses the shared inline loop`, async ({ page }) => {
     await page.goto(`/tests/browser/agent-canvas-manual-prompt-mock.html?promptPreparing=${nodeType}`);
 
-    const overlay = page.getByText("提示词正在准备...", { exact: true });
-    await expect(overlay).toHaveClass(/agent-node-workbench__preparing-prompt/);
+    const overlay = page.locator(".agent-node-workbench__preparing-prompt");
+    await expect(overlay).toHaveText(/^Pro/);
     await expect(page.getByRole("textbox")).toHaveAttribute("aria-busy", "true");
     await expect(page.getByLabel("Prompt preparation status")).toHaveCount(0);
 
-    const animationState = await overlay.evaluate((element) => ({
-      animations: element.getAnimations().length,
-      bounds: element.getBoundingClientRect().toJSON(),
-      editor: element.parentElement?.getBoundingClientRect().toJSON(),
-    }));
-    expect(animationState.animations).toBe(1);
-    expect(animationState.bounds.width).toBeLessThanOrEqual(animationState.editor.width);
-    expect(animationState.bounds.height).toBeLessThanOrEqual(animationState.editor.height);
+    // Measure the full string in the same frame, before the loop restarts.
+    await expect.poll(() => overlay.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const editor = element.parentElement!.getBoundingClientRect();
+      return {
+        text: element.textContent,
+        fits: bounds.width <= editor.width && bounds.height <= editor.height,
+      };
+    }), { intervals: [100], timeout: 8000 }).toEqual({ text: "Prompt is being prepared...", fits: true });
+    await expect.poll(() => overlay.textContent(), { intervals: [100] }).toMatch(/^P(ro?)?$/);
 
     await page.getByRole("button", { name: "Mark prompt ready" }).click();
     await expect(overlay).toHaveCount(0);
@@ -27,11 +29,15 @@ for (const nodeType of nodeTypes) {
 }
 
 test("reduced motion keeps the full preparation copy without a running loop", async ({ page }) => {
+  await page.clock.install();
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/tests/browser/agent-canvas-manual-prompt-mock.html?promptPreparing=image");
 
-  const overlay = page.getByText("提示词正在准备...", { exact: true });
+  const overlay = page.locator(".agent-node-workbench__preparing-prompt");
   await expect(overlay).toBeVisible();
+  await expect(overlay).toHaveText("Prompt is being prepared...");
+  await page.clock.runFor(1100);
+  await expect(overlay).toHaveText("Prompt is being prepared...");
   await expect.poll(() => overlay.evaluate(element => element.getAnimations().length)).toBe(0);
   await expect(page.getByRole("textbox")).toHaveAttribute("aria-busy", "true");
 });
@@ -41,8 +47,8 @@ test("typing real input immediately removes the preparation overlay and saves on
 
   const editor = page.getByRole("textbox");
   await editor.fill("A user-authored script direction.");
-  await expect(page.getByText("提示词正在准备...", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".agent-node-workbench__preparing-prompt")).toHaveCount(0);
   await expect(editor).toHaveAttribute("aria-busy", "false");
   await expect(page.getByTestId("manual-prompt-events")).toContainText("patch-start:A user-authored script direction.");
-  await expect(page.getByTestId("manual-prompt-events")).not.toContainText("提示词正在准备");
+  await expect(page.getByTestId("manual-prompt-events")).not.toContainText("Prompt is being prepared");
 });

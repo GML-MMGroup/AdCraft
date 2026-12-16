@@ -250,12 +250,12 @@ describe("theme styles", () => {
 
   test("hides the project search placeholder on focus and uses the approved caret color", () => {
     const themeStyles = source("styles/theme.css");
-    const projectStyles = source("pages/projects.css");
+    const toolbarStyles = source("components/catalog-toolbar.css");
     const selectedControl = declarationBlock(themeStyles, ":root .clear-glass-control.is-active");
-    const searchBox = declarationBlock(projectStyles, ".projects-toolbar .search-box");
+    const searchBox = Array.from(toolbarStyles.matchAll(/\.catalog-search\s*\{([^}]+)\}/g), match => match[1]).join("\n");
     const interactiveSearchBox = declarationBlock(
-      projectStyles,
-      ".projects-toolbar .search-box.clear-glass-control.is-active:is(:hover, :focus, :focus-visible, :active)",
+      toolbarStyles,
+      ".catalog-search.clear-glass-control.is-active:is(:hover, :focus, :focus-visible, :active)",
     );
 
     expect(searchBox).toContain("caret-color: #9DAFE6");
@@ -270,7 +270,7 @@ describe("theme styles", () => {
       expect(interactiveSearchBox).toContain(selectedStyle);
     }
     expect(interactiveSearchBox).toContain("transform: none");
-    expect(declarationBlock(projectStyles, ".projects-toolbar .search-box:focus::placeholder")).toContain("color: transparent");
+    expect(declarationBlock(toolbarStyles, ".catalog-search:focus::placeholder")).toContain("color: transparent");
   });
 
   test("keeps the new project card on the shared clear-glass control treatment", () => {
