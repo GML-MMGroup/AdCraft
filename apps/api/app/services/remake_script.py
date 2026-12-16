@@ -1,7 +1,6 @@
 """Analyze an immutable, workflow-owned clip and retain the script for retry."""
 
 import base64
-import fcntl
 import hashlib
 import json
 import math
@@ -11,6 +10,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import httpx
+from filelock import FileLock, Timeout
 
 from app.core.config import Settings
 from app.persistence.errors import V2PersistenceError
@@ -230,11 +230,11 @@ def analyze_workflow_clip(
     key = hashlib.sha256((MODEL + ":v2:" + request.model_dump_json()).encode()).hexdigest()
     result_path = folder / f"{key}.json"
     # The per-input claim spans the provider call and atomic result publication.
-    with (folder / f"{key}.lock").open("a") as claim:
-        try:
-            fcntl.flock(claim, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise _error("remake_script_busy", "This clip is already being analyzed.") from exc
+    try:
+        claim = FileLock(folder / f"{key}.lock").acquire(blocking=False)
+    except Timeout as exc:
+        raise _error("remake_script_busy", "This clip is already being analyzed.") from exc
+    with claim:
         if result_path.exists():
             return RemakeScriptResult.model_validate_json(result_path.read_bytes())
         started = utc_now()

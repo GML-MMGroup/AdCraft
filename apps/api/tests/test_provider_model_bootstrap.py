@@ -1,5 +1,6 @@
 """Installation defaults honor exact configured identities without provider calls."""
 
+from contextvars import ContextVar
 from dataclasses import replace
 import socket
 
@@ -30,7 +31,26 @@ def no_network(monkeypatch):
     def reject_network(*args, **kwargs):
         raise AssertionError("Model bootstrap must not contact a provider")
 
-    monkeypatch.setattr(socket.socket, "connect", reject_network)
+    # On Windows asyncio creates its wakeup pipe via a loopback socketpair.
+    # Only allow connect inside socketpair itself, including on TestClient's thread.
+    creating_pair = ContextVar("creating_pair", default=False)
+    socketpair = socket.socketpair
+    connect = socket.socket.connect
+
+    def local_pair(*args, **kwargs):
+        token = creating_pair.set(True)
+        try:
+            return socketpair(*args, **kwargs)
+        finally:
+            creating_pair.reset(token)
+
+    def guarded_connect(sock, address):
+        if not creating_pair.get():
+            reject_network()
+        return connect(sock, address)
+
+    monkeypatch.setattr(socket, "socketpair", local_pair)
+    monkeypatch.setattr(socket.socket, "connect", guarded_connect)
     monkeypatch.setattr(socket, "create_connection", reject_network)
 
 
