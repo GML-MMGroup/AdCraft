@@ -1,4 +1,4 @@
-import { v2Api, type RemakePlan } from "../../../api/v2Client";
+import { agentCanvasApi, type RemakePlan } from "../../../api/agentCanvasApi";
 import type { useTranslation } from "../../../i18n/useTranslation";
 import type { AgentCanvasWorkflowV2, CanvasNodeV2, CanvasPositionV2, ProjectAssetSummaryV2 } from "../../../types-v2";
 import { toProjectAssetBrowserItem, type AgentAssetBrowserItem } from "../assets/assetSelection";
@@ -42,7 +42,7 @@ export async function prepareSegmentedRemake({
     if (!isCurrent()) return;
     if (progress.clips.has(index)) continue;
     onProgress?.(t("Preparing segment {index}/{count}…", { index: index + 1, count }));
-    const { asset } = await v2Api.remakeClip(workflow.workflow_id, {
+    const { asset } = await agentCanvasApi.remakeClip(workflow.workflow_id, {
       asset_id: source.assetId, version_id: version, index, count, model_ref: plan.model_ref,
     });
     progress.clips.set(index, { ...asset, duration_seconds: segment.end_seconds - segment.start_seconds });

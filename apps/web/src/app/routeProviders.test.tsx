@@ -1,6 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
@@ -24,6 +26,7 @@ const { api, fetchMock, v2Api, isV2ApiError, isNetworkError } = vi.hoisted(() =>
 
 vi.mock("../api/client", () => ({ api, mediaUrl: (path: string) => path }));
 vi.mock("../api/v2Client", () => ({ v2Api, isV2ApiError, isNetworkError }));
+vi.mock("../features/mode-icon-lab/ParticleIconStudy", () => ({ ParticleIconStudy: () => null }));
 vi.mock("../pages/WorkflowPage", () => ({
   WorkflowPage: () => <WorkflowPageProbe />,
 }));
@@ -37,6 +40,7 @@ vi.mock("../pages/ApiSpacePage", () => ({
   ApiSpacePage: () => <div>API Space page</div>,
 }));
 import App from "../App";
+import { useModeLaunch } from "../features/mode-selection/ModeLaunchContext";
 import { AppProvider } from "../AppContext";
 import { useApp } from "../AppContextValue";
 import {
@@ -47,10 +51,13 @@ import {
 
 const webRoot = process.cwd();
 const entryGraphAnalyzer = join(webRoot, "scripts/perf/check-entry-graph.mjs");
-const manifestPath = join(webRoot, "dist/.vite/manifest.json");
 
 function WorkflowPageProbe() {
-  const { agentCanvasWorkflow } = useApp();
+  const { agentCanvasWorkflow, workspaceHydrated } = useApp();
+  const ready = useModeLaunch()?.ready;
+  useEffect(() => {
+    if (agentCanvasWorkflow && workspaceHydrated) ready?.();
+  }, [agentCanvasWorkflow, workspaceHydrated, ready]);
   return <div>Workflow page {agentCanvasWorkflow?.workflow_id ?? "empty"}</div>;
 }
 
@@ -64,11 +71,49 @@ function ProjectsPageProbe() {
   );
 }
 
+async function startDraft(entry: "creation" | "remake") {
+  await screen.findByText("API ready");
+  if (entry === "creation") {
+    fireEvent.click(screen.getByRole("button", { name: /create your project/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Personal Creation/ }));
+  } else {
+    fireEvent.click(screen.getByRole("button", { name: "Remake a video" }));
+  }
+  await screen.findByText("Workflow page workflow-created", {}, { timeout: 10_000 });
+  await waitFor(() => expect(window.location.pathname).toBe("/workflow/project-created"));
+  expect(window.location.search).toBe(entry === "remake" ? "?tool=video-remake" : "");
+  expect(v2Api.createAgentCanvasProject).toHaveBeenCalledTimes(1);
+}
+
+async function expectLightweightRoute(route: string) {
+  if (route === "/") {
+    await waitFor(() => expect(document.querySelector(".recent-strip")).toBeTruthy());
+    // A warm Home cache may satisfy the four-project preview without a request.
+    expect(v2Api.listProjectsWithEtag.mock.calls.length).toBeLessThanOrEqual(1);
+    for (const [scope, limit, cursor] of v2Api.listProjectsWithEtag.mock.calls) {
+      expect([scope, limit, cursor]).toEqual(["active", 4, undefined]);
+    }
+  } else {
+    await screen.findByText("Assets page");
+    expect(v2Api.listProjectsWithEtag).not.toHaveBeenCalled();
+  }
+  expect(v2Api.projectWithEtag).not.toHaveBeenCalled();
+  expect(v2Api.agentCanvasWorkflowWithEtag).not.toHaveBeenCalled();
+  expect(api.listAssets).not.toHaveBeenCalled();
+  expect(api.nodeCatalog).not.toHaveBeenCalled();
+  expect(api.workflowNodes).not.toHaveBeenCalled();
+}
+
 function resetApiMocks() {
-  fetchMock.mockResolvedValue({
+  fetchMock.mockImplementation(async (url: string) => ({
     ok: true,
-    json: async () => ({ service: "AdCraft", mode: "test" }),
-  });
+    json: async () => url.endsWith("/providers")
+      ? { items: [{ credentials: {
+          text: { configured: true }, image: { configured: true },
+          video: { configured: true }, audio: { configured: true },
+        } }] }
+      : { service: "AdCraft", mode: "test" },
+  }));
   api.health.mockResolvedValue({ service: "AdCraft", mode: "test" });
   api.listAssets.mockResolvedValue({ assets: [] });
   api.nodeCatalog.mockResolvedValue({ nodes: [] });
@@ -229,17 +274,11 @@ describe("route providers", () => {
       </AppProvider>,
     );
 
-    await screen.findByText("API ready");
-    fireEvent.click(screen.getByRole("button", { name: /create your project/i }));
-
-    await screen.findByText("Workflow page workflow-created", {}, { timeout: 10_000 });
-
-    expect(window.location.pathname).toBe("/workflow/project-created");
+    await startDraft("creation");
     expect(window.localStorage.getItem(WORKSPACE_ACTIVE_PROJECT_KEY)).toBe("project-created");
     expect(window.localStorage.getItem("ad-workflow-active-workflow")).toBeNull();
     expect(window.localStorage.getItem("ad-workflow-copilot-messages")).not.toBe("persisted-messages");
     await waitFor(() => expect(loadCanvasSnapshot(window.localStorage, "local-workflow")).toBeUndefined());
-    expect(v2Api.createAgentCanvasProject).toHaveBeenCalledTimes(1);
     expect(v2Api.agentCanvasWorkflowWithEtag).not.toHaveBeenCalled();
   });
 
@@ -250,9 +289,7 @@ describe("route providers", () => {
       </AppProvider>,
     );
 
-    await screen.findByText("API ready");
-    fireEvent.click(screen.getByRole("button", { name: /create your project/i }));
-    await screen.findByText("Workflow page workflow-created", {}, { timeout: 10_000 });
+    await startDraft("remake");
 
     await waitFor(() => expect(window.history.state?.usr ?? null).toBeNull());
 
@@ -382,7 +419,7 @@ describe("route providers", () => {
     expect(v2Api.agentCanvasWorkflowWithEtag).toHaveBeenCalledWith("workflow-project-a");
   });
 
-  test("hydrates projects after leaving a fresh workflow draft", async () => {
+  test.each(["creation", "remake"] as const)("hydrates projects after leaving a fresh %s draft", async (entry) => {
     const project = {
       project_id: "project-after-draft",
       workflow_id: "workflow-after-draft",
@@ -406,10 +443,9 @@ describe("route providers", () => {
       </AppProvider>,
     );
 
-    await screen.findByText("API ready");
-    fireEvent.click(screen.getByRole("button", { name: /create your project/i }));
-    await screen.findByText("Workflow page workflow-created", {}, { timeout: 10_000 });
+    await startDraft(entry);
 
+    await waitFor(() => expect(document.querySelector("[inert]")).toBeNull());
     fireEvent.click(screen.getByRole("link", { name: "Projects" }));
 
     await screen.findByText("Restored project list");
@@ -435,7 +471,9 @@ describe("route providers", () => {
     expect(v2Api.agentCanvasWorkflowWithEtag).not.toHaveBeenCalled();
   });
 
-  test("shows the health failure state without workspace hydration", async () => {
+  test.each(["/", "/assets"])("shows the health failure state without workspace hydration on %s", async (route) => {
+    window.localStorage.setItem(WORKSPACE_ACTIVE_PROJECT_KEY, "persisted-project");
+    window.history.replaceState({}, "", route);
     fetchMock.mockRejectedValueOnce(new Error("offline"));
 
     render(
@@ -445,10 +483,12 @@ describe("route providers", () => {
     );
 
     await screen.findByText("Demo mode");
-    expect(v2Api.listProjectsWithEtag).not.toHaveBeenCalled();
+    await expectLightweightRoute(route);
   });
 
-  test("shows hybrid storage warnings from the lightweight provider", async () => {
+  test.each(["/", "/assets"])("shows hybrid storage warnings from the lightweight provider on %s", async (route) => {
+    window.localStorage.setItem(WORKSPACE_ACTIVE_PROJECT_KEY, "persisted-project");
+    window.history.replaceState({}, "", route);
     render(
       <AppProvider>
         <App />
@@ -461,11 +501,18 @@ describe("route providers", () => {
     }));
 
     expect(await screen.findByText("Storage write failed")).toBeTruthy();
-    expect(v2Api.listProjectsWithEtag).not.toHaveBeenCalled();
+    await expectLightweightRoute(route);
   });
 
-  test("keeps workspace chunks out of the actual built Home route closure", () => {
-    execFileSync("npm", ["run", "build"], { cwd: webRoot, stdio: "pipe" });
+  test("keeps workspace chunks out of the actual built Home route closure", ({ onTestFinished }) => {
+    const outDir = mkdtempSync(join(tmpdir(), "adcraft-entry-"));
+    onTestFinished(() => rmSync(outDir, { recursive: true, force: true }));
+    const manifestPath = join(outDir, ".vite/manifest.json");
+    execFileSync(process.execPath, [
+      join(webRoot, "node_modules/vite/bin/vite.js"), "build", "--manifest", "--outDir", outDir, "--logLevel", "error",
+    ], {
+      cwd: webRoot, stdio: ["ignore", "ignore", "inherit"],
+    });
 
     function staticGraph(entry: string) {
       const graphResult = spawnSync(process.execPath, [

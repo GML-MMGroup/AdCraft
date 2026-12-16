@@ -69,7 +69,7 @@ describe("ProjectsPage project rename", () => {
     const createProjectCard = screen.getByRole("button", { name: "New Project" });
     expect(createProjectCard.classList.contains("create-card--new-project")).toBe(true);
     expect(createProjectCard.classList.contains("clear-glass-control")).toBe(true);
-    expect(screen.getByText("7/24/2026")).toBeTruthy();
+    expect(screen.getByText(new Date("2026-07-24T08:00:00Z").toLocaleDateString())).toBeTruthy();
     expect(screen.queryByText(/Last worked/i)).toBeNull();
     expect(screen.queryByText("Draft")).toBeNull();
     expect(screen.queryByText("Open")).toBeNull();

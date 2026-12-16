@@ -1,4 +1,4 @@
-import { V2ApiError, v2Api } from "../../../api/v2Client";
+import { V2ApiError, agentCanvasApi } from "../../../api/agentCanvasApi";
 import { LocaleProvider } from "../../../i18n/locale";
 import type { CanvasNodeCreateRequestV2, CanvasNodeV2 } from "../../../types-v2";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -10,7 +10,7 @@ function stubVideoUpload(displayName: string, durationSeconds = 12) {
     source_type: "upload", status: "ready", mime_type: "video/mp4", checksum: "checksum",
     preview_url: null, media_url: null, width: 1280, height: 720, duration_seconds: durationSeconds };
   const result = { workflow_id: "wf", asset };
-  vi.spyOn(v2Api, "remakePlan").mockResolvedValue({
+  vi.spyOn(agentCanvasApi, "remakePlan").mockResolvedValue({
     duration: durationSeconds, model_ref: "fast", model: "Seedance 2.0 Fast", limit: 15.2,
     aspect_ratio: "9:16", output_resolution: "720x1280", generate_audio: true,
     segments: durationSeconds > 15.2 ? [
@@ -103,7 +103,7 @@ it.each(["Product image", "Character image", "Scene reference"])("shows upload p
   upload.finish();
   await screen.findByText("Image");
   expect(screen.queryByRole("progressbar")).toBeNull();
-  expect(v2Api.remakePlan).not.toHaveBeenCalled();
+  expect(agentCanvasApi.remakePlan).not.toHaveBeenCalled();
 });
 
 it("displays the segment and model call counts before generation, only for direct remakes", async () => {
@@ -137,7 +137,7 @@ it("retains one call for a reference at the provider input limit", async () => {
 
 it("blocks generation while checking and lets users retry an unreadable reference", async () => {
   const upload = stubVideoUpload("Unknown clip");
-  vi.mocked(v2Api.remakePlan).mockRejectedValueOnce(new Error("Offline"));
+  vi.mocked(agentCanvasApi.remakePlan).mockRejectedValueOnce(new Error("Offline"));
   openRemake();
   chooseVideo();
   upload.finish();
@@ -149,7 +149,7 @@ it("blocks generation while checking and lets users retry an unreadable referenc
 
 it("explains which default is missing in Chinese and retries without another upload", async () => {
   const upload = stubVideoUpload("参考短片");
-  vi.mocked(v2Api.remakePlan).mockRejectedValueOnce(new V2ApiError({
+  vi.mocked(agentCanvasApi.remakePlan).mockRejectedValueOnce(new V2ApiError({
     status: 409, code: "model_default_not_configured", details: { default_key: "video" },
     message: "No installation default is configured for this node type.",
     violations: [], suggestedActions: [], payload: null,
@@ -182,9 +182,9 @@ it.each(["recommended", "my"])("connects one shared %s character image to both v
     source, status: "ready", assetId: "actor", identity: { assetId: "actor", versionId: "actor-v1" },
     displayName: "Actor", mediaType: "image", projectAsset: null,
   } } }));
-  vi.spyOn(v2Api, "remakeClip").mockImplementation(async (_, request) => ({
+  vi.spyOn(agentCanvasApi, "remakeClip").mockImplementation(async (_, request) => ({
     workflow_id: "wf", asset: { ...upload.asset, asset_id: "cut-" + request.index, version_id: "v-" + request.index },
-  } as Awaited<ReturnType<typeof v2Api.remakeClip>>));
+  } as Awaited<ReturnType<typeof agentCanvasApi.remakeClip>>));
   let next = 0;
   const createNode = vi.fn(async (input: CanvasNodeCreateRequestV2) => ({
     ...input, node_id: input.source_asset_id ?? "node-" + next++, revision: 1,
@@ -234,9 +234,9 @@ it.each(["actor-v2", null])("does not submit when the selected library version c
 
 it("cuts real references, connects segments in order and reuses the batch after a run submission error", async () => {
   const upload = stubVideoUpload("Long clip", 29.51263);
-  const cut = vi.spyOn(v2Api, "remakeClip").mockImplementation(async (_, request) => ({
+  const cut = vi.spyOn(agentCanvasApi, "remakeClip").mockImplementation(async (_, request) => ({
     workflow_id: "wf", asset: { ...upload.asset, asset_id: "cut-" + request.index, version_id: "v-" + request.index },
-  } as Awaited<ReturnType<typeof v2Api.remakeClip>>));
+  } as Awaited<ReturnType<typeof agentCanvasApi.remakeClip>>));
   const submit = vi.fn().mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(undefined);
   const onSubmissionChange = vi.fn();
   let nextId = 0;
@@ -347,7 +347,7 @@ it("closes immediately, continues creating the video, and restores the same draf
 });
 
 it("turns a video alone into an editable script and a connected draft without submitting a video run", async () => {
-  const analyze = vi.spyOn(v2Api, "analyzeRemakeScript").mockResolvedValue({
+  const analyze = vi.spyOn(agentCanvasApi, "analyzeRemakeScript").mockResolvedValue({
     content: "0–14s  Show the product.", duration_seconds: 14, source_start_seconds: 18, aspect_ratio: "16:9",
   });
   const onGenerate = vi.fn();

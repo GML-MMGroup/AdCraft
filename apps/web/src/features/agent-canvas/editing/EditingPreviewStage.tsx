@@ -124,7 +124,10 @@ export function EditingPreviewStage({
     () => sequence ?? buildPlayableEditingSequence(inputs.videos),
     [inputs.videos, sequence],
   );
-  const sequenceDuration = activeSequence.duration;
+  // The editor ruler includes unused source time. Preview ends with the last playable clip.
+  const sequenceDuration = activeSequence.segments.reduce(
+    (end, segment) => Math.max(end, segment.timelineEnd), 0,
+  );
   const mapping = mapTimelineTimeToSource(activeSequence.segments, playheadSeconds);
   const activeInput = mapping
     ? activeSequence.videos.find((input) => input.referenceId === mapping.referenceId) ?? null

@@ -768,7 +768,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(screen.getByRole("alert").textContent).not.toContain("real person");
   });
 
-  it("defaults subtitles off and saves the enabled setting before running a video", async () => {
+  it("defaults subtitles on and saves the disabled setting before running a video", async () => {
     const node = { ...makeNode("video"), parameters: { duration_seconds: 8, generate_audio: false } };
     const patchNode = vi.fn(async (_id, patch, options) => { options.onSaved({ ...node, ...patch, revision: 2 }); });
     const props = renderWorkbench(node, {
@@ -777,30 +777,30 @@ describe("AgentCanvasInlineWorkbench", () => {
     });
     const toggle = screen.getByRole("button", { name: "Generate subtitles" });
     expect(toggle.closest("footer")).toBeTruthy();
-    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
     expect(props.patchNode).not.toHaveBeenCalled();
     fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Run video node" }));
     await waitFor(() => expect(props.patchNode).toHaveBeenCalledWith(node.node_id, expect.objectContaining({
-      parameters: { duration_seconds: 8, generate_audio: false, generate_subtitles: true },
+      parameters: { duration_seconds: 8, generate_audio: false, generate_subtitles: false },
     }), expect.any(Object)));
     await waitFor(() => expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
-      parameters: { duration_seconds: 8, generate_audio: false, generate_subtitles: true },
+      parameters: { duration_seconds: 8, generate_audio: false, generate_subtitles: false },
     })));
   });
 
-  it("restores saved subtitles and persists disabling them independently of audio", async () => {
-    const node = { ...makeNode("video"), parameters: { generate_subtitles: true, generate_audio: true } };
+  it("restores disabled subtitles and persists enabling them independently of audio", async () => {
+    const node = { ...makeNode("video"), parameters: { generate_subtitles: false, generate_audio: true } };
     const props = renderWorkbench(node, {
       providerModels: [audioVideoModel], providerDefaultModelRef: audioVideoModel.model_ref,
     });
     const toggle = screen.getByRole("button", { name: "Generate subtitles" });
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: "Run video node" }));
     await waitFor(() => expect(props.patchNode).toHaveBeenCalledWith(node.node_id, expect.objectContaining({
-      parameters: { generate_subtitles: false, generate_audio: true },
+      parameters: { generate_subtitles: true, generate_audio: true },
     }), expect.any(Object)));
   });
 
