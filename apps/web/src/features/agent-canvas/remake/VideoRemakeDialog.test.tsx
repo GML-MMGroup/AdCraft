@@ -176,6 +176,62 @@ it("explains which default is missing in Chinese and retries without another upl
   expect(createNode).not.toHaveBeenCalled();
 });
 
+it.each(["recommended", "my"])("connects one shared %s character image to both video segments", async source => {
+  const upload = stubVideoUpload("Long clip", 22);
+  sessionStorage.setItem("adcraft:video-remake:wf", JSON.stringify({ selected: { character: {
+    source, status: "ready", assetId: "actor", identity: { assetId: "actor", versionId: "actor-v1" },
+    displayName: "Actor", mediaType: "image", projectAsset: null,
+  } } }));
+  vi.spyOn(v2Api, "remakeClip").mockImplementation(async (_, request) => ({
+    workflow_id: "wf", asset: { ...upload.asset, asset_id: "cut-" + request.index, version_id: "v-" + request.index },
+  } as Awaited<ReturnType<typeof v2Api.remakeClip>>));
+  let next = 0;
+  const createNode = vi.fn(async (input: CanvasNodeCreateRequestV2) => ({
+    ...input, node_id: input.source_asset_id ?? "node-" + next++, revision: 1,
+    output_asset_version_id: input.source_asset_id === "actor" ? "actor-v1" : null,
+  } as CanvasNodeV2));
+  const createBinding = vi.fn().mockResolvedValue({ binding_id: "link" });
+  const submit = vi.fn();
+  render(<VideoRemakeDialog
+    workflow={{ workflow_id: "wf", project_id: "pf", workflow_schema_version: 2, canvas_model: "agent_canvas_v1",
+      revision: 1, layout_revision: 1, nodes: [], bindings: [], assets: [] }}
+    actions={{ createNode, createBinding, patchNode: vi.fn() }} origin={() => ({ x: 0, y: 0 })}
+    onClose={vi.fn()} onDraftReady={vi.fn()} onGenerate={submit} onSubmissionChange={vi.fn()} />);
+  chooseVideo();
+  upload.finish();
+  fireEvent.click(await screen.findByRole("button", { name: "Generate segments" }));
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  const actors = createNode.mock.calls.filter(([node]) => node.source_asset_id === "actor");
+  expect(actors).toHaveLength(1);
+  expect(actors[0][0].structured_content).toMatchObject({ remake_reference_role: "character" });
+  const links = createBinding.mock.calls.map(([input]) => input).filter(input => input.input_role === "image_reference");
+  expect(links.map(link => link.target_node_id)).toEqual(submit.mock.calls[0][1].nodes.map((n: CanvasNodeV2) => n.node_id));
+  for (const link of links) expect(link).toMatchObject({
+    source: { kind: "node_output", source_node_id: "actor" }, order: 2, label: "Character image",
+  });
+});
+
+it.each(["actor-v2", null])("does not submit when the selected library version cannot be confirmed (%s)", async version => {
+  sessionStorage.setItem("adcraft:video-remake:wf", JSON.stringify({ selected: { character: {
+    source: "recommended", status: "ready", assetId: "actor", identity: { assetId: "actor", versionId: "actor-v1" },
+    displayName: "Actor", mediaType: "image", projectAsset: null,
+  } } }));
+  const createNode = vi.fn(async (input: CanvasNodeCreateRequestV2) => ({
+    ...input, node_id: input.source_asset_id ?? "video", output_asset_version_id: version,
+  } as CanvasNodeV2));
+  const createBinding = vi.fn();
+  const submit = vi.fn();
+  render(<VideoRemakeDialog
+    workflow={{ workflow_id: "wf", project_id: "pf", workflow_schema_version: 2, canvas_model: "agent_canvas_v1",
+      revision: 1, layout_revision: 1, nodes: [], bindings: [], assets: [] }}
+    actions={{ createNode, createBinding, patchNode: vi.fn() }} origin={() => ({ x: 0, y: 0 })}
+    onClose={vi.fn()} onDraftReady={vi.fn()} onGenerate={submit} onSubmissionChange={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Generate video" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("This reference version changed");
+  expect(createBinding).not.toHaveBeenCalled();
+  expect(submit).not.toHaveBeenCalled();
+});
+
 it("cuts real references, connects segments in order and reuses the batch after a run submission error", async () => {
   const upload = stubVideoUpload("Long clip", 29.51263);
   const cut = vi.spyOn(v2Api, "remakeClip").mockImplementation(async (_, request) => ({

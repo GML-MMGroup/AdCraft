@@ -1,13 +1,13 @@
 import { mediaUrl } from "../api/client";
-import { ChevronDownIcon, EditIcon, ImageIcon, StarIcon, TrashIcon, VideoIcon } from "../icons";
+import { useTranslation } from "../i18n/useTranslation";
+import { EditIcon, ImageIcon, StarIcon, TrashIcon, VideoIcon } from "../icons";
 import type { V2ProjectCover } from "../projects/v2ProjectCover";
 import { StableMediaPreview } from "../workflow/StableMediaPreview.tsx";
-import { memo, useEffect, useRef, useState, type FocusEvent as ReactFocusEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type Ref } from "react";
+import { memo, useEffect, useState, type Ref } from "react";
 
 export const ProjectCard = memo(function ProjectCard({
   projectId,
   name,
-  modeBadge,
   time,
   favorite,
   cover,
@@ -26,7 +26,6 @@ export const ProjectCard = memo(function ProjectCard({
 }: {
   projectId: string;
   name: string;
-  modeBadge?: string;
   time: string;
   favorite: boolean;
   cover?: V2ProjectCover | null;
@@ -43,45 +42,17 @@ export const ProjectCard = memo(function ProjectCard({
   onSelect?: () => void;
   cardRef?: Ref<HTMLElement>;
 }) {
-  const [actionsOpen, setActionsOpen] = useState(false);
-  const actionTriggerRef = useRef<HTMLButtonElement>(null);
-
-  function handleActionTriggerClick(event: ReactMouseEvent<HTMLButtonElement>) {
-    event.stopPropagation();
-    setActionsOpen((open) => !open);
-  }
-
-  function handleActionMenuEnter() {
-    setActionsOpen(true);
-  }
-
-  function handleActionMenuLeave(event: ReactPointerEvent<HTMLDivElement>) {
-    if (event.currentTarget.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-    setActionsOpen(false);
-  }
-
-  function handleActionMenuBlur(event: ReactFocusEvent<HTMLDivElement>) {
-    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-    setActionsOpen(false);
-  }
-
-  function handleTrash(event: ReactMouseEvent<HTMLButtonElement>) {
-    event.stopPropagation();
-    setActionsOpen(false);
-    onTrash?.();
-  }
-
-  function handleToggleFavorite(event: ReactMouseEvent<HTMLButtonElement>) {
-    event.stopPropagation();
-    onToggleFavorite?.();
-  }
+  const t = useTranslation();
 
   return (
     <article ref={cardRef} className={`project-card${selectionMode ? " is-selection-mode" : ""}${selected ? " is-selected" : ""}`} data-project-id={projectId} data-project-card={name.toLowerCase()}>
       <button
         className="project-card-open"
         type="button"
-        aria-label={selectionMode ? `${selected ? "Deselect" : "Select"} ${name}` : undefined}
+        aria-label={selectionMode
+          ? t(selected ? "Deselect {name}" : "Select {name}", { name })
+          : t("Open {name}", { name })}
+        title={name}
         aria-pressed={selectionMode ? selected : undefined}
         disabled={selectionMode && selectionDisabled}
         onClick={() => {
@@ -89,14 +60,7 @@ export const ProjectCard = memo(function ProjectCard({
           else onOpen(projectId);
         }}
       >
-        <ProjectPreviewImage projectId={projectId} workflowId={workflowId} cover={cover} coverPriority={coverPriority} name={name} />
-        <div className="card-body">
-          <h3>
-            {name}
-            {modeBadge ? <span className="project-card-mode-badge">{modeBadge}</span> : null}
-          </h3>
-          <p>{time}</p>
-        </div>
+        <ProjectPreviewImage projectId={projectId} workflowId={workflowId} cover={cover} coverPriority={coverPriority} />
       </button>
       {selectionMode ? (
         <input
@@ -104,73 +68,64 @@ export const ProjectCard = memo(function ProjectCard({
           type="checkbox"
           checked={selected}
           disabled={selectionDisabled}
-          aria-label={`Select ${name}`}
-          onClick={(event) => event.stopPropagation()}
+          aria-label={t("Select {name}", { name })}
           onChange={onSelect}
         />
-      ) : null}
-      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- Menu container only tracks hover/focus state; all actions are native buttons. */}
-      {!selectionMode ? <div className={`project-action-menu ${actionsOpen ? "is-open" : ""}`} onPointerEnter={handleActionMenuEnter} onPointerLeave={handleActionMenuLeave} onBlur={handleActionMenuBlur}>
-        <button
-          ref={actionTriggerRef}
-          className="project-action-trigger"
-          type="button"
-          aria-label={`Open actions for ${name}`}
-          aria-haspopup="menu"
-          aria-expanded={actionsOpen}
-          title="Project actions"
-          onClick={handleActionTriggerClick}
-        >
-          <ChevronDownIcon />
-        </button>
-        <div className="project-action-list" role="menu" aria-label={`${name} actions`} aria-hidden={!actionsOpen}>
-          <button
-            className="project-menu-btn project-rename-btn"
-            type="button"
-            role="menuitem"
-            tabIndex={actionsOpen ? 0 : -1}
-            aria-label={`Rename ${name}`}
-            title="Rename project"
-            onClick={(event) => {
-              event.stopPropagation();
-              setActionsOpen(false);
-              onRename?.(actionTriggerRef.current ?? event.currentTarget);
-            }}
-          >
-            <EditIcon />
-          </button>
-          <button
-            className="project-menu-btn project-cover-btn"
-            type="button"
-            role="menuitem"
-            tabIndex={actionsOpen ? 0 : -1}
-            aria-label={`Change cover for ${name}`}
-            title="Change cover"
-            onClick={(event) => {
-              event.stopPropagation();
-              setActionsOpen(false);
-              onChangeCover?.();
-            }}
-          >
-            <ImageIcon />
-          </button>
-          <button className="project-menu-btn project-trash-btn" type="button" role="menuitem" tabIndex={actionsOpen ? 0 : -1} aria-label={`Move ${name} to trash`} title="Move to trash" onClick={handleTrash}>
-            <TrashIcon />
-          </button>
-          <button
-            className={`project-menu-btn project-favorite-btn ${favorite ? "is-favorite" : ""}`}
-            type="button"
-            role="menuitem"
-            tabIndex={actionsOpen ? 0 : -1}
-            aria-label={favorite ? `Remove ${name} from favorites` : `Add ${name} to favorites`}
-            aria-pressed={favorite}
-            title={favorite ? "Remove favorite" : "Add favorite"}
-            onClick={handleToggleFavorite}
-          >
-            <StarIcon />
-          </button>
+      ) : (
+        <div className="project-card-actions">
+          {onToggleFavorite && (
+            <button
+              className="project-card-action project-favorite-btn"
+              type="button"
+              aria-label={t(favorite ? "Remove {name} from favorites" : "Add {name} to favorites", { name })}
+              aria-pressed={favorite}
+              title={t(favorite ? "Remove favorite" : "Add favorite")}
+              onClick={onToggleFavorite}
+            >
+              <StarIcon />
+            </button>
+          )}
+          {onChangeCover && (
+            <button
+              className="project-card-action project-cover-btn"
+              type="button"
+              aria-label={t("Change cover for {name}", { name })}
+              title={t("Change cover")}
+              onClick={onChangeCover}
+            >
+              <ImageIcon />
+            </button>
+          )}
+          {onTrash && (
+            <button
+              className="project-card-action project-trash-btn"
+              type="button"
+              aria-label={t("Move {name} to trash", { name })}
+              title={t("Move to trash")}
+              onClick={onTrash}
+            >
+              <TrashIcon />
+            </button>
+          )}
         </div>
-      </div> : null}
+      )}
+      <div className="card-body">
+        <div className="project-card-title">
+          <h3>{name}</h3>
+          {!selectionMode && onRename && (
+            <button
+              className="project-card-action project-rename-btn"
+              type="button"
+              aria-label={t("Rename {name}", { name })}
+              title={t("Rename project")}
+              onClick={(event) => onRename(event.currentTarget)}
+            >
+              <EditIcon />
+            </button>
+          )}
+        </div>
+        <p>{time}</p>
+      </div>
     </article>
   );
 });
@@ -180,13 +135,11 @@ function ProjectPreviewImage({
   workflowId,
   cover,
   coverPriority,
-  name,
 }: {
   projectId: string;
   workflowId?: string;
   cover?: V2ProjectCover | null;
   coverPriority: number;
-  name: string;
 }) {
   const [generatedPoster, setGeneratedPoster] = useState<{ coverKey: string; url: string }>({ coverKey: "", url: "" });
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -236,21 +189,23 @@ function ProjectPreviewImage({
     return (
       <span className="preview project-preview-image is-empty">
         {cover?.mediaType === "video" ? <VideoIcon /> : <ImageIcon />}
-        <span className="sr-only">{name}</span>
       </span>
     );
   }
   return (
-    <span className="preview project-preview-image">
+    <span className="preview project-preview-image" key={previewUrl}>
       <StableMediaPreview
         src={previewUrl}
         alt=""
         loading={coverPriority >= 3 ? "eager" : "lazy"}
         fetchPriority={coverPriority >= 3 ? "high" : "auto"}
         decoding="async"
+        onLoad={({ currentTarget: image }) => {
+          // Reuse the decoded preview (often a blob URL) without bypassing lazy loading.
+          image.parentElement?.style.setProperty("--project-cover", `url(${JSON.stringify(image.currentSrc)})`);
+        }}
         onError={() => setPreviewFailed(true)}
       />
-      <span className="sr-only">{name}</span>
     </span>
   );
 }

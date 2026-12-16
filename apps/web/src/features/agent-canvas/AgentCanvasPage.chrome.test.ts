@@ -130,7 +130,10 @@ describe("AgentCanvasPage chrome", () => {
     expect(source).toContain("onEdgesDelete={deleteEdges}");
     expect(source).toContain("highlightNodeRelatedCanvasEdges(");
     expect(source).toContain("toAgentCanvasFlowEdgesForNodeIds(");
-    expect(source).toMatch(/\[visibleCanonicalNodeIds, workflow\?\.bindings\]/);
+    expect(source).toMatch(/\[visibleCanonicalNodeIds, workflow\?\.bindings, references\]/);
+    expect(source).toContain("references.sources");
+    expect(source).toContain("nodes={renderedNodes}");
+    expect(source).toContain("getNodes().filter(node => !node.data.readOnlyReference)");
     expect(source).toContain("runtimeChangedCanvasNodeIds(");
     expect(source).toContain("session.state.selectedNodeId");
     expect(canvasCss).toContain(".agent-canvas-board .react-flow__edge.selected .react-flow__edge-path");

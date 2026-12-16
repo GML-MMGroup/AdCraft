@@ -84,6 +84,7 @@ export interface AgentCanvasNodeData extends Record<string, unknown>, AgentCanva
   asset?: ProjectAssetSummaryV2 | null;
   runtime?: NodeRuntimeV2 | null;
   workbenchActive?: boolean;
+  readOnlyReference?: boolean;
   runPending?: boolean;
   disabled?: boolean;
   showInputHandle?: boolean;

@@ -39,6 +39,7 @@ export function Layout({ children, workflowControls }: LayoutProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const isWorkflowRoute = useMatch("/workflow/*") !== null;
+  const showTutorial = useMatch("/api-space") !== null;
   const usesClearGlassRail = ["/", "/projects", "/assets", "/trash"].includes(location.pathname)
     || location.pathname.startsWith("/workflow");
 
@@ -136,10 +137,12 @@ export function Layout({ children, workflowControls }: LayoutProps) {
             <LanguageSwitcher />
             {!isWorkflowRoute && (
               <>
-                <Link className="ghost-btn" to="/?guide=1" onClick={closeAccountMenu}>
-                  <TutorialIcon />
-                  <span>{labels.tutorial}</span>
-                </Link>
+                {showTutorial && (
+                  <Link className="ghost-btn" to="/?guide=1" onClick={closeAccountMenu}>
+                    <TutorialIcon />
+                    <span>{labels.tutorial}</span>
+                  </Link>
+                )}
                 <button
                   className="avatar-btn"
                   aria-label={labels.account.menu}

@@ -410,14 +410,16 @@ export function toAgentCanvasFlowEdgesForNodeIds(
   bindings: CanvasBindingV2[],
   visibleNodeIdsInput: readonly string[],
   previousEdges: readonly Edge[] = [],
+  referenceSources?: ReadonlyMap<string, string>,
 ): Edge[] {
   const previousEdgesById = new Map(previousEdges.map((edge) => [edge.id, edge]));
   const visibleNodeIds = new Set(visibleNodeIdsInput);
   return [...bindings]
     .sort((left, right) => left.order - right.order)
     .flatMap((binding) => {
-    if (!binding.enabled || binding.source.kind !== "node_output"
-      || !visibleNodeIds.has(binding.source.source_node_id)
+    const sourceId = binding.source.kind === "node_output"
+      ? binding.source.source_node_id : referenceSources?.get(binding.binding_id);
+    if (!binding.enabled || !sourceId || !visibleNodeIds.has(sourceId)
       || !visibleNodeIds.has(binding.target_node_id)) return [];
     const previous = previousEdgesById.get(binding.binding_id);
     const previousBinding = previous?.data && typeof previous.data === "object"
@@ -425,13 +427,14 @@ export function toAgentCanvasFlowEdgesForNodeIds(
       : undefined;
     if (
       previous
-      && previous.source === binding.source.source_node_id
+      && previous.source === sourceId
       && previous.target === binding.target_node_id
       && previousBinding === binding
     ) return [previous];
     return [{
         id: binding.binding_id,
-        source: binding.source.source_node_id,
+        source: sourceId,
+        ...(binding.source.kind === "image_asset" ? { selectable: false, deletable: false, focusable: false } : {}),
         target: binding.target_node_id,
         sourceHandle: "output",
         targetHandle: "input",
@@ -440,7 +443,7 @@ export function toAgentCanvasFlowEdgesForNodeIds(
           type: MarkerType.ArrowClosed,
           width: 14,
           height: 14,
-          color: canvasConnectionColor(binding.source.source_node_id),
+          color: canvasConnectionColor(sourceId),
         },
         data: { binding },
       }];

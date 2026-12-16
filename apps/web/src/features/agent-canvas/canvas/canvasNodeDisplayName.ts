@@ -9,6 +9,12 @@ const english: Translate = (key, values) => translateUi("en-US", key, values);
 
 /** Labels use persisted creative identity, never canvas position, array order, or run state. */
 export function canvasNodeDisplayName(node: CanvasNodeV2, t: Translate = english): string {
+  if (node.creative_role === "general_image") {
+    const role = node.structured_content?.remake_reference_role;
+    if (role === "character") return t("Character image");
+    if (role === "product") return t("Product image");
+    if (role === "scene") return t("Scene reference");
+  }
   // The remake dialog persists the title in the locale used to create the node.
   if (node.creative_role === "general_video"
     && (node.title === "Remake a video" || node.title === uiMessages["Remake a video"])) {

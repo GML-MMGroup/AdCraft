@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { LocaleProvider } from "../i18n/locale";
 import { ProjectsPage } from "./ProjectsPage.tsx";
 
 const fixture = vi.hoisted(() => ({
@@ -37,11 +38,9 @@ vi.mock("../AppContextValue", () => ({
 }));
 
 function openRenameDialog() {
-  const actionsTrigger = screen.getByRole("button", { name: "Open actions for Summer launch" });
-  fireEvent.click(actionsTrigger);
-  const trigger = screen.getByRole("menuitem", { name: "Rename Summer launch" });
+  const trigger = screen.getByRole("button", { name: "Rename Summer launch" });
   fireEvent.click(trigger);
-  return actionsTrigger;
+  return trigger;
 }
 
 describe("ProjectsPage project rename", () => {
@@ -76,15 +75,21 @@ describe("ProjectsPage project rename", () => {
     expect(screen.queryByText("Open")).toBeNull();
   });
 
-  it("keeps the project card overlay equally clear while hovering", () => {
+  it("keeps progressive blur on the cover and stable on hover", () => {
     const styles = readFileSync(resolve(process.cwd(), "src/pages/projects.css"), "utf8");
     const hoverRule = styles.match(/\.project-card:is\(:hover, :has\(\.project-card-open:focus-visible\)\)\s*\{([\s\S]*?)\n\}/m)?.[1];
-    const overlayRule = [...styles.matchAll(/^\.project-card-open::after\s*\{([\s\S]*?)\n\}/gm)]
-      .map((match) => match[1])
-      .find((rule) => rule.includes("position: absolute"));
+    const layers = [...styles.matchAll(/\.project-preview-image::(?:before|after)\s*\{([^}]+)\}/g)]
+      .map((match) => match[1]);
 
-    expect(overlayRule).toContain("backdrop-filter: none");
-    expect(overlayRule).toContain("-webkit-backdrop-filter: none");
+    expect(layers).toHaveLength(2);
+    for (const layer of layers) {
+      expect(layer).toContain("linear-gradient(transparent");
+    }
+    const [upper, lower] = layers.map((layer) => Number(layer.match(/blur\((\d+)px\)/)?.[1]));
+    expect(upper).toBeGreaterThan(0);
+    expect(lower).toBeGreaterThan(upper);
+    expect(styles).toContain("background: var(--project-cover, none)");
+    expect(styles).toContain("mask-image: var(--cover-mask)");
     expect(hoverRule).not.toContain("backdrop-filter");
     expect(hoverRule).not.toContain("background:");
 
@@ -103,42 +108,62 @@ describe("ProjectsPage project rename", () => {
     expect(fixture.openProject).not.toHaveBeenCalled();
   });
 
-  it("opens an accessible custom dialog from an icon-only rename action", () => {
+  it("opens the rename dialog directly from the button after the project name", () => {
     const promptSpy = vi.spyOn(window, "prompt");
-    render(<ProjectsPage navigate={vi.fn()} />);
+    const navigate = vi.fn();
+    render(<ProjectsPage navigate={navigate} />);
 
-    const actionList = document.querySelector(".project-action-list") as HTMLDivElement;
-    const hiddenRename = document.querySelector(".project-rename-btn") as HTMLButtonElement;
-    expect(actionList.getAttribute("aria-hidden")).toBe("true");
-    expect(hiddenRename.tabIndex).toBe(-1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Open actions for Summer launch" }));
-    const trigger = screen.getByRole("menuitem", { name: "Rename Summer launch" });
-    expect(actionList.getAttribute("aria-hidden")).toBe("false");
-    expect(trigger.tabIndex).toBe(0);
-
+    const trigger = screen.getByRole("button", { name: "Rename Summer launch" });
+    expect(screen.getByRole("heading", { name: "Summer launch" }).nextElementSibling).toBe(trigger);
+    expect(trigger.closest(".project-card-open")).toBeNull();
     expect(trigger.querySelector("svg")).toBeTruthy();
     expect(trigger.textContent?.trim()).toBe("");
     fireEvent.click(trigger);
 
+    expect(navigate).not.toHaveBeenCalled();
     expect(promptSpy).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Rename project" })).toBeTruthy();
-    expect((screen.getByRole("textbox", { name: "Project name" }) as HTMLInputElement).value).toBe("Summer launch");
+    const input = screen.getByRole("textbox", { name: "Project name" }) as HTMLInputElement;
+    expect(input.value).toBe("Summer launch");
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
 
-    const cancel = screen.getByRole("button", { name: "Cancel rename" });
-    const confirm = screen.getByRole("button", { name: "Confirm rename" });
-    expect(cancel.classList.contains("project-rename-action--cancel")).toBe(true);
-    expect(confirm.classList.contains("project-rename-action--confirm")).toBe(true);
-    expect(cancel.querySelector("svg")).toBeTruthy();
-    expect(confirm.querySelector("svg")).toBeTruthy();
-    expect(cancel.textContent?.trim()).toBe("");
-    expect(confirm.textContent?.trim()).toBe("");
-    expect(confirm.hasAttribute("disabled")).toBe(true);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(cancel.textContent).toBe("Cancel");
+    expect(save.textContent).toBe("Save");
+    expect(save.hasAttribute("disabled")).toBe(true);
 
     fireEvent.click(cancel);
     expect(screen.queryByRole("dialog", { name: "Rename project" })).toBeNull();
-    expect(actionList.getAttribute("aria-hidden")).toBe("true");
-    expect(hiddenRename.tabIndex).toBe(-1);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("localizes the dialog and keeps the error associated with the field until the next edit", async () => {
+    fixture.renameProject.mockResolvedValueOnce(false);
+    render(
+      <LocaleProvider initialLocale="zh-CN">
+        <ProjectsPage navigate={vi.fn()} />
+      </LocaleProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "重命名Summer launch" }));
+
+    expect(screen.getByRole("dialog", { name: "重命名项目" })).toBeTruthy();
+    const input = screen.getByRole("textbox", { name: "项目名称" });
+    const save = screen.getByRole("button", { name: "保存" });
+    expect(screen.getByRole("button", { name: "取消" })).toBeTruthy();
+    fireEvent.change(input, { target: { value: "夏日新品" } });
+    fireEvent.click(save);
+
+    const error = await screen.findByRole("alert");
+    expect(error.textContent).toBe("无法重命名项目，请重试。");
+    expect(input.getAttribute("aria-describedby")).toBe(error.id);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    fireEvent.change(input, { target: { value: "  " } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(input.hasAttribute("aria-describedby")).toBe(false);
+    expect(input.getAttribute("aria-invalid")).toBe("false");
+    expect(save.hasAttribute("disabled")).toBe(true);
   });
 
   it("trims and submits a changed name, then closes the dialog", async () => {
@@ -157,7 +182,7 @@ describe("ProjectsPage project rename", () => {
     });
   });
 
-  it("supports Escape cancellation and restores focus to the project actions trigger", async () => {
+  it("supports Escape cancellation and restores focus to the rename button", async () => {
     render(<ProjectsPage navigate={vi.fn()} />);
     const trigger = openRenameDialog();
 
@@ -165,7 +190,6 @@ describe("ProjectsPage project rename", () => {
 
     expect(screen.queryByRole("dialog", { name: "Rename project" })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(fixture.renameProject).not.toHaveBeenCalled();
   });
 
@@ -175,7 +199,7 @@ describe("ProjectsPage project rename", () => {
 
     const input = screen.getByRole("textbox", { name: "Project name" });
     fireEvent.change(input, { target: { value: "Autumn campaign" } });
-    const confirm = screen.getByRole("button", { name: "Confirm rename" });
+    const confirm = screen.getByRole("button", { name: "Save" });
 
     confirm.focus();
     fireEvent.keyDown(confirm, { key: "Tab" });

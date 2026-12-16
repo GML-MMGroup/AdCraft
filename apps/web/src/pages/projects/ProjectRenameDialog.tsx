@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { CloseIcon, ConfirmIcon } from "../../icons.tsx";
+import { useTranslation } from "../../i18n/useTranslation";
+import { EditIcon } from "../../icons.tsx";
 import type { ProjectListItem } from "./ProjectList.tsx";
 
 type ProjectRenameDialogProps = {
@@ -10,13 +11,14 @@ type ProjectRenameDialogProps = {
 };
 
 export function ProjectRenameDialog({ project, onClose, onRename }: ProjectRenameDialogProps) {
+  const t = useTranslation();
   const [draft, setDraft] = useState(project.name);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [hasError, setHasError] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
-  const inputId = useId();
+  const errorId = useId();
   const trimmedDraft = draft.trim();
   const canSubmit = Boolean(trimmedDraft) && trimmedDraft !== project.name && !isSubmitting;
 
@@ -35,7 +37,7 @@ export function ProjectRenameDialog({ project, onClose, onRename }: ProjectRenam
     event.preventDefault();
     if (!canSubmit) return;
     setIsSubmitting(true);
-    setError(null);
+    setHasError(false);
     inputRef.current?.focus();
 
     try {
@@ -43,7 +45,7 @@ export function ProjectRenameDialog({ project, onClose, onRename }: ProjectRenam
       if (!renamed) throw new Error("Rename was not accepted");
       onClose();
     } catch {
-      setError("Unable to rename this project. Try again.");
+      setHasError(true);
       setIsSubmitting(false);
       inputRef.current?.focus();
     }
@@ -93,46 +95,50 @@ export function ProjectRenameDialog({ project, onClose, onRename }: ProjectRenam
         aria-labelledby={titleId}
         aria-busy={isSubmitting}
       >
-        <header className="project-rename-dialog__header">
-          <h2 id={titleId}>Rename project</h2>
-        </header>
+        <h2 id={titleId}>
+          <EditIcon />
+          {t("Rename project")}
+        </h2>
         <form className="project-rename-form" onSubmit={submitRename}>
-          <label htmlFor={inputId}>Project name</label>
           <input
-            id={inputId}
             ref={inputRef}
             type="text"
+            aria-label={t("Project name")}
+            placeholder={t("Project name")}
+            aria-invalid={hasError}
+            aria-describedby={hasError ? errorId : undefined}
             value={draft}
             readOnly={isSubmitting}
             autoComplete="off"
             onKeyDown={handleDialogKeyDown}
             onChange={(event) => {
               setDraft(event.target.value);
-              if (error) setError(null);
+              setHasError(false);
             }}
           />
-          {error ? <p className="project-rename-error" role="alert">{error}</p> : null}
+          {hasError && (
+            <p id={errorId} className="project-rename-error" role="alert">
+              {t("Unable to rename this project. Try again.")}
+            </p>
+          )}
           <div className="project-rename-actions">
             <button
               className="project-rename-action project-rename-action--cancel"
               type="button"
-              aria-label="Cancel rename"
-              title="Cancel"
               disabled={isSubmitting}
               onKeyDown={handleDialogKeyDown}
               onClick={closeDialog}
             >
-              <CloseIcon />
+              {t("Cancel")}
             </button>
             <button
               className="project-rename-action project-rename-action--confirm"
               type="submit"
-              aria-label={isSubmitting ? "Renaming project" : "Confirm rename"}
-              title={isSubmitting ? "Renaming project" : "Rename"}
+              aria-label={isSubmitting ? t("Renaming project") : undefined}
               disabled={!canSubmit}
               onKeyDown={handleDialogKeyDown}
             >
-              {isSubmitting ? <span className="project-rename-spinner" aria-hidden="true" /> : <ConfirmIcon />}
+              {isSubmitting ? <span className="project-rename-spinner" aria-hidden="true" /> : t("Save")}
             </button>
           </div>
         </form>

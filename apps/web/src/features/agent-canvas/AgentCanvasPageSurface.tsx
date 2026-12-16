@@ -175,6 +175,7 @@ import {
 } from "./workflowRefreshReveal.ts";
 import { useAgentCanvasHistoryKeyboard } from "./history/useAgentCanvasHistoryKeyboard.ts";
 import { useAgentCanvasSession } from "./session/useAgentCanvasSession.ts";
+import { projectRemakeReferences } from "./remake/projectRemakeReferences";
 import { ScenePromptFailureNoticeHost } from "./notifications/ScenePromptFailureNoticeHost.tsx";
 
 const nodeTypes = { agentCanvas: AgentCanvasNodeRenderer };
@@ -291,6 +292,9 @@ export function AgentCanvasPage() {
     beginNodeRun,
   } = live.actions;
   const [nodes, setNodes] = useNodesState<AgentCanvasFlowNode>([]);
+  const references = useMemo(() => projectRemakeReferences(workflow), [workflow]);
+  const renderedNodes = useMemo(() => references.cards.length
+    ? [...nodes, ...references.cards] : nodes, [nodes, references.cards]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [searchParams, setSearchParams] = useSearchParams();
   const openRemake = (open: boolean) => setSearchParams(current => {
@@ -897,15 +901,16 @@ export function AgentCanvasPage() {
       const nextEdges = workflow?.bindings
         ? toAgentCanvasFlowEdgesForNodeIds(
           workflow.bindings,
-          visibleCanonicalNodeIds,
+          [...visibleCanonicalNodeIds, ...references.cards.map(card => card.id)],
           canonicalEdgesRef.current,
+          references.sources,
         )
         : [];
       const stableEdges = reuseCanvasArray(canonicalEdgesRef.current, nextEdges);
       canonicalEdgesRef.current = stableEdges;
       return stableEdges;
     },
-    [visibleCanonicalNodeIds, workflow?.bindings],
+    [visibleCanonicalNodeIds, workflow?.bindings, references],
   );
   const presentedEdges = useMemo(
     () => {
@@ -1381,7 +1386,7 @@ export function AgentCanvasPage() {
     const instance = flowRef.current;
     if (!workflow || !instance || layoutPreviewActive) return;
 
-    const flowNodes = instance.getNodes();
+    const flowNodes = instance.getNodes().filter(node => !node.data.readOnlyReference);
     if (!flowNodes.length) return;
     const viewport = instance.getViewport();
     const isolatedRowWidth = Math.max(
@@ -1431,7 +1436,7 @@ export function AgentCanvasPage() {
     }
     installedViewportWorkflowIdRef.current = nextWorkflow.workflow_id;
     const workflowId = nextWorkflow.workflow_id;
-    const nodeIds = nextWorkflow.nodes.map((node) => node.node_id);
+    const nodeIds = [...nextWorkflow.nodes.map((node) => node.node_id), ...references.cards.map(card => card.id)];
     viewportInstallFrameRef.current = window.requestAnimationFrame(() => {
       viewportInstallFrameRef.current = null;
       if (activeWorkflowIdRef.current !== workflowId) return;
@@ -1447,7 +1452,7 @@ export function AgentCanvasPage() {
         reducedMotion,
       }).catch(() => undefined);
     });
-  }, []);
+  }, [references.cards]);
 
   const initializeFlow = useCallback((instance: ReactFlowInstance<AgentCanvasFlowNode, Edge>) => {
     flowRef.current = instance;
@@ -1525,19 +1530,25 @@ export function AgentCanvasPage() {
               if (state !== "submitted") openRemake(state === "failed");
             })}
             onGenerate={async (node, batch) => {
-              if (batch) {
+              const videos = new Set((batch?.nodes ?? [node]).map(item => item.node_id));
+              const flow = flowRef.current;
+              const inputs = flow?.getEdges().filter(edge => videos.has(edge.target)) ?? [];
+              const hasImages = inputs.some(edge => flow?.getNode(edge.source)?.data.node.node_type === "image");
+              if (batch || hasImages) {
                 setSelectedNodeId(node.node_id);
+                const ids = new Set([...videos, node.node_id]);
+                if (hasImages) inputs.forEach(edge => ids.add(edge.source));
                 void flowRef.current?.fitView({
-                  nodes: [...batch.nodes, node].map(item => ({ id: item.node_id })),
+                  nodes: [...ids].map(id => ({ id })),
                   // Leave room for the final video to appear to the right of Editing.
-                  padding: { left: "12%", right: "39%", y: "14%" },
+                  padding: batch ? { left: "12%", right: hasImages ? "26%" : "39%", y: "14%" } : 0.22,
                   maxZoom: 1, duration: reducedMotionPreference() ? 0 : 420,
                 });
-                await live.actions.runRemakeBatch(batch.nodes, batch.operationId);
               } else {
                 focusNode(node.node_id);
-                await runNode(node);
               }
+              if (batch) await live.actions.runRemakeBatch(batch.nodes, batch.operationId);
+              else await runNode(node);
             }} />
         </Suspense>
       )}
@@ -1686,7 +1697,7 @@ export function AgentCanvasPage() {
         }}
       >
         <ReactFlow<AgentCanvasFlowNode, Edge>
-          nodes={nodes}
+          nodes={renderedNodes}
           edges={renderedEdges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
@@ -1711,6 +1722,7 @@ export function AgentCanvasPage() {
           onEdgesChange={onEdgesChange}
           onNodesChange={handleNodeChanges}
           onNodeClick={(_event, node) => {
+            if (node.data.readOnlyReference) return;
             clearEdgeSelection();
             setSelectedNodeId(node.id);
             scheduleExitForNodeSelection(node.id);
@@ -1718,11 +1730,13 @@ export function AgentCanvasPage() {
           onNodeDoubleClick={(event, node) => {
             event.preventDefault();
             event.stopPropagation();
+            if (node.data.readOnlyReference) return;
             clearEdgeSelection();
             setSelectedNodeId(node.id);
             focusCanvasNode(node.id);
           }}
           onNodeContextMenu={(event, node) => {
+            if (node.data.readOnlyReference) return event.preventDefault();
             openNodeContextMenu(event, node);
           }}
           onNodeDragStart={(_event, node, draggedNodes) => {

@@ -1,4 +1,6 @@
 import { canvasConnectionColor } from "./connection-effects/connectionColor.ts";
+import { projectRemakeReferences } from "../remake/projectRemakeReferences";
+import { canvasNodeDisplayName } from "./canvasNodeDisplayName";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -540,6 +542,50 @@ describe("canvasGraphModel", () => {
         source: { kind: "image_asset", source_asset_id: "asset-1" },
       },
     ], workflow.nodes)).toEqual([]);
+  });
+
+  it("shows a shared, pinned library image for old remakes without rewriting the workflow", () => {
+    const asset = { ...workflow.assets[0], version_id: "v1" };
+    const targets = ["a", "b"].map((id, index) => ({
+      ...node(id, "video"), position: { x: 960, y: index * 440 },
+      structured_content: { remake_operation_id: "operation", remake_count: 2, remake_index: index },
+    }));
+    const bindings = targets.map(({ node_id }) => ({
+      ...workflow.bindings[0], binding_id: "link-" + node_id, target_node_id: node_id, order: 2,
+      source: { kind: "image_asset" as const, source_asset_id: asset.asset_id, source_asset_version_id: "v1" },
+    }));
+    const old = { ...workflow, nodes: targets, bindings, assets: [asset] };
+    const original = JSON.stringify(old);
+    const { cards, sources } = projectRemakeReferences(old);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ draggable: false, deletable: false, selectable: false, connectable: false });
+    expect(canvasNodeDisplayName(cards[0].data.node)).toBe("Character image");
+    expect(cards[0].data.asset).toBe(asset);
+    const edges = toAgentCanvasFlowEdgesForNodeIds(bindings, ["a", "b", cards[0].id], [], sources);
+    expect(edges.map(e => [e.source, e.target])).toEqual([[cards[0].id, "a"], [cards[0].id, "b"]]);
+    expect(JSON.stringify(old)).toBe(original);
+    expect(projectRemakeReferences({ ...old, assets: [{ ...asset, version_id: "v2" }] }).cards).toEqual([]);
+    expect(projectRemakeReferences({ ...old, bindings: bindings.map(b => ({ ...b, enabled: false })) }).cards).toEqual([]);
+    expect(projectRemakeReferences({ ...old, nodes: [node("a", "video")] }).cards).toEqual([]);
+    const existing = { ...node("visible", "image"), status: "ready" as const, output_asset_version_id: "v1" };
+    const reused = projectRemakeReferences({ ...old, nodes: [...targets, existing] });
+    expect(reused.cards).toHaveLength(0);
+    expect([...reused.sources.values()]).toEqual(["visible", "visible"]);
+  });
+
+  it("also shows a pinned scene reference for a single direct remake", () => {
+    const target = { ...node("single", "video"), title: "Remake a video" };
+    const asset = { ...workflow.assets[0], version_id: "scene-v1" };
+    const binding = {
+      ...workflow.bindings[0], target_node_id: target.node_id, order: 3,
+      source: { kind: "image_asset" as const, source_asset_id: asset.asset_id, source_asset_version_id: asset.version_id },
+    };
+    const { cards, sources } = projectRemakeReferences({
+      ...workflow, nodes: [target], assets: [asset], bindings: [binding],
+    });
+    expect(cards).toHaveLength(1);
+    expect(canvasNodeDisplayName(cards[0].data.node)).toBe("Scene reference");
+    expect(sources.get(binding.binding_id)).toBe(cards[0].id);
   });
 
   it("renders a persisted World Setting binding and removes it when disabled", () => {

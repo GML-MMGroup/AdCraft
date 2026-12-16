@@ -2,7 +2,7 @@ import { UploadProgress } from "../../../components/UploadProgress";
 import { createOperationKey } from "../../../api/operationKey";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronRight, Clapperboard, FolderOpen, Library, MapPin, Package, Play, Upload, UserRound, X } from "lucide-react";
-import type { CanvasBindingSourceWriteV2, AgentCanvasWorkflowV2, CanvasNodeV2, CanvasPositionV2, ProjectAssetSummaryV2 } from "../../../types-v2";
+import type { AgentCanvasWorkflowV2, CanvasNodeV2, CanvasPositionV2, ProjectAssetSummaryV2 } from "../../../types-v2";
 import { v2Api, isNetworkError, isV2ApiError } from "../../../api/v2Client";
 import { useUiLocale } from "../../../i18n/locale";
 import { useTranslation } from "../../../i18n/useTranslation";
@@ -12,9 +12,10 @@ import { canvasAuthoringErrorMessage, localizeCanvasError } from "../canvas/canv
 import { findAvailableCanvasPosition } from "../canvas/canvasGraphModel";
 import { createDefaultCanvasNodeRequest } from "../model/nodeDefaults";
 import type { useAgentCanvasSession } from "../session/useAgentCanvasSession";
-import { toImageBindingSource, toProjectAssetBrowserItem, toReferenceSelection, type AgentAssetBrowserItem } from "../assets/assetSelection";
+import { toProjectAssetBrowserItem, type AgentAssetBrowserItem } from "../assets/assetSelection";
 import { readRemakeDraft, writeRemakeDraft } from "./remakeDraft";
 import { RemakeAssetPicker } from "./RemakeAssetPicker";
+import { remakeImagePosition } from "./projectRemakeReferences";
 import { newSegmentProgress, prepareSegmentedRemake } from "./prepareSegmentedRemake";
 import { useRemakeVideoDuration } from "./useRemakeVideoDuration";
 import { remakeAssetKey, remakePrompt, remakeSlots, type RemakeSlot } from "./remakePrompt";
@@ -148,41 +149,33 @@ export function VideoRemakeDialog({ workflow, actions, origin, onClose, onDraftR
           const key = remakeAssetKey(item);
           const connection = target.node_id + ":" + key;
           if (draft.connected.has(connection)) continue;
-          let bindingSource: CanvasBindingSourceWriteV2;
-          if (item.projectAsset || scriptMode) {
-            const asset = item.projectAsset;
-            let source = draft.sources.get(key) ?? workflow.nodes.find(node =>
-              node.status === "ready" && node.output_asset_id === item.assetId
-              && (!node.output_asset_version_id || node.output_asset_version_id === item.identity.versionId)
-              && (node.execution_mode === "source_only" || !node.generation_prompt));
-            if (!source) {
-              const clip = segmented && slot === "video";
-              const title = clip ? t("Reference {index}/{count}", { index: row + 1, count: plan.segments.length })
-                : scriptMode ? t(slotLabels[slot]) : item.displayName;
-              source = await create(slot === "video" ? "video" : "image", title, {
-                x: base.x - (segmented && slot !== "video" ? 960 : 480),
-                y: base.y + (slot === "video" ? row * 440 : order * 270),
-              }, asset ?? undefined, clip ? {
-                remake_source: true, remake_index: row, remake_count: plan.segments.length,
-              } : undefined, item.assetId);
-              draft.sources.set(key, source);
-            }
-            if (item.identity.versionId && source.output_asset_version_id
-              && source.output_asset_version_id !== item.identity.versionId) {
-              throw new Error(t("This reference version changed. Reopen the panel and select the image again."));
-            }
-            if (workflow.bindings.some(b => b.target_node_id === target.node_id
-              && b.source.kind === "node_output" && b.source.source_node_id === source.node_id)) continue;
-            bindingSource = { kind: "node_output", source_node_id: source.node_id };
-          } else {
-            const reference = toReferenceSelection(item);
-            if (!reference) throw new Error(t("Choose a file matching this reference type."));
-            if (workflow.bindings.some(b => b.target_node_id === target.node_id && b.source.kind === "image_asset"
-              && b.source.source_asset_id === item.assetId && b.source.source_asset_version_id === item.identity.versionId)) continue;
-            bindingSource = toImageBindingSource(reference);
+          // A restored draft may already have a direct, version-pinned library binding.
+          if (workflow.bindings.some(b => b.target_node_id === target.node_id && b.source.kind === "image_asset"
+            && b.source.source_asset_id === item.assetId && b.source.source_asset_version_id === item.identity.versionId)) continue;
+          const asset = item.projectAsset;
+          let source = draft.sources.get(key) ?? workflow.nodes.find(node =>
+            node.status === "ready" && node.output_asset_id === item.assetId
+            && (node.output_asset_version_id === item.identity.versionId || (!node.output_asset_version_id && asset))
+            && (node.execution_mode === "source_only" || !node.generation_prompt));
+          if (!source) {
+            const clip = segmented && slot === "video";
+            const title = clip ? t("Reference {index}/{count}", { index: row + 1, count: plan.segments.length })
+              : scriptMode ? t(slotLabels[slot]) : item.displayName;
+            const position = slot === "video" ? { x: base.x - 480, y: base.y + row * 440 }
+              : remakeImagePosition(base, Boolean(segmented), remakeSlots.slice(1, order).filter(s => selected[s]).length);
+            source = await create(slot === "video" ? "video" : "image", title, position, asset ?? undefined, clip ? {
+              remake_source: true, remake_index: row, remake_count: plan.segments.length,
+            } : slot === "video" ? undefined : { remake_reference_role: slot }, item.assetId);
+            draft.sources.set(key, source);
           }
+          if (item.identity.versionId && (source.output_asset_version_id || !asset)
+            && source.output_asset_version_id !== item.identity.versionId) {
+            throw new Error(t("This reference version changed. Reopen the panel and select the image again."));
+          }
+          if (workflow.bindings.some(b => b.target_node_id === target.node_id
+            && b.source.kind === "node_output" && b.source.source_node_id === source.node_id)) continue;
           const binding = await actions.createBinding({
-            source: bindingSource,
+            source: { kind: "node_output", source_node_id: source.node_id },
             target_node_id: target.node_id,
             input_role: slot === "video" ? "video_reference" : "image_reference",
             order,
