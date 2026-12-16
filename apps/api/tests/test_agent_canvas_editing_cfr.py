@@ -60,7 +60,8 @@ def create_source(ffmpeg: str, destination: Path, *, fps: int, seconds: int) -> 
             "-f",
             "lavfi",
             "-i",
-            f"color=c=blue:s=64x64:r={fps}:d={seconds}",
+            f"color=c=blue:s=64x64:r={fps}:d={seconds},"
+            f"drawbox=color=red:t=fill:enable='eq(n,{fps * seconds - 1})'",
             "-f",
             "lavfi",
             "-i",
@@ -198,6 +199,31 @@ def test_editing_export_preserves_complete_cfr_timeline(
         staging_path=tmp_path / "editing.mp4",
     )
     assert_cfr_media(result.output_path, ffprobe, fps=fps, seconds=15)
+    # Every clip ends with exactly one red frame. A duplicate or black padding
+    # can pass the timestamp checks while losing the actual end of the cut.
+    frames = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-i",
+            str(result.output_path),
+            "-an",
+            "-vf",
+            "scale=1:1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=60,
+    ).stdout
+    red_frames = [index for index, red in enumerate(frames[::3]) if red > 200]
+    clip_frames = fps * 15 // clip_count
+    assert red_frames == list(range(clip_frames - 1, fps * 15, clip_frames))
 
 
 def test_trimmed_clip_with_gaps_and_bgm_keeps_frame_aligned_timeline(
@@ -260,9 +286,11 @@ def test_cfr_renderer_invalidates_legacy_export_fingerprint(
     # Keep the toolchain, manifest and resolved inputs unchanged: only the renderer
     # contract should prevent reuse of a completed export with a zero-duration tail.
     payload = renderer.fingerprint_payload()
-    legacy_payload = {**payload, "contract": "agent-canvas-composition-renderer-v2"}
+
     manifest = EditingManifestV2(timeline_duration_seconds=15).model_dump(mode="json")
     inputs = ResolvedEditingInputs(videos=(), bgm=None, skipped=(), timeline_duration_seconds=15)
     current = _fingerprint(manifest, inputs, payload)
     assert current == _fingerprint(manifest, inputs, payload)
-    assert current != _fingerprint(manifest, inputs, legacy_payload)
+    for version in (2, 3):
+        legacy_payload = {**payload, "contract": f"agent-canvas-composition-renderer-v{version}"}
+        assert current != _fingerprint(manifest, inputs, legacy_payload)
