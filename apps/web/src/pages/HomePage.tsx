@@ -42,6 +42,7 @@ export function HomePage({ navigate }: { navigate: AppNavigate }) {
       mode="interactive"
       heroMotionReady={isHeroMotionReady}
       recentReveal={recentReveal}
+      galleryEnabled={recentEnabled || discoverReveal.revealState === "visible"}
       discoverReveal={discoverReveal}
       previewOpen={modalOpen}
       recentContent={(

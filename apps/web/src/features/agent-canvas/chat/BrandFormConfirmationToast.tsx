@@ -1,3 +1,4 @@
+import "../../../styles/brand-chinese-font.css";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 

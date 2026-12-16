@@ -35,7 +35,7 @@ describe("HomeShowcase", () => {
     expect(screen.getByRole("heading", { name: "Discover" }).parentElement?.querySelector("p")).toBeNull();
   });
 
-  it("renders two linked Discover tracks and supports keyboard navigation", () => {
+  it("renders two linked Discover tracks and supports keyboard navigation", async () => {
     const openPreview = vi.fn();
     const view = render(
       <HomeShowcase
@@ -48,7 +48,7 @@ describe("HomeShowcase", () => {
       />,
     );
 
-    const orbit = within(view.container).getByLabelText("Discover inspiration gallery");
+    const orbit = await within(view.container).findByLabelText("Discover inspiration gallery");
     const upperTrack = orbit.querySelector("[data-discover-track=upper]");
     const lowerTrack = orbit.querySelector("[data-discover-track=lower]");
     const card = within(upperTrack as HTMLElement).getByRole("button", { name: "upper Scene Extension" });
@@ -118,7 +118,7 @@ describe("HomeShowcase", () => {
     const cancel = vi.fn();
     vi.stubGlobal("cancelAnimationFrame", cancel);
     const view = render(<HomeFilmSphere reducedMotion={false} />);
-    const surface = screen.getByRole("group", { name: "Film gallery" });
+    const surface = screen.getByRole("slider", { name: "Film gallery" });
     const angle = (name: string) => parseFloat(surface.style.getPropertyValue(name));
 
     frame(0);
@@ -141,7 +141,7 @@ describe("HomeShowcase", () => {
   it("lets users rotate the poster sphere without opening a film preview", () => {
     const openPreview = vi.fn();
     render(<HomeShowcase mode="interactive" interactions={{ createProject: vi.fn(), openPreview, closePreview: vi.fn() }} />);
-    const surface = screen.getByRole("group", { name: "Film gallery" });
+    const surface = screen.getByRole("slider", { name: "Film gallery" });
     const yaw = surface.style.getPropertyValue("--yaw");
     expect(screen.queryByText("Drag to rotate")).toBeNull();
     surface.focus();
@@ -150,6 +150,11 @@ describe("HomeShowcase", () => {
     expect(surface.style.getPropertyValue("--yaw")).not.toBe(yaw);
     fireEvent.keyDown(surface, { key: "ArrowLeft" });
     expect(surface.style.getPropertyValue("--yaw")).toBe(yaw);
+    expect(surface.getAttribute("aria-valuenow")).toBe("0");
+    fireEvent.keyDown(surface, { key: "End" });
+    expect(surface.getAttribute("aria-valuetext")).toBe("359°");
+    fireEvent.keyDown(surface, { key: "Home" });
+    expect(surface.getAttribute("aria-valuetext")).toBe("0°");
     fireEvent.click(surface);
     fireEvent.doubleClick(surface);
     expect(openPreview).not.toHaveBeenCalled();

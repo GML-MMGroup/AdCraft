@@ -1,3 +1,4 @@
+import "./recent-projects.css";
 import { useTranslation } from "../../i18n/useTranslation";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { ProjectV2Summary } from "../../types-v2";

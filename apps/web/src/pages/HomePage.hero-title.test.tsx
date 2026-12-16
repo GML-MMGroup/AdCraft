@@ -75,7 +75,7 @@ describe("HomePage hero title", () => {
   it("places the film wall inside the first section above Recent Projects", () => {
     const view = render(<HomePage navigate={vi.fn()} />);
     const hero = view.container.querySelector(".home-film-hero");
-    expect(hero?.contains(screen.getByRole("group", { name: "Film gallery" }))).toBe(true);
+    expect(hero?.contains(screen.getByRole("slider", { name: "Film gallery" }))).toBe(true);
     expect(hero?.nextElementSibling?.contains(screen.getByRole("heading", { name: "Recent Projects" }))).toBe(true);
   });
 
@@ -138,7 +138,7 @@ describe("HomePage hero title", () => {
     expect(styles).toMatch(
       /\.home-product-hero__content\s*\{[^}]*text-align:\s*center;/s,
     );
-    expect(styles).toMatch(
+    expect(readFileSync(resolve(process.cwd(), "src/pages/home-typography-lab.css"), "utf8")).toMatch(
       /\.home-product-hero__visual > :is\(img, video\)\s*\{[^}]*object-fit:\s*cover;/s,
     );
     expect(styles).toMatch(

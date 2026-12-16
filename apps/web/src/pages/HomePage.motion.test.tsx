@@ -225,7 +225,7 @@ describe("HomePage motion", () => {
     expect(discoverObserver?.disconnect).not.toHaveBeenCalled();
   });
 
-  it("shows content immediately when the user prefers reduced motion", () => {
+  it("shows content immediately when the user prefers reduced motion", async () => {
     vi.stubGlobal(
       "matchMedia",
       vi.fn(() => ({
@@ -253,8 +253,9 @@ describe("HomePage motion", () => {
 
     expect(recentSection?.getAttribute("data-reveal-state")).toBe("visible");
     expect(discoverSection?.getAttribute("data-reveal-state")).toBe("visible");
+    await waitFor(() => expect(view.container.querySelector(".discover-orbit")).toBeTruthy());
     expect(IntersectionObserverMock.instances).toHaveLength(2);
-    expect(IntersectionObserverMock.instances[0]?.observedTarget?.classList.contains("discover-orbit")).toBe(true);
+    expect(IntersectionObserverMock.instances.some((observer) => observer.observedTarget?.classList.contains("discover-orbit"))).toBe(true);
     expect(IntersectionObserverMock.instances.find((observer) => observer.rootMargin === "320px")?.observedTarget).toBe(recentSection);
   });
 
@@ -265,7 +266,7 @@ describe("HomePage motion", () => {
     expect(styles).toMatch(
       /\.home-product-hero__description\s*\{[^}]*opacity:\s*1;/s,
     );
-    expect(styles).toMatch(
+    expect(readFileSync(resolve(process.cwd(), "src/pages/home-typography-lab.css"), "utf8")).toMatch(
       /\.home-product-hero__media\s*\{[^}]*position:\s*fixed;[^}]*opacity:\s*calc\(1 - var\(--hero-progress\)\);[^}]*mask-image:\s*linear-gradient/s,
     );
     expect(styles).toMatch(
