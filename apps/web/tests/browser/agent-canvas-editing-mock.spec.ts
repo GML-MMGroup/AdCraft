@@ -166,12 +166,15 @@ test("mobile layout keeps preview and tools reachable", async ({ page }) => {
 
 
 test("imports existing project assets and local files, then restores their media references", async ({ page }) => {
-  const { frame, getWorkflow, writes } = await setup(page);
+  const { frame, getWorkflow, getOutput, writes } = await setup(page);
   await expect(page.getByRole("button", { name: "Export", exact: true })).toBeEnabled();
   await page.getByRole("combobox", { name: "Add project media" }).selectOption("asset-extra-shot");
   await expect(frame.getByText("Extra shot", { exact: true })).toBeVisible();
-  await frame.locator('input[type="file"]').setInputFiles(join(mediaDir, "source.mp4"));
+  // Chromium omits disk-backed file bytes from intercepted multipart requests.
+  const source = readFileSync(join(mediaDir, "source.mp4"));
+  await frame.locator('input[type="file"]').setInputFiles({ name: "source.mp4", mimeType: "video/mp4", buffer: source });
   await expect.poll(() => writes.filter(write => write.path.endsWith("/assets/upload")).length).toBe(1);
+  expect(getOutput()).toEqual(source);
   await expect(frame.getByText("source.mp4", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close editor" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);

@@ -18,18 +18,28 @@ test("submits the typed reference_source checkpoint against a real workflow", as
 
   await page.goto(`/workflow/${encodeURIComponent(projectId!)}`, { waitUntil: "networkidle" });
   const dock = page.locator(".agent-chat__decision-dock").filter({ hasText: /reference/i }).first();
+  const expand = page.locator(".agent-chat__collapsed-trigger");
+  await expect(expand.or(dock).first()).toBeVisible();
+  if (await expand.isVisible()) await expand.click();
   await expect(dock).toBeVisible();
+  const submitted = () => page.waitForResponse((response) => (
+    response.request().method() === "POST"
+    && response.url().includes("/chat/interactions/")
+    && response.url().endsWith("/submit")
+  ));
 
   if (action === "use") {
+    await dock.getByRole("tab", { name: "Asset Library" }).click();
     const asset = dock.getByRole("button", { name: /^Select / }).first();
     await expect(asset).toBeVisible();
     await asset.click();
-    await dock.getByRole("button", { name: /use reference/i }).click();
-  } else {
-    await dock.getByRole("button", { name: /skip reference/i }).click();
   }
-
-  await expect.poll(() => submitRequests.length).toBe(1);
+  const [response] = await Promise.all([
+    submitted(),
+    dock.getByRole("button", { name: action === "use" ? /use reference/i : /skip reference/i }).click(),
+  ]);
+  expect(response.ok(), `Reference submission returned HTTP ${response.status()}`).toBe(true);
+  expect(submitRequests).toHaveLength(1);
   const body = submitRequests[0]?.body as Record<string, unknown>;
   expect(body.submission_kind).toBe("reference_source");
   expect(body.action).toBe(action === "use" ? "use_reference" : "skip_reference");

@@ -49,7 +49,7 @@ function createTracks(intro: boolean): AgentRoleMotionTrack[] {
 
   const phase = intro ? "construction" : "refinement";
   const windows = [
-    { region: "hair", lift: intro ? 200 : 0, start: intro ? 450 : 200, end: 1300 },
+    { region: "hair", lift: intro ? 200 : 32, start: intro ? 450 : 200, end: 1300 },
     { region: "face", lift: 1300, start: 1550, end: 2650 },
     { region: "collar", lift: 2650, start: 2900, end: 4000 },
   ];

@@ -6,7 +6,11 @@ const appRoot = process.cwd();
 const homeStyles = readFileSync(resolve(appRoot, "src/pages/home.css"), "utf8");
 const styles = [
   "styles/base.css",
+  "styles/layout.css",
+  "styles/language-switcher.css",
   "pages/home.css",
+  "pages/home/recent-projects.css",
+  "pages/discover-orbit.css",
   "pages/projects.css",
   "pages/assets.css",
   "pages/api-space.css",
@@ -32,8 +36,8 @@ const invalidWeights = [...styles.matchAll(/font-weight:\s*(\d+)/g)]
 describe("typography system", () => {
   it("applies the exported home typography settings to every homepage region", () => {
     const expectedRules = [
-      ['[data-home-typography-region="heroMain"]', '"Trebuchet MS"', '60px', '400', 'italic', '1.1', '0.016em'],
-      ['[data-home-typography-region="heroAccent"]', '"Water Brush"', '80px', '400', 'normal', '1.25', '0.100em'],
+      ['[data-home-typography-region="heroMain"]', '"Trebuchet MS"', 'clamp(60px, 6.4vw, 96px)', '400', 'italic', '1.1', '0.05em'],
+      ['[data-home-typography-region="heroAccent"]', '"Water Brush"', 'clamp(80px, 8.6vw, 128px)', '400', 'normal', '1.25', '0.12em'],
       ['[data-home-typography-region="heroBody"]', 'Arial', '16px', '400', 'italic', '1.5', '0.006em'],
       ['[data-home-typography-region="heroAction"]', '"JetBrains Mono"', '14px', '400', 'normal', '1.1', '0.004em'],
       ['[data-home-typography-region="navigation"]', '"Manrope"', '14px', '400', 'normal', '1.2', '0'],
@@ -44,13 +48,17 @@ describe("typography system", () => {
     ] as const;
 
     for (const [region, family, size, weight, style, lineHeight, spacing] of expectedRules) {
-      const escapedRegion = region.replaceAll("[", "\\[").replaceAll("]", "\\]");
-      const pattern = new RegExp(
-        `${escapedRegion}\\s*\\{[^}]*font-family:\\s*${family}[^}]*font-size:\\s*${size}[^}]*font-weight:\\s*${weight}[^}]*font-style:\\s*${style}[^}]*line-height:\\s*${lineHeight}[^}]*letter-spacing:\\s*${spacing}`,
-        "s",
-      );
-
-      expect(homeStyles).toMatch(pattern);
+      const rule = styles.split(region, 2)[1]?.match(/^[^{]*\{([^}]*)\}/)?.[1];
+      expect(rule, region).toContain("font-family: " + family);
+      for (const [name, value] of Object.entries({
+        "font-size": size,
+        "font-weight": weight,
+        "font-style": style,
+        "line-height": lineHeight,
+        "letter-spacing": spacing,
+      })) {
+        expect(rule, region).toContain(name + ": " + value + ";");
+      }
     }
 
     expect(homeStyles).toMatch(/\[data-home-typography-region="cardMeta"\]\s*\{[^}]*text-transform:\s*uppercase/s);
@@ -93,10 +101,9 @@ describe("typography system", () => {
 
   it("keeps operational headings compact and gives the homepage its exported display scale", () => {
     expect(styles).toMatch(/\.page-title\s*\{[^}]*font-size:\s*clamp\(40px, 3\.4vw, 48px\)/s);
-    expect(homeStyles).toMatch(/\[data-home-typography-region="sectionHeading"\]\s*\{[^}]*font-size:\s*53px/s);
-    expect(homeStyles).toMatch(/\[data-home-typography-region="heroMain"\]\s*\{[^}]*font-size:\s*60px/s);
-    expect(homeStyles).toMatch(/\[data-home-typography-region="heroAccent"\]\s*\{[^}]*font-size:\s*80px/s);
-    expect(homeStyles).toMatch(/@media \(max-width: 620px\)\s*\{\s*\.home-page \.home-product-hero__title\[data-home-typography-region="heroMain"\]\s*\{[^}]*font-size:\s*40px/s);
+    expect(styles).toMatch(/\[data-home-typography-region="sectionHeading"\],\s*\.page-title\.page-title--editorial\s*\{[^}]*font-size:\s*53px/s);
+    expect(homeStyles).toMatch(/@media \(max-width: 620px\)\s*\{\s*\.home-page \.home-product-hero__title\[data-home-typography-region="heroMain"\]\s*\{[^}]*font-size:\s*clamp\(30px, 10\.4vw, 48px\)/s);
+    expect(homeStyles).toMatch(/\[data-home-typography-region="heroAccent"\]\s*\{[^}]*font-size:\s*clamp\(56px, 17vw, 76px\)/s);
     expect(invalidWeights).toEqual([]);
   });
 });

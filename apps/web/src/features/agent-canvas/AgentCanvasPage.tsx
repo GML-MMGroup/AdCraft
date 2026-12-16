@@ -1,3 +1,4 @@
+import "../../styles/brand-chinese-font.css";
 import { useTranslation } from "../../i18n/useTranslation";
 import { lazy, Suspense } from "react";
 import { ReactFlowProvider } from "@xyflow/react";

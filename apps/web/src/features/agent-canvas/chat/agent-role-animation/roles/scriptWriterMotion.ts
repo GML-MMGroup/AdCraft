@@ -55,6 +55,7 @@ function createChoreography(duration: number, intro: boolean): AgentRoleMotionTr
     // The white mask stays fully transparent until contact: rounded line caps
     // must not leak as bullets at the beginning of unwritten rows.
     reveal(slot, start, 0, 0);
+    highlight(slot, start - 100, 0);
     highlight(slot, start, 1);
     progress.forEach((fraction, index) => {
       const time = start + (end - start) * fraction;
@@ -67,6 +68,7 @@ function createChoreography(duration: number, intro: boolean): AgentRoleMotionTr
 
   const returnPen = (start: number, fromX: number, fromY: number, toY: number): void => {
     pen(start, fromX, fromY);
+    if (!intro) pen(start + 32, fromX, fromY);
     pen(start + 60, fromX + 2, fromY - 10, -6);
     // Sample both the shallow return arc and MOVE_EASING once. Parameterizing
     // time by the timing curve's x and distance by its y preserves easing
@@ -120,10 +122,12 @@ function createChoreography(duration: number, intro: boolean): AgentRoleMotionTr
       write(slot, start + 300, start + 1_300, 80);
       pen(start + ROW_CYCLE_MS, SCRIPT_WRITING_ROWS[slot].width, 80);
     }
-    rowPosition(3, duration, -1);
-    rowPosition(3, duration, 3);
-    reveal(3, duration, SCRIPT_WRITING_ROWS[3].width);
-    reveal(3, duration, 0, 0);
+    // Recycle the hidden row before the final hold, leaving a closed loop.
+    const recycle = duration - 100;
+    rowPosition(3, recycle, -1);
+    rowPosition(3, recycle, 3);
+    reveal(3, recycle, SCRIPT_WRITING_ROWS[3].width);
+    reveal(3, recycle, 0, 0);
   }
 
   return [...tracks].map(([part, keyframes]) => {

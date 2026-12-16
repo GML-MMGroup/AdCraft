@@ -1,4 +1,3 @@
-@import "../../styles/brand-chinese-font.css";
 
 /* Match LibTV's Chinese fallback order, including dialogs portaled to body. */
 body:has(.app-shell--workflow) {

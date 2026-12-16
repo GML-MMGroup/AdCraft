@@ -804,3 +804,56 @@
 .home-typography-lab--dark .home-typography-lab__collapse {
   box-shadow: 0 8px 18px rgba(0, 0, 0, 0.3);
 }
+
+/* Only the static typography preview uses the poster in place of the interactive sphere. */
+.home-product-hero__media {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  height: 100svh;
+  min-height: 560px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: calc(1 - var(--hero-progress));
+  -webkit-mask-image: linear-gradient(180deg, #000 45%, rgba(0, 0, 0, 0.95) 62%, rgba(0, 0, 0, 0.5) 82%, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 45%, rgba(0, 0, 0, 0.95) 62%, rgba(0, 0, 0, 0.5) 82%, transparent 100%);
+}
+
+.home-product-hero__visual {
+  position: absolute;
+  inset: 0;
+  transform: scale(calc(1 + var(--hero-progress) * 0.08));
+  filter: blur(calc(var(--hero-progress) * 6px));
+}
+
+.home-product-hero__visual > :is(img, video) {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.home-product-hero__overlay {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 50% 44%, rgba(5, 6, 9, 0.78) 0%, rgba(5, 6, 9, 0.52) 48%, rgba(5, 6, 9, 0.24) 100%),
+    linear-gradient(180deg, rgba(8, 9, 13, 0.35), transparent 28%, rgba(8, 9, 13, 0.2) 62%, #08090d 100%);
+}
+
+.home-page--static .home-product-hero__media {
+  position: absolute;
+  height: 100%;
+  min-height: 0;
+}
+
+@media (max-width: 620px) {
+  .home-product-hero__overlay {
+    background:
+      radial-gradient(ellipse at 50% 42%, rgba(5, 6, 9, 0.84) 0%, rgba(5, 6, 9, 0.62) 58%, rgba(5, 6, 9, 0.32) 100%),
+      linear-gradient(180deg, rgba(8, 9, 13, 0.3), transparent 30%, #08090d 100%);
+  }
+}

@@ -31,7 +31,7 @@ test("asset picker uses monochrome controls, stable thumbnails and a visible foo
     await expect.poll(() => first.locator("img").evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await expect(panel).toHaveCSS("background-color", "rgb(32, 32, 32)");
     await expect(dialog).toHaveCSS("backdrop-filter", "none");
-    await expect(dialog).toHaveCSS("background-color", "rgba(0, 0, 0, 0.48)");
+    await expect(dialog).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     await expect(panel.getByRole("tab", { name: "Project Assets" })).toHaveCSS("border-top-color", "rgb(163, 163, 163)");
     const add = panel.getByRole("button", { name: /Add .*reference/ });
     await expect(add).toBeDisabled();
@@ -65,7 +65,10 @@ test("asset picker uses monochrome controls, stable thumbnails and a visible foo
     expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     const close = dialog.getByRole("button", { name: "Close assets" });
     const cb = (await close.boundingBox())!;
-    expect(cb.y + cb.height).toBeLessThanOrEqual(bounds.y);
+    const header = (await panel.locator("header").boundingBox())!;
+    expect(cb.y).toBeGreaterThanOrEqual(header.y);
+    expect(cb.y + cb.height).toBeLessThanOrEqual(header.y + header.height);
+    expect(cb.x + cb.width).toBeLessThanOrEqual(bounds.x + bounds.width);
     await body.evaluate((el) => { el.scrollTop = 0; });
     await page.screenshot({ path: `/tmp/adcraft-asset-picker-${viewport.width}-${viewport.height}.png` });
     const search = panel.getByRole("searchbox");
@@ -151,7 +154,7 @@ test("unifies Text and World Setting panel bounds, references and monochrome mod
       } else {
         const trigger = panel.getByLabel("Choose model");
         await expect(trigger).toHaveText("Default model · Text generation model");
-        await expect(trigger).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+        await expect(trigger).toHaveCSS("border-top-width", "0px");
         await trigger.click();
         const menu = page.getByRole("listbox");
         await expect(menu).toHaveClass(/model-menu--monochrome/);
@@ -443,7 +446,7 @@ test("places the image model beside assets with a monochrome menu across viewpor
       const chevron = (await trigger.locator(".agent-node-workbench__model-chevron").boundingBox())!;
       expect(chevron.width).toBe(14);
       expect(chevron.height).toBe(16);
-      expect(m.x + m.width - chevron.x - chevron.width).toBeCloseTo(10, 0);
+      expect(m.x + m.width - chevron.x - chevron.width).toBeCloseTo(9, 0);
       const label = (await trigger.locator(":scope > span").first().boundingBox())!;
       expect(label.x + label.width).toBeLessThanOrEqual(chevron.x);
     };
@@ -455,23 +458,22 @@ test("places the image model beside assets with a monochrome menu across viewpor
     await expect(arrow.locator("path")).toHaveAttribute("d", "m7 14.5 5-5 5 5");
     await expect(trigger).toHaveCSS("color", "rgb(245, 245, 245)");
     await expect(trigger).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-    await expect(trigger).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
-    await expect(trigger).toHaveCSS("border-top-width", "1px");
+    await expect(trigger).toHaveCSS("border-top-width", "0px");
     await page.screenshot({ path: `/tmp/adcraft-image-model-trigger-rest-${width}.png` });
     await trigger.hover();
-    await expect(trigger).toHaveCSS("border-top-color", "rgb(163, 163, 163)");
-    await expect(trigger).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(trigger).toHaveCSS("border-top-width", "0px");
+    await expect(trigger).toHaveCSS("background-color", "rgba(255, 255, 255, 0.06)");
     expect(await trigger.boundingBox()).toEqual(restingBox);
     await page.mouse.down();
-    await expect(trigger).toHaveCSS("border-top-color", "rgb(163, 163, 163)");
+    await expect(trigger).toHaveCSS("border-top-width", "0px");
     await page.mouse.up();
     await page.mouse.move(0, 0);
     const menu = page.getByRole("listbox", { name: "Compatible models" });
     await expect(menu).toBeVisible();
     await expect(arrow).toHaveCount(1);
     await expect(arrow.locator("path")).toHaveAttribute("d", "m7 9.5 5 5 5-5");
-    await expect(trigger).toHaveCSS("border-top-color", "rgb(163, 163, 163)");
-    await expect(trigger).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(trigger).toHaveCSS("border-top-width", "0px");
+    await expect(trigger).toHaveCSS("background-color", "rgba(255, 255, 255, 0.06)");
     expect(await trigger.boundingBox()).toEqual(restingBox);
     await expect(menu.locator("small, em")).toHaveCount(0);
     await expect(menu.getByRole("option")).toHaveText([
@@ -505,7 +507,7 @@ test("places the image model beside assets with a monochrome menu across viewpor
     await expect(trigger).toHaveCSS("outline-color", "rgb(245, 245, 245)");
     await expect(trigger).toHaveCSS("outline-style", "solid");
     await page.getByLabel("Generation prompt").click();
-    await expect(trigger).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+    await expect(trigger).toHaveCSS("border-top-width", "0px");
   }
 });
 

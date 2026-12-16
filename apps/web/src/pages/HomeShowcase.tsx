@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { demoProjects, images, imageSrc } from "../data";
-import { DiscoverOrbit, type DiscoverOrbitItem } from "./DiscoverOrbit";
+import type { DiscoverOrbitItem } from "./DiscoverOrbit";
 import { FONT_CATALOG } from "../features/home-typography/fontCatalog";
 import { loadWebFont } from "../features/home-typography/webFontLoader";
 import { useLocale, localeText } from "../i18n/locale.tsx";
@@ -22,6 +24,8 @@ const heroTitleLines = [
   "BECOMES AN",
   "Ad film.",
 ] as const;
+const DiscoverOrbit = lazy(() => import("./DiscoverOrbit").then(({ DiscoverOrbit }) => ({ default: DiscoverOrbit })));
+
 const discoverCards: readonly DiscoverOrbitItem[] = [
   { title: "Campaign Flow", image: imageSrc(images[0]) },
   { title: "Character Study", image: imageSrc(images[1]) },
@@ -54,6 +58,7 @@ export type HomeShowcaseProps = {
   heroMotionReady?: boolean;
   recentReveal?: RevealSection;
   recentContent?: ReactNode;
+  galleryEnabled?: boolean;
   discoverReveal?: RevealSection;
   previewOpen?: boolean;
 };
@@ -320,6 +325,7 @@ export function HomeShowcase({
   heroMotionReady = false,
   recentReveal,
   recentContent,
+  galleryEnabled = true,
   discoverReveal,
   previewOpen = false,
 }: HomeShowcaseProps) {
@@ -393,12 +399,16 @@ export function HomeShowcase({
           <div data-reveal-item style={motionStyle("--home-reveal-delay", "0ms")}>
             <SectionTitle title={labels.discover} />
           </div>
-          {isInteractive && interactions ? <InteractiveDiscover openPreview={interactions.openPreview} /> : <StaticDiscover />}
+          {galleryEnabled && (
+            <Suspense fallback={null}>
+              {isInteractive && interactions ? <InteractiveDiscover openPreview={interactions.openPreview} /> : <StaticDiscover />}
+            </Suspense>
+          )}
         </section>
       </div>
 
-      {isInteractive && interactions ? (
-        <div className={`video-modal ${previewOpen ? "is-open" : ""}`}>
+      {isInteractive && interactions && previewOpen ? (
+        <div className="video-modal is-open">
           <div className="modal-card">
             <div className="modal-preview"><span aria-hidden="true">▶</span></div>
             <div className="composer-footer" style={{ marginTop: 14 }}>

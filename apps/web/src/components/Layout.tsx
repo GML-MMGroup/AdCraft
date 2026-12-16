@@ -1,3 +1,4 @@
+import "../styles/layout.css";
 import { Fragment, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";

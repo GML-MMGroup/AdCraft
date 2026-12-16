@@ -21,7 +21,14 @@ function openApi() {
 describe("Agent Canvas backend contract parity", () => {
   it("tracks prompt preparation and accepted-turn schemas", () => {
     expect(manifest.schemas.NodePromptPreparationV1).toEqual(expect.objectContaining({
-      properties: expect.arrayContaining(["presentation_stream_id"]),
+      properties: expect.arrayContaining([
+        "presentation_stream_id",
+        "character_identity_projection_digest",
+        "scene_environment_projection_digest",
+        "compaction_policy_version",
+        "compaction_policy_digest",
+        "compaction_decisions",
+      ]),
       enums: expect.objectContaining({
         status: expect.arrayContaining(["not_applicable"]),
       }),

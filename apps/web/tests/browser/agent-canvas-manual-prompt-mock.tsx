@@ -7,7 +7,6 @@ import type { AgentCanvasWorkflowV2, CanvasNodeV2 } from "../../src/types-v2.ts"
 import { AgentCanvasInlineWorkbench } from "../../src/features/agent-canvas/workbench/AgentCanvasInlineWorkbench.tsx";
 import { useAgentCanvasProviderModels } from "../../src/features/agent-canvas/model/useAgentCanvasProviderModels.ts";
 import { AgentAssetBrowser } from "../../src/features/agent-canvas/assets/AgentAssetBrowser.tsx";
-import { CloseIcon } from "../../src/icons.tsx";
 import "../../src/features/agent-canvas/agent-canvas-page.css";
 import "../../src/styles/base.css";
 import "../../src/styles/theme.css";
@@ -301,8 +300,8 @@ function App() {
       ) : null}
       {assetsOpen ? (
         <div className="agent-canvas-overlay agent-canvas-overlay--assets" role="dialog" aria-modal="true" aria-label="Project assets">
-          <button type="button" className="agent-canvas-overlay__close" aria-label="Close assets" onClick={() => setAssetsOpen(false)}><CloseIcon /></button>
           <AgentAssetBrowser
+            onClose={() => setAssetsOpen(false)}
             workflowId={node.workflow_id}
             onAddReferences={async (selections) => {
               await new Promise((resolve) => setTimeout(resolve, 150));

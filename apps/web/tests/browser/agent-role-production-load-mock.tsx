@@ -310,15 +310,37 @@ function loopSeams(root: SVGSVGElement): LoopSeamMeasurements {
     const originalTime = animation.currentTime;
     const originalPlayState = animation.playState;
     const epsilonMs = Math.min(16, duration / 100);
+    // Measure deviations from a uniform turn for the two continuously spinning reels.
+    const spin = target.matches('[data-part="left-reel"]') ? -360
+      : target.matches('[data-part="right-reel"]') ? 360 : 0;
+    // A pulse scales around its own baseline, so use its actual painted radius.
+    const bounds = target instanceof SVGGraphicsElement && target.hasAttribute("data-waveform-pulse")
+      ? target.getBBox() : null;
+    const seamPose = (time: number) => {
+      const pose = styleVector(target);
+      if (spin) {
+        const rotation = new DOMMatrixReadOnly().rotate(spin * time / duration);
+        pose[0] -= rotation.a;
+        pose[1] -= rotation.b;
+        pose[2] -= rotation.c;
+        pose[3] -= rotation.d;
+      }
+      if (bounds) {
+        const pivot = Number.parseFloat(getComputedStyle(target).transformOrigin.split(" ")[1]!);
+        const radius = Math.max(Math.abs(bounds.y - pivot), Math.abs(bounds.y + bounds.height - pivot));
+        pose[3] *= radius / (root.viewBox.baseVal.width / 2);
+      }
+      return pose;
+    };
     animation.pause();
     animation.currentTime = duration - 2 * epsilonMs;
-    const beforeFar = styleVector(target);
+    const beforeFar = seamPose(-2 * epsilonMs);
     animation.currentTime = duration - epsilonMs;
-    const beforeNear = styleVector(target);
+    const beforeNear = seamPose(-epsilonMs);
     animation.currentTime = 0;
-    const start = styleVector(target);
+    const start = seamPose(0);
     animation.currentTime = epsilonMs;
-    const afterNear = styleVector(target);
+    const afterNear = seamPose(epsilonMs);
     animation.currentTime = duration * 0.37;
     const nearPhase = styleVector(target);
     animation.currentTime = duration * 1_000 + duration * 0.37;
@@ -326,10 +348,23 @@ function loopSeams(root: SVGSVGElement): LoopSeamMeasurements {
     const incoming = subtractVector(beforeNear, beforeFar);
     const outgoing = subtractVector(afterNear, start);
     const velocityMismatch = subtractVector(incoming, outgoing);
+    const toStart = subtractVector(start, beforeNear);
+    const fromStart = [...outgoing];
+    // Tiled strips scroll exactly one copy per cycle. Measure the deviation
+    // from continuous travel across the wrap, in the same SVG coordinates.
+    const wrap = target.querySelector<SVGGElement>(':scope > [data-land-copy="wrapped"]');
+    const travel = wrap
+      ? -wrap.transform.baseVal.getItem(0).matrix.e
+      : target.matches('[data-part="waveform-strip"]') ? Number(target.getAttribute("data-waveform-tile-width")) : 0;
+    if (travel) {
+      const step = travel * epsilonMs / duration;
+      toStart[4] += travel - step;
+      fromStart[4] -= step;
+    }
     measurements.maximumSeamPoseDeltaFinalPx = Math.max(
       measurements.maximumSeamPoseDeltaFinalPx,
-      maximumTransformMagnitudeFinalPx(subtractVector(start, beforeNear), root),
-      maximumTransformMagnitudeFinalPx(subtractVector(afterNear, start), root),
+      maximumTransformMagnitudeFinalPx(toStart, root),
+      maximumTransformMagnitudeFinalPx(fromStart, root),
     );
     measurements.maximumSeamVelocityMismatchFinalPx = Math.max(
       measurements.maximumSeamVelocityMismatchFinalPx,

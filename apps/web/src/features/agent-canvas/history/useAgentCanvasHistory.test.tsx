@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { ReactFlow } from "@xyflow/react";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -200,6 +200,26 @@ describe("canvas history through the session and keyboard", () => {
     }, expect.any(String), { conflictHandling: "caller" });
     expect(api.restoreAgentCanvasNode.mock.invocationCallOrder[0]).toBeLessThan(api.restoreAgentCanvasBinding.mock.invocationCallOrder[0]);
     expect(screen.getByTestId("content-a").textContent).toBe("Previous prompt / generated-output / output-v1");
+  });
+
+  it("recognizes undo as soon as the first history entry commits", () => {
+    const undo = vi.fn();
+    const shortcut = new KeyboardEvent("keydown", { key: "z", ctrlKey: true, cancelable: true });
+    const hook = renderHook(({ ready }) => {
+      const entry = { kind: "create" as const, node_id: "a" };
+      useAgentCanvasHistoryKeyboard({
+        state: { workflowId: "wf", undo: ready ? [entry] : [], redo: [] },
+        undo, redo: vi.fn(), busy: false,
+      }, false);
+      // Exercise the window after commit and before passive effects re-run.
+      useLayoutEffect(() => {
+        if (ready) window.dispatchEvent(shortcut);
+      }, [ready]);
+    }, { initialProps: { ready: false } });
+
+    hook.rerender({ ready: true });
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(undo).toHaveBeenCalledOnce();
   });
 
   it("records create only after the server succeeds and restores the same id on redo", async () => {

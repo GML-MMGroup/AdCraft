@@ -88,7 +88,8 @@ function sceneWorkingScanTrack(): AgentRoleMotionTrack {
       offset,
       opacity: index < 1 || index > 3 ? 0 : index === 1 || index === 2 ? 1 : 0,
       transform: WORKING_SCAN_TRANSFORMS[index],
-      ...(index === 0 ? { easing: EXIT_EASING } : {}),
+      // Start the next scan from rest after the transparent hold.
+      ...(index === 0 ? { easing: "cubic-bezier(0.77, 0, 0.9, 0)" } : {}),
       ...(index === 1 ? { easing: INTERVAL_EASING } : {}),
       ...(index === 3 ? { easing: EXIT_EASING } : {}),
     })),

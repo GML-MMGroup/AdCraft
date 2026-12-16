@@ -1,6 +1,7 @@
 import { isV2ApiError, V2ApiError, v2Api } from "./v2Client.ts";
 
 export { isV2ApiError, V2ApiError };
+export { isNetworkError, type RemakePlan } from "./v2Client.ts";
 
 /**
  * Capability boundary for the production Agent Canvas application.
@@ -43,6 +44,9 @@ export const agentCanvasApi = {
   listAgentCanvasDocuments: v2Api.listAgentCanvasDocuments,
   agentCanvasDocument: v2Api.agentCanvasDocument,
   submitAgentCanvasGuidedInteraction: v2Api.submitAgentCanvasGuidedInteraction,
+  remakePlan: v2Api.remakePlan,
+  remakeClip: v2Api.remakeClip,
+  analyzeRemakeScript: v2Api.analyzeRemakeScript,
   brandDecisions: v2Api.brandDecisions,
   brandCreativeMethodSkills: v2Api.brandCreativeMethodSkills,
   brandSelectSkills: v2Api.brandSelectSkills,
