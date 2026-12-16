@@ -885,8 +885,10 @@ export function AgentCanvasPage() {
         .filter((className) => className && className !== "is-conversation-highlighted");
       if (highlighted.has(node.id)) classNames.push("is-conversation-highlighted");
       if (progressiveActiveNodeId === node.id) classNames.push("is-progressive-reveal");
-      if (live.state.pendingNodeIds.has(node.id)) {
-        return { ...node, className: classNames.join(" "), data: { ...node.data, runPending: true } };
+      const runPending = live.state.pendingNodeIds.has(node.id);
+      const videoSubmission = live.state.videoSubmissions.get(node.id);
+      if (runPending || videoSubmission) {
+        return { ...node, className: classNames.join(" "), data: { ...node.data, runPending, videoSubmission } };
       }
       return classNames.join(" ") === (node.className ?? "")
         ? node
@@ -895,7 +897,7 @@ export function AgentCanvasPage() {
     const stableNodes = reuseCanvasArray(presentedNodesRef.current, nextNodes);
     presentedNodesRef.current = stableNodes;
     return stableNodes;
-  }, [highlightedNodeIds, live.state.pendingNodeIds, overlayLayoutPreview, progressiveActiveNodeId, visibleCanonicalNodes]);
+  }, [highlightedNodeIds, live.state.pendingNodeIds, live.state.videoSubmissions, overlayLayoutPreview, progressiveActiveNodeId, visibleCanonicalNodes]);
   const canonicalEdges = useMemo(
     () => {
       const nextEdges = workflow?.bindings

@@ -16,7 +16,15 @@ function newerNode(left: CanvasNodeV2, right: CanvasNodeV2): CanvasNodeV2 {
   if (right.revision !== left.revision) {
     return right.revision > left.revision ? right : left;
   }
-  return timestamp(right.updated_at) > timestamp(left.updated_at) ? right : left;
+  const delta = timestamp(right.updated_at) - timestamp(left.updated_at);
+  if (delta !== 0) return delta > 0 ? right : left;
+  // Execution members can advance while a video keeps its original Ready
+  // output, authoring timestamp and revision. Ignore late, older snapshots.
+  if (left.node_type === "video" && right.latest_attempt && (
+    !left.latest_attempt
+    || timestamp(right.latest_attempt.updated_at) > timestamp(left.latest_attempt.updated_at)
+  )) return right;
+  return left;
 }
 
 export function mergeAgentCanvasNode(

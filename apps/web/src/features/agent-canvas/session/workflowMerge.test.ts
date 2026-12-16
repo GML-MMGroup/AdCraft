@@ -106,6 +106,22 @@ function workflow(
 }
 
 describe("mergeAgentCanvasWorkflow", () => {
+  it("advances a video attempt independently of authoring and ignores late snapshots", () => {
+    const ready = node({ node_type: "video", status: "ready", output_asset_id: "prior" });
+    const attempt = {
+      execution_id: "new-run", member_id: "member", run_intent_snapshot_id: null,
+      status: "queued" as const, error: null, created_at: "2026-07-28T10:05:00Z", updated_at: "2026-07-28T10:05:00Z",
+    };
+    const queued = { ...ready, latest_attempt: attempt };
+    const failed = { ...ready, latest_attempt: { ...attempt, status: "failed" as const, updated_at: "2026-07-28T10:06:00Z" } };
+    const current = mergeAgentCanvasWorkflow(workflow({ nodes: [ready] }), workflow({ nodes: [queued] }));
+    expect(current.nodes[0]?.latest_attempt?.status).toBe("queued");
+    const finished = mergeExistingAgentCanvasNode(current, failed);
+    expect(finished.nodes[0]).toEqual(failed);
+    expect(mergeExistingAgentCanvasNode(finished, queued).nodes[0]).toEqual(failed);
+    expect(mergeExistingAgentCanvasNode(finished, ready).nodes[0]).toEqual(failed);
+  });
+
   it("keeps runtime publication and optimistic position from a newer same-revision state", () => {
     const current = workflow({
       nodes: [node({

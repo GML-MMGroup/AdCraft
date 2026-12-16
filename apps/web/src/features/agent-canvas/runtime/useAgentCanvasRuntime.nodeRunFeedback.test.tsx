@@ -53,6 +53,49 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllTimers(); vi.useRealTimers(); vi.resetAllMocks(); });
 
 describe("node Run feedback", () => {
+  it("tracks a local video submission, its rejection, and a fresh retry before the server takes over", async () => {
+    const clip: CanvasNodeV2 = { ...node("ready"), node_type: "video", creative_role: "general_video", node_id: "clip" };
+    const { result, rerender } = renderHook(({ current }) => useAgentCanvasRuntime(current, callbacks), {
+      initialProps: { current: workflow([clip]) },
+    });
+    const startedAt = Date.now();
+    let release!: () => void;
+    act(() => { release = result.current.actions.beginNodeRun(clip)!; });
+    expect(result.current.state.videoSubmissions.get("clip")).toEqual({ phase: "submitting", startedAt });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    api.runAgentCanvas.mockRejectedValueOnce(new Error("Rejected"));
+    await act(async () => {
+      await expect(result.current.actions.runNode(clip)).rejects.toThrow("Rejected");
+      release();
+    });
+    expect(result.current.state.videoSubmissions.get("clip")).toEqual({
+      phase: "rejected", startedAt, endedAt: startedAt + 1500,
+    });
+    expect(result.current.state.pendingNodeIds.size).toBe(0);
+    expect(result.current.state.runPending).toBe(false);
+    api.runAgentCanvas.mockResolvedValueOnce({ ...accepted, accepted_node_ids: ["clip"] });
+    await act(async () => { await result.current.actions.runNode(clip); });
+    expect(result.current.state.videoSubmissions.get("clip")).toEqual({ phase: "accepted", startedAt: startedAt + 1500 });
+    rerender({ current: workflow([{ ...clip, status: "working", latest_attempt: {
+      execution_id: accepted.execution_id, member_id: "clip-run", status: "running",
+      created_at: clip.created_at, updated_at: clip.updated_at, error: null, run_intent_snapshot_id: null,
+    } }]) });
+    expect(result.current.state.videoSubmissions.size).toBe(0);
+  });
+
+  it("clears a skipped video receipt on workflow switch and never marks it as running", async () => {
+    const clip: CanvasNodeV2 = { ...node(), node_type: "video", creative_role: "general_video", node_id: "clip" };
+    api.runAgentCanvas.mockResolvedValueOnce({ ...accepted, accepted_node_ids: [], skipped: [{ node_id: "clip", reason: "not_runnable" }] });
+    const { result, rerender } = renderHook(({ current }) => useAgentCanvasRuntime(current, callbacks), {
+      initialProps: { current: workflow([clip]) },
+    });
+    await act(async () => { await expect(result.current.actions.runNode(clip)).rejects.toThrow("could not be queued"); });
+    expect(result.current.state.videoSubmissions.get("clip")?.phase).toBe("rejected");
+    expect(result.current.state.runPending).toBe(false);
+    rerender({ current: workflow([], "other") });
+    expect(result.current.state.videoSubmissions.size).toBe(0);
+  });
+
   it.each(["queued", "waiting", "running"] as const)("does not resubmit a persisted %s attempt after reload", async (status) => {
     const current = node();
     current.latest_attempt = {
