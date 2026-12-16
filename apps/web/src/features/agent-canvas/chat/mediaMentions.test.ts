@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { translateUi } from "../../../i18n/uiMessages.ts";
 import type { AgentCanvasWorkflowV2 } from "../../../types-v2.ts";
 import {
-  editDraft, emptyDraft, hasUnconfirmedMention, instruction, matchesMention, mentionCandidates, mentionQuery, replaceMention, searchMentions,
+  editDraft, emptyDraft, hasUnconfirmedMention, instruction, matchesMention, mentionCandidates, mentionQuery, replaceMention, searchMentions, serializeMentions,
 } from "./mediaMentions.ts";
 
 function candidates(multiple = false) {
@@ -28,6 +28,8 @@ describe("media mentions", () => {
     const items = candidates();
     expect(items.map(item => item.media?.media_type)).toEqual(["image", "image", "video", "audio"]);
     expect(items.map(item => item.label)).toEqual(["产品多视角图1", "分镜图4", "分镜视频4", "Demo"]);
+    expect(items[1]).toMatchObject({ nodeType: "image", caption: "图片 · Demo", detail: "图片 · Demo · v1" });
+    expect(items[3]).toMatchObject({ nodeType: "audio", caption: "音频", detail: "音频 · v1" });
     expect(matchesMention(items[1], "Storyboard Image 4")).toBe(true);
     expect(matchesMention(items[2], "分镜图")).toBe(false);
     expect(mentionQuery({ text: "Use @Storyboard image 4", bindings: [] }, 23)?.query).toBe("Storyboard image 4");
@@ -54,6 +56,21 @@ describe("media mentions", () => {
     expect(hasUnconfirmedMention(text, items)).toBe(false);
     expect(hasUnconfirmedMention("使用@分镜图4的构图", items)).toBe(true);
     expect(mentionQuery({ text: "参考＠分镜", bindings: [] }, 5)).toEqual({ start: 2, end: 5, query: "分镜" });
+  });
+
+  it("quotes only confirmed references, without consuming digits or changing the draft on retry", () => {
+    const [, shot] = candidates();
+    const tag = "@" + shot.label;
+    const text = "参考 " + tag + "09，保留 " + tag + " 和 user@demo.com";
+    const draft = { text, bindings: [{ start: 3, end: 3 + tag.length, item: shot }] };
+    const expected = "参考 “@分镜图4”09，保留 @分镜图4 和 user@demo.com";
+    expect(serializeMentions(draft)).toBe(expected);
+    expect(serializeMentions(draft)).toBe(expected);
+    expect(draft.text).toBe(text);
+    expect(serializeMentions({ text, bindings: [] })).toBe(text);
+    for (const quoted of ["“@分镜图4”", '"@分镜图4"']) {
+      expect(serializeMentions({ text: quoted, bindings: [{ start: 1, end: 1 + tag.length, item: shot }] })).toBe(quoted);
+    }
   });
 
   it("preserves document order, deduplicates exact versions and releases only the edited binding", () => {

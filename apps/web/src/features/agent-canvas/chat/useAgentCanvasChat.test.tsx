@@ -1757,6 +1757,46 @@ describe("useAgentCanvasChat", () => {
     expect(result.current.state.workflowRecovery?.technicalDetail).toContain("still stale");
   });
 
+  it("refreshes media availability without a new message sequence or presentation revision", async () => {
+    const references = [
+      { node_id: "photo", asset_id: "a", version_id: "v1", media_type: "image", label: "Photo" },
+      { node_id: "music", asset_id: "b", version_id: "v2", media_type: "audio", label: "Music" },
+    ] as const;
+    function history(unavailable?: string[], revision = 2) {
+      const item: ChatMessageV2 = {
+        item_type: "message", message_kind: "conversation", message_id: "m", conversation_id: "conversation-1",
+        speaker: "user", text: "Use these", linked_node_ids: ["photo", "music"], script_node_id: null,
+        proposal_id: null, capability_id: null, sequence: 1, created_at: "2026-08-13T10:10:00Z",
+        metadata: {
+          media_references: [...references],
+          ...(unavailable ? { unavailable_media_version_ids: unavailable } : {}),
+        },
+      };
+      return emptyTimeline({ items: [item], presentationItems: [{
+        presentation_key: "entry:m", presentation_revision: revision, source_entry_ids: ["m"],
+        message_key: null, message_args: {}, response_locale: "und", item,
+      }] });
+    }
+    api.agentCanvasChatTimeline.mockResolvedValue(history());
+    const { result } = renderHook(() => useAgentCanvasChat({ workflow: workflow(), chatRevision: 0, chatEvents: [] }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    const metadata = () => (result.current.state.items[0] as ChatMessageV2).metadata;
+    expect(metadata()?.media_references).toEqual(references);
+    expect(metadata()?.unavailable_media_version_ids).toBeUndefined();
+
+    api.agentCanvasChatTimeline.mockResolvedValue(history(["v2"]));
+    await act(async () => { await result.current.actions.refresh(); });
+    expect(metadata()?.unavailable_media_version_ids).toEqual(["v2"]);
+    api.agentCanvasChatTimeline.mockResolvedValue(history(["v1"], 1));
+    await act(async () => { await result.current.actions.refresh(); });
+    expect(metadata()?.unavailable_media_version_ids).toEqual(["v2"]);
+    api.agentCanvasChatTimeline.mockResolvedValue(history());
+    await act(async () => { await result.current.actions.refresh(); });
+    expect(metadata()?.unavailable_media_version_ids).toBeUndefined();
+    expect(metadata()?.media_references).toEqual(references);
+    expect(result.current.state.items).toHaveLength(1);
+  });
+
   it("uses the latest localized presentation item instead of raw or stale timeline rows", async () => {
     api.agentCanvasChatTimeline
       .mockResolvedValueOnce(emptyTimeline({
@@ -3264,46 +3304,6 @@ describe("useAgentCanvasChat", () => {
     expect(api.submitAgentCanvasChatMessage.mock.calls[0][1].media_references).toEqual(mediaReferences);
   });
 
-  it("keeps the selected Skill in frontend-only message presentation metadata", async () => {
-    api.submitAgentCanvasChatMessage.mockResolvedValue({
-      workflow_id: "workflow-1",
-      conversation_id: "conversation-1",
-      message_id: "message-with-skill",
-      turn_id: "turn-with-skill",
-      status: "queued",
-      events_cursor: 4,
-    });
-    const { result } = renderHook(() => useAgentCanvasChat({
-      workflow: workflow(),
-      chatRevision: 0,
-      chatEvents: [],
-    }));
-
-    await act(async () => {
-      await result.current.actions.submit({
-        text: "Use this visual language.",
-        mentionedNodeIds: [],
-        mentionedImageAssetIds: [],
-        skillTitle: "Cinematic Poetic Realism",
-      });
-    });
-
-    expect(api.submitAgentCanvasChatMessage).toHaveBeenCalledWith(
-      "workflow-1",
-      {
-        text: "Use this visual language.",
-        response_locale: undefined,
-        mentioned_node_ids: [],
-        mentioned_image_asset_ids: [],
-        video_skill_run_id: null,
-      },
-      expect.any(String),
-    );
-    expect(result.current.state.messageSkillTitles).toEqual({
-      "message-with-skill": "Cinematic Poetic Realism",
-    });
-  });
-
   it("preserves an exact backend code when message submission is rejected", async () => {
     api.submitAgentCanvasChatMessage.mockRejectedValue({
       code: "proposal_persistence_failed",
@@ -3632,7 +3632,7 @@ describe("useAgentCanvasChat", () => {
     expect(result.current.state.agentWorking).toBe(false);
   });
 
-  it("sends the active Workflow Style Skill Run with Director messages", async () => {
+  it("sends the active Workflow Style Skill Run without retaining its title on the message", async () => {
     api.submitAgentCanvasChatMessage.mockResolvedValue({
       workflow_id: "workflow-1",
       conversation_id: "conversation-1",
@@ -3667,9 +3667,19 @@ describe("useAgentCanvasChat", () => {
 
     expect(api.submitAgentCanvasChatMessage).toHaveBeenCalledWith(
       "workflow-1",
-      expect.objectContaining({ video_skill_run_id: "style-run-2" }),
+      {
+        text: "Create the next treatment.",
+        response_locale: undefined,
+        mentioned_node_ids: [],
+        mentioned_image_asset_ids: [],
+        video_skill_run_id: "style-run-2",
+      },
       expect.any(String),
     );
+    expect(result.current.state.items).toContainEqual(expect.objectContaining({
+      message_id: "message-2", speaker: "user", text: "Create the next treatment.",
+    }));
+    expect(result.current.state).not.toHaveProperty("messageSkillTitles");
   });
 
   it("retries a failed message with the Style Skill Run frozen by the original request", async () => {

@@ -1,5 +1,4 @@
 import { useUiLocale } from "../../../i18n/locale.tsx";
-import { skillDisplayTitle } from "../skills/skillDisplayCopy.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { agentCanvasApi, isV2ApiError } from "../../../api/agentCanvasApi.ts";
@@ -17,7 +16,6 @@ type StyleSelectorProps = {
   workflowId: string;
   activeStyle: ActiveStyleSkillSummaryV2 | null;
   onWorkflowRefresh: () => Promise<void> | void;
-  onSkillSelected?: (title: string | null) => void;
   draftSelection?: {
     selected: { skill_id: string; version: string } | null;
     onSelect: (skill: VideoSkillPublicDetailV2) => void;
@@ -30,7 +28,6 @@ export function AgentCanvasStyleSelector({
   workflowId,
   activeStyle,
   onWorkflowRefresh,
-  onSkillSelected,
   draftSelection,
   triggerLabel,
   responseLocale = "en",
@@ -101,7 +98,6 @@ export function AgentCanvasStyleSelector({
       return;
     }
     if (activatingSkillId) return;
-    onSkillSelected?.(skillDisplayTitle(skill, locale));
     setActivatingSkillId(skill.skill_id);
     setError(null);
     try {
@@ -120,7 +116,6 @@ export function AgentCanvasStyleSelector({
       await onWorkflowRefresh();
       setOpen(false);
     } catch (activationError) {
-      onSkillSelected?.(activeStyle ? skillDisplayTitle(activeStyle, locale) : null);
       if (isV2ApiError(activationError)) {
         if (activationError.code === "style_skill_activation_conflict") {
           try {

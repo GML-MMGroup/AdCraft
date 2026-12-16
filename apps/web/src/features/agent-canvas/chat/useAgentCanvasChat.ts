@@ -84,8 +84,6 @@ type SubmitDraft = {
   mentionedImageAssetIds: string[];
   videoSkillRunId?: string | null;
   idempotencyKey?: string;
-  /** Local presentation metadata; deliberately excluded from the backend request. */
-  skillTitle?: string | null;
 };
 
 type PendingPostReadyBarrier = {
@@ -279,7 +277,6 @@ export function useAgentCanvasChat({
   const [persistedItems, setPersistedItems] = useState<ChatTimelineItemV2[]>([]);
   const [optimisticItems, setOptimisticItems] = useState<ChatTimelineItemV2[]>([]);
   const [guidedAnswerBubbles, setGuidedAnswerBubbles] = useState<GuidedAnswerBubbleV1[]>([]);
-  const [messageSkillTitles, setMessageSkillTitles] = useState<Record<string, string>>({});
   const [submissionCount, setSubmissionCount] = useState(0);
   const [terminalTurnRevision, setTerminalTurnRevision] = useState(0);
   const [pendingAgentTurnIds, setPendingAgentTurnIds] = useState<string[]>([]);
@@ -1195,7 +1192,6 @@ export function useAgentCanvasChat({
     setPersistedItems([]);
     setOptimisticItems([]);
     setGuidedAnswerBubbles([]);
-    setMessageSkillTitles({});
     setSubmissionCount(0);
     setPendingAgentTurnIds([]);
     setReadingLatestUserTurn(false);
@@ -1637,13 +1633,6 @@ export function useAgentCanvasChat({
     const videoSkillRunId = draft.videoSkillRunId === undefined
       ? activeVideoSkillRunId
       : draft.videoSkillRunId;
-    const skillTitle = draft.skillTitle?.trim() || null;
-    if (skillTitle) {
-      setMessageSkillTitles((current) => ({
-        ...current,
-        [optimisticId]: skillTitle,
-      }));
-    }
     setOptimisticItems((current) => [...current, {
       item_type: "message",
       message_kind: "conversation",
@@ -1686,14 +1675,6 @@ export function useAgentCanvasChat({
               }
             : item
         )));
-        if (skillTitle) {
-          setMessageSkillTitles((current) => {
-            const next = { ...current };
-            delete next[optimisticId];
-            next[accepted.message_id!] = skillTitle;
-            return next;
-          });
-        }
       }
       trackAcceptedTurn(accepted);
       setComposerRecovery(null);
@@ -1703,12 +1684,6 @@ export function useAgentCanvasChat({
       setOptimisticItems((current) => current.filter((item) => (
         item.item_type !== "message" || item.message_id !== optimisticId
       )));
-      setMessageSkillTitles((current) => {
-        if (!(optimisticId in current)) return current;
-        const next = { ...current };
-        delete next[optimisticId];
-        return next;
-      });
       setFailedDraft({ ...draft, videoSkillRunId, idempotencyKey });
       setComposerRecovery(conversationRecoveryFromError(
         "composer",
@@ -2290,7 +2265,6 @@ export function useAgentCanvasChat({
       items,
       initialTimelineSequence,
       guidedAnswerBubbles,
-      messageSkillTitles,
       guidanceSession,
       hasGuidedProductionIntent,
       guidedInteraction: visibleGuidedInteraction,

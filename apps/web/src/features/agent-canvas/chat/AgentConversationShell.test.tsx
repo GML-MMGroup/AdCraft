@@ -92,7 +92,6 @@ function createChatFixture() {
       continuations: [],
       turnsById: {},
       retryingSourceTurnIds: {},
-      messageSkillTitles: {},
       loading: false,
       sending: false,
       agentWorking: false,
@@ -487,7 +486,7 @@ describe("Agent Conversation Shell v2", () => {
     finish(false);
     await waitFor(() => expect(textarea.value).toBe("Use these references."));
     expect(fixture.chat.actions.submit).toHaveBeenCalledOnce();
-    expect(screen.queryByText("Skill · Quiet Product Film")).toBeNull();
+    expect(screen.queryByText("Quiet Product Film")).toBeNull();
     expect(screen.queryByRole("region", { name: "Message context" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
@@ -499,17 +498,18 @@ describe("Agent Conversation Shell v2", () => {
     expect(textarea.value).toBe("");
   });
 
-  it("passes the active Skill title as display-only metadata when sending", async () => {
+  it("submits the message and references without the active style title", async () => {
     renderPanel();
     const textarea = screen.getByRole("textbox", { name: "Message AdCraft Video Agent" });
     fireEvent.change(textarea, { target: { value: "Use the selected visual language." } });
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() => expect(fixture.chat.actions.submit).toHaveBeenCalledWith(
-      expect.objectContaining({
+      {
         text: "Use the selected visual language.",
-        skillTitle: "Quiet Product Film",
-      }),
+        mentionedNodeIds: ["node-1"],
+        mentionedImageAssetIds: ["asset-1"],
+      },
     ));
   });
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Annotated, Literal
+from unicodedata import category
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, computed_field, model_validator
 
@@ -53,7 +54,10 @@ class ChatMediaReferenceV2(_ConversationModel):
 
     @model_validator(mode="after")
     def validate_local_reference(self) -> "ChatMediaReferenceV2":
-        for value in (self.node_id, self.asset_id, self.version_id, self.label):
+        # Treat Unicode space separators as spaces only when checking the display label.
+        # Keep the submitted label verbatim in the request and conversation history.
+        label = "".join(" " if category(c) == "Zs" else c for c in self.label).lstrip(" ")
+        for value in (self.node_id, self.asset_id, self.version_id, label):
             if value is not None and (
                 not value.strip()
                 or not value.isprintable()

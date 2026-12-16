@@ -1,5 +1,6 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { editorSelection, placeCaretAfterTag, readMentionEditor, renderMentionEditor, setEditorCaret } from "./mentionEditor.ts";
 import { useComposerContext } from "./useComposerContext.ts";
 import type { AgentCanvasWorkflowV2 } from "../../../types-v2.ts";
 import {
@@ -27,6 +28,8 @@ export function useMediaMentions({
   const t = useTranslation();
   const menuId = useId();
   const composer = useRef<HTMLDivElement>(null);
+  const editor = useRef<HTMLDivElement>(null);
+  const editedDraft = useRef<Draft | null>(null);
   const composing = useRef(false);
   const nextCaret = useRef<number | null>(null);
   // A guided answer has no media channel. Keep the ordinary draft intact until the card closes.
@@ -38,6 +41,7 @@ export function useMediaMentions({
   const [dropError, setDropError] = useState(false);
   const [query, setQuery] = useState<MentionQuery | null>(null);
   const [index, setIndex] = useState(0);
+  const pointerHighlight = useRef(false);
   const context = useComposerContext({ workflow, onWorkflowRefresh, assetsEnabled: Boolean(query) });
   const images = context.availableImageAssets;
   const items = useMemo(() => mentionCandidates(workflow, images, t), [workflow, images, t]);
@@ -84,17 +88,27 @@ export function useMediaMentions({
   }, [disabled, collapsed]);
 
   useLayoutEffect(() => {
-    if (nextCaret.current === null) return;
-    textarea.current?.focus();
-    textarea.current?.setSelectionRange(nextCaret.current, nextCaret.current);
+    // Leave browser edits in place to preserve the selection and ongoing IME composition.
+    if (editor.current && editedDraft.current !== draft) renderMentionEditor(editor.current, draft);
+    editedDraft.current = null;
+    const caret = nextCaret.current;
+    if (caret === null) return;
     nextCaret.current = null;
+    if (editor.current) setEditorCaret(editor.current, caret);
+    else {
+      textarea.current?.focus();
+      textarea.current?.setSelectionRange(caret, caret);
+    }
   }, [draft, textarea]);
 
   useEffect(() => {
-    if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
-  }, [activeId]);
+    // Keep a partially visible row under the pointer instead of scrolling it on hover.
+    if (activeId && !pointerHighlight.current) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+    pointerHighlight.current = false;
+  }, [activeId, query]);
 
   function selection() {
+    if (editor.current) return editorSelection(editor.current);
     return { start: textarea.current?.selectionStart ?? draft.text.length, end: textarea.current?.selectionEnd ?? draft.text.length };
   }
 
@@ -113,11 +127,16 @@ export function useMediaMentions({
     replace(query, item);
   }
 
-  function change(input: HTMLTextAreaElement) {
-    const next = editDraft(draft, input.value, input.selectionStart);
+  function change(input: HTMLTextAreaElement | HTMLDivElement) {
+    const caret = selection().start;
+    const next = input instanceof HTMLTextAreaElement ? editDraft(draft, input.value, caret) : readMentionEditor(input);
+    if (input === editor.current) {
+      editedDraft.current = next;
+      if (!next.bindings.length) nextCaret.current = caret;
+    }
     setDraft(next);
     setDropError(false);
-    menu(disabled || composing.current ? null : mentionQuery(next, input.selectionStart));
+    menu(disabled || composing.current ? null : mentionQuery(next, caret));
   }
 
   useImperativeHandle(dropRef, () => {
@@ -142,7 +161,7 @@ export function useMediaMentions({
     };
   });
 
-  function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+  function keyDown(event: KeyboardEvent<HTMLElement>) {
     if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return true;
     if (!query) return false;
     if (event.key === "Escape") menu(null);
@@ -160,17 +179,23 @@ export function useMediaMentions({
 
   return {
     draft, setDraft, context, assetIds, nodeIds, open: !disabled && Boolean(query), media, composer, target, error, notice: dropError ? staleMessage : error,
-    menuId, activeId, options, choose, change, keyDown,
+    menuId, activeId, options, choose, change, keyDown, editor,
+    highlight: (next: number) => {
+      pointerHighlight.current = true;
+      setIndex(next);
+    },
     close: () => menu(null),
-    atCaret: () => {
-      if (!disabled && !composing.current) menu(mentionQuery(draft, selection().start));
+    atCaret: (event: React.MouseEvent<HTMLElement>) => {
+      if (disabled || composing.current) return;
+      if (editor.current) placeCaretAfterTag(editor.current, event.target);
+      menu(mentionQuery(draft, selection().start));
     },
     remove: (binding: Binding) => replace(binding),
     toggle: () => {
-      textarea.current?.focus();
+      (editor.current ?? textarea.current)?.focus();
       menu(query ? null : { ...selection(), query: "" });
     },
-    composition: (input: HTMLTextAreaElement, active: boolean) => {
+    composition: (input: HTMLTextAreaElement | HTMLDivElement, active: boolean) => {
       composing.current = active;
       if (active) menu(null);
       else change(input);

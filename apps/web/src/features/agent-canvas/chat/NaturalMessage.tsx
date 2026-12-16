@@ -18,7 +18,6 @@ export interface NaturalMessageProps {
   workflow?: Pick<AgentCanvasWorkflowV2, "nodes" | "assets">;
   presentation: NaturalMessagePresentation;
   related?: ReactNode;
-  skillTitle?: string | null;
   animate?: boolean;
   playback?: TypewriterPlayback;
 }
@@ -60,7 +59,7 @@ function HistoryReference({ reference, workflow, deleted }: {
   );
 }
 
-export function NaturalMessage({ message, workflow, presentation, related, skillTitle, animate = false, playback }: NaturalMessageProps) {
+export function NaturalMessage({ message, workflow, presentation, related, animate = false, playback }: NaturalMessageProps) {
   const t = useTranslation();
   const isAgent = message.speaker === "adcraft_video_agent";
   const unavailableVersions = message.metadata?.unavailable_media_version_ids;
@@ -84,12 +83,6 @@ export function NaturalMessage({ message, workflow, presentation, related, skill
           isAgent ? "agent-chat__message-body--agent-bubble" : "",
         ].filter(Boolean).join(" ")}
       >
-        {!isAgent && skillTitle ? (
-          <div className="agent-chat__message-skill" aria-label={`Skill: ${skillTitle}`}>
-            <img src="/imgs/ui-icons/skill.svg" alt="" aria-hidden="true" />
-            <span>{skillTitle}</span>
-          </div>
-        ) : null}
         {!isAgent && Boolean(message.metadata?.media_references?.length) && (
           <div className="agent-chat__references agent-chat__references--history">
             {message.metadata?.media_references?.map(ref => (

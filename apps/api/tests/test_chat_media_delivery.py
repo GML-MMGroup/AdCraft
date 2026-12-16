@@ -59,7 +59,14 @@ def video_model(image_limit):
 
 
 @pytest.mark.integration
-def test_chat_selection_reaches_video_provider_in_message_order(canvas):
+@pytest.mark.parametrize(
+    "text",
+    [
+        "用 @产品多视角图1 的包装，沿用 @分镜图2 的构图，生成视频。",
+        "用 “@产品多视角图1” 的包装，参考 “@分镜图2”0.5 秒后切换画面。",
+    ],
+)
+def test_chat_selection_reaches_video_provider_in_message_order(canvas, text):
     client, runtime, workflow_id, gateway = canvas
     refs = [
         add_output(
@@ -82,7 +89,7 @@ def test_chat_selection_reaches_video_provider_in_message_order(canvas):
     refs[0]["label"] = "产品多视角图1"
     refs[1]["label"] = "分镜图2"
     body = payload(*refs)
-    body["text"] = "用 @产品多视角图1 的包装，沿用 @分镜图2 的构图，生成视频。"
+    body["text"] = text
     body["mentioned_node_ids"].reverse()
     gateway.classify_turn_intent.return_value = TurnIntentDecisionV2(
         mode="targeted_authoring",
@@ -95,6 +102,8 @@ def test_chat_selection_reaches_video_provider_in_message_order(canvas):
     assert turn.status == "completed", (turn.error_code, turn.error_message)
     workflow = runtime.workflows.get_workflow(workflow_id)
     video = next(node for node in workflow.nodes if node.node_type == "video")
+    assert gateway.classify_turn_intent.call_args.args[0].user_input == text
+    assert video.generation_prompt == text
     snapshots = AgentCanvasRunIntentSnapshotService(
         runtime.workflows,
         runtime.runtime_repository,

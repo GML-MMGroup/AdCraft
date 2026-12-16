@@ -29,6 +29,7 @@ from app.schemas.agent_canvas_guided_interactions import GuidanceAwaitingV2, Gui
 def test_ordered_media_in_agent_context_and_history(canvas, session):
     client, runtime, workflow_id, gateway = canvas
     refs = [add_output(runtime, workflow_id, kind) for kind in ("video", "audio", "image")]
+    refs[2]["label"] = "海边\u3000傍晚"
     if session:
         runtime.conversation_repository.create_guidance_session(
             workflow_id,
@@ -52,6 +53,7 @@ def test_ordered_media_in_agent_context_and_history(canvas, session):
         assert summaries[0]["title"] == "Verified video"
         assert summaries[0]["description"] == "Description video"
         assert summaries[0]["label"] == "alias-video"
+        assert summaries[2]["label"] == "海边\u3000傍晚"
     history = client.get(f"/api/v2/workflows/{workflow_id}/chat/timeline")
     assert history.status_code == 200, history.text
     user = [row for row in history.json()["items"] if row["speaker"] == "user"]
@@ -101,6 +103,13 @@ def test_reject_invalid_selection_without_persisting_a_message(canvas):
         (payload(ref | {"version_id": "wrong"}), 409),
         (payload(ref | {"media_type": "audio"}), 409),
         (payload(ref | {"label": "https://example.test/wrong"}), 422),
+        (payload(ref | {"label": "\u3000file:example"}), 422),
+        (payload(ref | {"label": " \u3000 "}), 422),
+        (payload(ref | {"label": "海边\n傍晚"}), 422),
+        (payload(ref | {"label": "海边\u200b傍晚"}), 422),
+        (payload(ref | {"node_id": "node\u30001"}), 422),
+        (payload(ref | {"asset_id": "asset\u30001"}), 422),
+        (payload(ref | {"version_id": "version\u30001"}), 422),
         (payload(ref | {"url": "https://example.test/media"}), 422),
         (payload(ref, ref), 422),
         (payload(ref) | {"mentioned_node_ids": []}, 422),

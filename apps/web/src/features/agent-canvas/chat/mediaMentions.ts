@@ -1,6 +1,6 @@
 import type { useTranslation } from "../../../i18n/useTranslation.ts";
 import { translateUi } from "../../../i18n/uiMessages.ts";
-import type { AgentCanvasWorkflowV2, CanvasNodeV2, ChatMediaReferenceV2, ProjectAssetSummaryV2 } from "../../../types-v2.ts";
+import type { AgentCanvasWorkflowV2, CanvasNodeTypeV2, CanvasNodeV2, ChatMediaReferenceV2, ProjectAssetSummaryV2 } from "../../../types-v2.ts";
 import { mediaAssetCanvasPreviewRenditionPath, mediaAssetContentPath } from "../../../workflow/mediaPreview.ts";
 import { canvasNodeDisplayName } from "../canvas/canvasNodeDisplayName.ts";
 import { canvasNodeIdentity } from "../canvas/canvasNodeIdentity.ts";
@@ -10,6 +10,8 @@ export type Mention = {
   group: "Generated media" | "Nodes" | "Image assets";
   label: string;
   aliases: string[];
+  nodeType: CanvasNodeTypeV2;
+  caption?: string;
   detail: string;
   thumbnail?: string;
   nodeId?: string;
@@ -49,7 +51,10 @@ export function mentionCandidates(
       || (asset.source_node_id && asset.source_node_id !== nodeId)
       || asset.workflow_id !== workflow.workflow_id || node.status !== "ready" || asset.status !== "ready") {
       if (!node.output_asset_id || node.node_type === "text" || node.node_type === "script") {
-        other.push({ key: "node:" + nodeId, nodeId, group: "Nodes", label: node.title, aliases: [name], detail: node.node_type });
+        other.push({
+          key: "node:" + nodeId, nodeId, nodeType: node.node_type, group: "Nodes",
+          label: node.title, aliases: [name], detail: name,
+        });
       }
       continue;
     }
@@ -64,9 +69,10 @@ export function mentionCandidates(
     if (number) aliases.push(translateUi("zh-CN", key, { number }), translateUi("en-US", key, { number }));
     const kind = t(asset.media_type === "audio" ? "Audio" : asset.media_type === "video" ? "Video" : "Image");
     const duration = asset.duration_seconds ? " · " + asset.duration_seconds + "s" : "";
+    const caption = kind + duration + (node.title && node.title !== label ? " · " + node.title : "");
     media.push({
       key: JSON.stringify([asset.asset_id, asset.version_id]), nodeId, label, aliases, group: "Generated media",
-      detail: kind + duration + " · " + node.title + " · " + asset.version_id,
+      nodeType: asset.media_type, caption, detail: caption + " · " + asset.version_id,
       thumbnail: mediaAssetCanvasPreviewRenditionPath(asset) || (asset.media_type === "image" ? mediaAssetContentPath(asset) : ""),
       media: { node_id: nodeId, asset_id: asset.asset_id, version_id: asset.version_id, media_type: asset.media_type, label },
     });
@@ -74,7 +80,7 @@ export function mentionCandidates(
   for (const asset of images) {
     if (outputs.has(asset.asset_id) || asset.status !== "ready" || asset.source_type === "generated") continue;
     other.push({
-      key: "asset:" + asset.asset_id, assetId: asset.asset_id, group: "Image assets", label: asset.display_name,
+      key: "asset:" + asset.asset_id, assetId: asset.asset_id, nodeType: "image", group: "Image assets", label: asset.display_name,
       aliases: [], detail: t("Image"), thumbnail: mediaAssetContentPath(asset),
     });
   }
@@ -137,6 +143,16 @@ export function replaceMention(draft: Draft, range: Range, item?: Mention) {
   if (!insert) return { next, caret };
   const binding = { item, start: before.length + prefix.length, end: left.length };
   return { next: { text: next.text, bindings: [...next.bindings, binding].sort((a, b) => a.start - b.start) }, caret };
+}
+
+// Quote confirmed spans only at submission. The editable draft and its offsets stay unchanged.
+export function serializeMentions(draft: Draft) {
+  return draft.bindings.reduceRight((text, { start, end, item }) => {
+    const left = draft.text[start - 1];
+    const right = draft.text[end];
+    if ((left === "“" && right === "”") || (left === '"' && right === '"')) return text;
+    return text.slice(0, start) + "“@" + item.label + "”" + text.slice(end);
+  }, draft.text);
 }
 
 export function instruction(draft: Draft) {
