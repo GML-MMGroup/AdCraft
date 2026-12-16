@@ -35,7 +35,7 @@ function proposal(selected: Selection, index: number): ChatProposalCardV2 {
   return { item_type: "proposal", sequence: index + 1, created_at: now, proposal: {
     proposal_id: `proposal-${id}`, workflow_id: "fixture-lifecycle", turn_id: `${id}-proposal-turn`, video_skill_run_id: null,
     topic_id: null, occurrence_id: selected.occurrence, occurrence_index: occurrenceIndex, occurrence_count: 3,
-    character_phase: selected.phase, creative_direction_snapshot_id: null, proposal_revision: 1, source_proposal_id: null,
+    character_phase: selected.phase, creative_direction_snapshot_id: null, proposal_revision: index, source_proposal_id: null,
     proposal_kind: "character", capability_id: "character_design", capability_display_name: "Character Designer",
     options: [], proposed_references: [], target_node_id: `node-${id}`, target_node_revision: 1, proposal_purpose: null,
     availability: "applied", application_count: 1, latest_application: { application_id: `application-${id}`,
@@ -139,6 +139,11 @@ function LifecycleFixture() {
       updated_at: now, error: null } }, queued_node_ids: [], working_node_ids: [activeNode.node_id], waiting_node_ids: [],
     ready_node_ids: [], failed_node_ids: [], events_cursor: revision, updated_at: now } : null;
   timelineSession = session(selected);
+  timelineSession.revision = revision;
+  if (state === "succeeded" && timelineSession.journey) {
+    timelineSession.journey.stage_status = "completed";
+    timelineSession.journey.active_action = null;
+  }
   fixtureTurns = Object.fromEntries(selections.map(item => { const itemKey = `${item.occurrence}:${item.phase}`;
     return [`${item.occurrence}-${item.phase}-turn-1`, turn(`${item.occurrence}-${item.phase}-turn-1`, "completed", item, attempts[itemKey])]; }));
   // Node/Prompt phases no longer drive role artwork. This fixture explicitly

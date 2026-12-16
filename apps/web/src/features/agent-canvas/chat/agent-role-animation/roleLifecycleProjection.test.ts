@@ -192,8 +192,10 @@ describe("Timeline role presentation lifecycle", () => {
   });
   it("keeps a completed role working while the conversation can still hand off", () => {
     const completed = input([activity("a", "t", "completed")]);
-    expect(projectRoleLifecycles({ ...completed, conversationWorking: true })
-      .get("stage:character_design")?.motionState).toBe("working");
+    const pending = projectRoleLifecycles({ ...completed, conversationWorking: true });
+    expect(pending.get("stage:character_design")?.motionState).toBe("working");
+    expect(mergeRoleLifecycles(pending, projectRoleLifecycles(completed))
+      .get("stage:character_design")?.motionState).toBe("idle");
 
     const next = {
       ...completed,
@@ -208,17 +210,21 @@ describe("Timeline role presentation lifecycle", () => {
         },
       ],
     };
-    const projected = projectRoleLifecycles(next);
+    const projected = mergeRoleLifecycles(pending, projectRoleLifecycles(next));
     expect(projected.get("stage:character_design")?.motionState).toBe("idle");
     expect(projected.get("stage:scene_design")?.motionState).toBe("working");
   });
   it("keeps terminal across stale refresh and permits a newer retry", () => {
+    const retryActivities = [activity("a", "t", "failed"), activity("retry", "retry", "working", 2)];
     const done = projectRoleLifecycles(input([activity("a", "t", "failed")]));
     const stale = mergeRoleLifecycles(done, projectRoleLifecycles(input()));
     expect(stale.get("stage:character_design")?.motionState).toBe("idle");
-    const retry = mergeRoleLifecycles(stale, projectRoleLifecycles(input([activity("retry", "retry", "working", 2)])));
+    const retry = mergeRoleLifecycles(stale, projectRoleLifecycles(input(retryActivities)));
     expect(retry.get("stage:character_design")?.motionState).toBe("working");
     expect(mergeRoleLifecycles(retry, done).get("stage:character_design")?.motionState).toBe("working");
+    retryActivities[1]!.status = "completed";
+    expect(mergeRoleLifecycles(retry, projectRoleLifecycles(input(retryActivities))).get("stage:character_design"))
+      .toMatchObject({ motionState: "idle", activeRoleStartSequence: 2, terminal: "completed" });
   });
   it("resets retained evidence on Workflow change", () => {
     const { result, rerender } = renderHook(useTimelineRoleLifecycles, { initialProps: input([activity("a", "t", "failed")]) });

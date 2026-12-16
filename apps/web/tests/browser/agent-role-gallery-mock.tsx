@@ -48,7 +48,6 @@ const ROLE_DEFINITIONS: readonly GalleryRole[] = [
 
 const STATE_LABELS: Record<AgentRoleMotionState, string> = {
   idle: "Idle",
-  waiting: "Waiting",
   working: "Working",
 };
 
@@ -92,7 +91,7 @@ function Gallery() {
 
       <section className="gallery-toolbar" aria-label="Animation controls">
         <div className="gallery-segmented" aria-label="Motion state">
-          {(["working", "waiting", "idle"] as const).map((state) => (
+          {(["working", "idle"] as const).map((state) => (
             <button
               key={state}
               type="button"
@@ -442,7 +441,7 @@ style.textContent = `
     .gallery-header { align-items: stretch; flex-direction: column; gap: 20px; }
     .gallery-current { width: 100%; }
     .gallery-toolbar { align-items: stretch; flex-direction: column; }
-    .gallery-segmented { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .gallery-segmented { display: grid; grid-template-columns: repeat(2, 1fr); }
     .gallery-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .gallery-artwork { padding: 18px; }
     .gallery-card__copy { min-height: 72px; padding: 13px; }
