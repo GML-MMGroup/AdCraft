@@ -428,6 +428,15 @@ class DurableNextActionExecutionService:
                 )
                 command = NextActionCommandV1(action="finish")
                 message = "Guided production is complete."
+            elif (
+                journey_action.action == "wait_for_user"
+                and session.journey.stage == "product"
+                and session.interaction is not None
+                and session.interaction.content.content_kind == "product_source"
+                and session.interaction.content.input_kind == "main"
+            ):
+                message = "Choose a main product image to continue: upload one or generate one with the Agent."
+                command = NextActionCommandV1(action="reply", message=message)
             else:
                 command = NextActionCommandV1(
                     action="reply",
@@ -444,11 +453,11 @@ class DurableNextActionExecutionService:
                     ),
                 )
                 message = command.message
-                if self._latest_agent_message_equals(envelope.workflow_id, message):
-                    # The same notice is already in the chat history; republishing
-                    # it on every next_action poll spams the timeline while the
-                    # user works on the failing nodes.
-                    message = None
+            if command.action == "reply" and self._latest_agent_message_equals(
+                envelope.workflow_id, message
+            ):
+                # Polling while the user is choosing must not repeat the notice.
+                message = None
             self._conversations.complete_turn(
                 envelope.next_action_turn_id,
                 assistant_message=message,
