@@ -28,6 +28,8 @@ const BILLING_ERROR_CODES = new Set([
   "insufficient_quota",
   "credit_balance_too_low",
   "billing_hard_limit_reached",
+  // Volcengine Ark returns HTTP 403 with this code when the account is in arrears.
+  "accountoverdueerror",
 ]);
 
 export function isProviderBalanceFailure(candidate: unknown): boolean {
