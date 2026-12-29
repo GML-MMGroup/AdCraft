@@ -1,0 +1,174 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { AdcraftError, toAdcraftError } from "../errors.mjs";
+import { newIdempotencyKey } from "../http.mjs";
+import { saveMedia } from "../media.mjs";
+import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
+import { mutateWorkflow } from "../workflow.mjs";
+import { resolveProject } from "./projects.mjs";
+
+function editingNode(workflow, id) {
+  const choices = workflow.nodes.filter((n) => n.node_type === "editing" && (!id || n.node_id === id));
+  if (!choices.length) {
+    throw new AdcraftError("editing_node_not_found", id ? `No editing node matches ${id}.` : "There is no editing node.", {
+      hint: "Check adcraft_canvas. Add an editing node and connect the video clips before exporting.",
+    });
+  }
+  if (choices.length > 1) {
+    throw new AdcraftError("editing_node_ambiguous", "This project has several editing nodes.", {
+      hint: "Pass node_id for the timeline to export.",
+      details: { nodes: choices.map(({ node_id, title }) => ({ id: node_id, title })) },
+    });
+  }
+  return choices[0];
+}
+
+const problems = {
+  source_not_ready: "is still pending",
+  source_failed: "failed to render",
+  omitted_no_output: "has no output",
+  source_output_unavailable: "has no readable output",
+  source_media_invalid: "has invalid media or trim points",
+};
+
+function checkInputs(workflow, node, manifest) {
+  const preview = node.structured_content.preview;
+  const videos = manifest.video_entries.filter((entry) => entry.enabled !== false);
+  const missing = [];
+  if (!videos.length) missing.push("The timeline has no enabled video clips");
+  const entries = [...videos];
+  if (manifest.bgm && manifest.bgm.enabled !== false) entries.push(manifest.bgm);
+  for (const entry of entries) {
+    const id = entry.binding_id || entry.asset_id;
+    const audio = entry === manifest.bgm;
+    const clip = preview?.clips?.find((item) => item.reference_id === id);
+    const availability = audio ? preview?.bgm_availability : clip?.availability;
+    // The server checks trim points and resolves unplaced assets in its timeline preview.
+    // A new generation attempt can be pending while the previous output remains usable.
+    if (availability === "available") continue;
+    const binding = workflow.bindings.find((item) => item.binding_id === entry.binding_id);
+    const sourceId = clip?.node_id || binding?.source.source_node_id;
+    const source = workflow.nodes.find((item) => item.node_id === sourceId);
+    const asset = workflow.assets.find((item) => item.asset_id === (entry.asset_id || source?.output_asset_id));
+    const label = source ? `“${source.title}” (${sourceId}, ${source.status})` : id;
+    let reason = problems[clip?.warning];
+    if (!reason && availability) reason = availability === "failed" ? "failed to render" : "is still pending";
+    if (!reason && entry.binding_id && !source) reason = "is missing its source node";
+    if (!reason && source && !source.output_asset_id) reason = "has no output";
+    if (!reason && !source && !asset) reason = "is missing";
+    if (!reason && asset && (asset.status !== "ready" || asset.media_type !== (audio ? "audio" : "video"))) {
+      reason = "has no usable media";
+    }
+    if (reason) missing.push(`${audio ? "Audio" : "Clip"} ${label} ${reason}`);
+  }
+  if (missing.length) {
+    throw new AdcraftError("editing_not_ready", `Cannot export “${node.title}”. ${missing.join(". ")}.`, {
+      hint: "Check the timeline, finish or reconnect the listed media, then export again.",
+      details: { missing_inputs: missing },
+    });
+  }
+}
+
+const running = (item) => item?.status === "queued" || item?.status === "exporting";
+
+async function startExport(ctx, api, project, nodeId) {
+  const key = newIdempotencyKey("export");
+  return mutateWorkflow(api, project.workflow_id, async ({ workflow }) => {
+    const node = editingNode(workflow, nodeId);
+    const path = `/api/v2/workflows/${encodeURIComponent(project.workflow_id)}/nodes/${encodeURIComponent(node.node_id)}`;
+    const { manifest, active_export: active } = node.structured_content;
+    if (running(active)) return { node, path, job: active };
+    if (!Number.isInteger(manifest?.manifest_revision) || manifest.manifest_revision < 1) {
+      throw new AdcraftError("editing_manifest_invalid", "Open the editing node and save its timeline before exporting.");
+    }
+    checkInputs(workflow, node, manifest);
+    try {
+      const { data: job } = await api.post(path + "/export", {
+        json: { expected_manifest_revision: manifest.manifest_revision, availability_policy: "use_ready_inputs" },
+        idempotencyKey: key, signal: ctx.signal,
+      });
+      return { node, path, job };
+    } catch (error) {
+      if (error.code === "editing_export_already_active") {
+        const { data } = await api.get(path, { signal: ctx.signal });
+        const job = data.structured_content.active_export;
+        if (running(job)) return { node: data, path, job };
+      }
+      if (error.code === "no_exportable_media") {
+        throw new AdcraftError("editing_not_ready", "The server could not read the selected clips.", {
+          hint: "Check the source files and trim points in the editing node.", cause: error,
+        });
+      }
+      throw error;
+    }
+  });
+}
+
+async function waitForExport(ctx, api, { node, job, path }, deadline) {
+  for (;;) {
+    if (ctx.signal?.aborted) throw new AdcraftError("cancelled", "Stopped waiting for the film export.");
+    let current;
+    try {
+      const response = await api.get(path, { signal: ctx.signal, timeoutMs: Math.max(1000, deadline - Date.now() + 1000) });
+      current = response.data;
+    } catch (error) {
+      if (error.code === "timeout" && Date.now() >= deadline) return null;
+      throw error;
+    }
+    const { active_export: active, last_successful_export: last } = current.structured_content;
+    if (last?.export_id === job.export_id && last.status === "completed" && last.output_asset_id) {
+      return { current, last };
+    }
+    // Failed or cancelled exports clear active_export and can leave an older result marked ready.
+    if (!running(active) || active.export_id !== job.export_id || current.status === "failed") {
+      const reason = active?.error?.message || current.error?.message || "The requested export stopped without a new film.";
+      throw new AdcraftError("editing_export_failed", `Could not export “${node.title}”. ${reason}`, {
+        hint: "Check the editing timeline and its source media, then try again.",
+      });
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    ctx.progress(`Exporting “${node.title}”.`);
+    try {
+      await sleep(Math.min(1200, remaining), undefined, { signal: ctx.signal ?? undefined });
+    } catch (error) {
+      throw toAdcraftError(error);
+    }
+  }
+}
+
+export async function exportFilm(ctx, input) {
+  const deadline = Date.now() + (input.wait_seconds ?? DEFAULT_WAIT_SECONDS) * 1000;
+  const project = await resolveProject(ctx, input.project_id);
+  const api = await ctx.getApi();
+  const started = await startExport(ctx, api, project, input.node_id);
+  const { node, job } = started;
+  const finished = await waitForExport(ctx, api, started, deadline);
+  const warnings = (finished?.last.skipped_inputs ?? job.skipped_inputs ?? []).map((item) =>
+    `Skipped ${item.node_id || item.reference_id}. The source ${problems[item.reason] || "is unavailable"}.`);
+  const result = { id: node.node_id, type: "editing", role: node.creative_role, title: node.title, status: "working" };
+  const data = { project, nodes: [result], export_id: job.export_id, ...(warnings.length && { warnings }) };
+  if (!finished) {
+    const args = { project_id: project.id, node_id: node.node_id, wait_seconds: DEFAULT_WAIT_SECONDS };
+    if (input.output_dir) args.output_dir = input.output_dir;
+    const next = [{ tool: "adcraft_export", arguments: args, why: "Finish waiting and save the film." }];
+    return { summary: `Exporting “${node.title}”.`, data: { ...data, state: "working", next } };
+  }
+  const { current, last } = finished;
+  const version = current.output_asset_id === last.output_asset_id ? current.output_asset_version_id : null;
+  const file = await saveMedia(ctx, {
+    assetId: last.output_asset_id, versionId: version, mediaType: "video", project,
+    title: node.title, outputDir: input.output_dir, overwrite: false,
+  });
+  result.status = "ready";
+  result.asset_id = last.output_asset_id;
+  if (version) result.asset_version_id = version;
+  result.saved_to = file.path;
+  const url = new URL(`/api/v2/assets/${encodeURIComponent(result.asset_id)}/content`, api.origin);
+  if (version) url.searchParams.set("v", version);
+  result.media_url = url.href;
+  return {
+    summary: `Saved the film “${node.title}”.` + (warnings.length ? " Some inputs were skipped." : ""),
+    data: { ...data, state: warnings.length ? "partial" : "ready", bytes: file.bytes, mime_type: file.mime_type },
+  };
+}

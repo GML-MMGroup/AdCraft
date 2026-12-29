@@ -1,0 +1,275 @@
+import { fileURLToPath } from "node:url";
+
+import { pageUrl } from "../browser.mjs";
+import { checkStartFolder, repoFromFolder, stopConfig, writeConfig } from "../config.mjs";
+import { AdcraftError } from "../errors.mjs";
+import { ApiClient, isLoopbackHost } from "../http.mjs";
+import { loadModels } from "../models.mjs";
+import { inspectStack, startStack, stopStack } from "../stack.mjs";
+import { resolveProject } from "./projects.mjs";
+
+// Use literal quotes for names that PowerShell or sh would expand inside double quotes.
+function shellPath(path) {
+  const windows = process.platform === "win32";
+  if (windows) path = path.replaceAll("\\", "/");
+  if (!/["$`\\“”]/.test(path)) return '"' + path + '"';
+  return "'" + (windows ? path.replace(/['‘’]/g, "$&$&") : path.replaceAll("'", "'\\''")) + "'";
+}
+
+const STOP_COMMAND = `node ${shellPath(fileURLToPath(new URL("../../adcraft.mjs", import.meta.url)))} stop`;
+
+function checkCancellation(ctx) {
+  if (ctx.signal?.aborted) throw new AdcraftError("cancelled", "The operation was cancelled.");
+}
+
+async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listModels = false) {
+  const { status, api, web, prerequisites = [], missing = [], conflicts = [], note } = stack;
+  ctx.reconnect?.();
+  const data = { state: "needs_input", ...stack };
+  const follow = (tool, args, why) => {
+    data.next = [{ tool, arguments: args, why }];
+  };
+  const retry = (why) => follow("adcraft_status", {}, why);
+  let summary;
+  switch (status) {
+    case "ready":
+      data.state = "ready";
+      summary = "AdCraft is ready at " + (web || api) + ".";
+      if (web) follow("adcraft_open", { page: "projects" }, "Browse your projects.");
+      else follow("adcraft_projects", {}, "Browse projects through the API.");
+      break;
+    case "starting":
+    case "installing":
+      data.state = "working";
+      summary = status === "installing" ? "AdCraft dependencies are installing in the background." : "AdCraft is starting.";
+      retry("Check progress in a few seconds.");
+      break;
+    case "not_found":
+      summary = "AdCraft was not found. Ask the user where AdCraft is installed, then call adcraft_start with that folder.";
+      break;
+    case "port_in_use": {
+      const ports = conflicts.map(({ service, port }) => service + " " + port).join(", ");
+      summary = "Another program is using " + (ports || "an AdCraft port") + ". Check the listener and free the port before starting AdCraft.";
+      retry("Verify the port is free before trying again.");
+      break;
+    }
+    case "install_failed":
+      data.state = "failed";
+      summary = "The AdCraft dependency installer stopped early. Check the installation log before retrying.";
+      follow("adcraft_start", { install: true }, "After fixing the error, ask permission to retry the download.");
+      break;
+    case "database_failed": {
+      data.state = "failed";
+      const stage = stack.stage ? ` at the ${stack.stage} stage` : "";
+      const { log_file = "the API log", backup_folder = "v2/migration-backups/database in its data folder" } = stack;
+      const started = data.started?.length ? "started " + data.started.join(", ") + " but " : "";
+      summary = `AdCraft ${started}could not open its project database${stage}.`;
+      if (stack.stage === "lock") {
+        // The API takes this lock before it touches the database.
+        summary += " Another process was using it, so nothing was changed. Stop AdCraft and start it again.";
+        data.warnings = [`Check ${log_file} if this happens again.`];
+        break;
+      }
+      summary += " An upgrade may already have changed the data.";
+      data.warnings = [
+        "Leave the data folder and its backups unchanged until someone has checked them.",
+        `Check ${log_file} and the recovery steps in docs/local-maintenance.md.`,
+        `Look for automatic database backups in ${backup_folder}.`,
+      ];
+      break;
+    }
+    default:
+      if (note) {
+        if (status === "partial") data.state = "partial";
+        summary = note;
+        retry("Check the configured address after correcting it.");
+      } else if (prerequisites.length) {
+        summary = "AdCraft needs additional system tools. " + prerequisites[0];
+        retry("Recheck after installing the listed tools.");
+      } else if (status === "not_installed" || missing.length) {
+        data.state = "needs_confirmation";
+        summary = "AdCraft is missing dependencies. Ask before downloading the packages.";
+        follow("adcraft_start", { install: true }, "Install the missing dependencies with the user's permission.");
+      } else if (status === "partial") {
+        data.state = "partial";
+        summary = "Only part of AdCraft is running.";
+        follow("adcraft_start", {}, "Start the missing services.");
+      } else {
+        summary = "AdCraft is stopped.";
+        follow("adcraft_start", {}, "Start AdCraft.");
+      }
+  }
+  if (api && (listModels || status === "ready")) {
+    try {
+      const catalog = await readModels(ctx, api, listModels);
+      if (listModels) addModelList(data, catalog);
+      const warning = setupWarning(catalog, mock);
+      if (warning) {
+        data.warnings = [warning];
+        if (status === "ready" && web) {
+          summary = "AdCraft is running at " + web + ".";
+          follow("adcraft_open", { page: "models" }, "API Space is where the user sets up models.");
+        }
+      }
+    } catch {
+      checkCancellation(ctx);
+      data.warnings = ["Could not read the model catalog. Check adcraft_status again in a moment."];
+    }
+  }
+  if (sessionBound) {
+    (data.warnings ??= []).push("AdCraft stops when this app closes. Keep this app open until AdCraft is ready.");
+  } else if (ctx.mcp && data.started?.length && data.state !== "failed") {
+    summary += (data.started.includes("install") ? " Installation" : " AdCraft") + " keeps running after the chat closes.";
+  }
+  if (stoppable) {
+    data.stop_command = STOP_COMMAND + (stack.repo ? " --folder " + shellPath(stack.repo) : "");
+    // A warning would be repeated to the user on every start.
+    data.stop_note = "Stopping interrupts running generations, which may still be billed. Offer to wait for them first.";
+  }
+  return { summary, data };
+}
+
+async function readModels(ctx, origin, listModels) {
+  // Use the verified endpoint, even if the host has cached an older connection.
+  const api = new ApiClient({
+    origin, signal: ctx.signal, allowRemote: ctx.config.allowRemote, timeoutMs: listModels ? 3000 : 850,
+  });
+  // Status also needs the runnable text models, which the media capabilities omit.
+  if (listModels) return loadModels({ signal: ctx.signal, getApi: async () => api });
+  const [{ data: settings }, { data: capabilities }] = await Promise.all([
+    api.get("/api/v1/model-defaults"),
+    api.get("/api/v2/provider-models/capabilities"),
+  ]);
+  if (!settings?.defaults || !Array.isArray(capabilities?.items)) throw new Error("Missing model catalog");
+  return { defaults: settings.defaults, items: capabilities.items };
+}
+
+function addModelList(data, { defaults, items, textModels }) {
+  const usable = [...items, ...textModels].filter((model) => model.available === true);
+  data.models = usable.map(({ model_id, output_type, provider }) => ({
+    model_ref: model_id, media: output_type, provider, available: true,
+    default: defaults[output_type] === model_id,
+    ...(defaults.agent === model_id ? { agent_default: true } : {}),
+  }));
+  const providers = new Set();
+  for (const model of items) {
+    if (!model.available && model.unavailable_reason === "provider_credentials_missing") providers.add(model.provider);
+  }
+  if (providers.size) data.providers_needing_keys = [...providers].sort();
+}
+
+function setupWarning({ defaults, items }, mock) {
+  const placeholders = [];
+  const missing = [];
+  for (const [type, label] of Object.entries({ image: "pictures", video: "clips", audio: "sound" })) {
+    const model = items.find((item) => item.output_type === type && item.model_id === defaults[type] && item.available === true);
+    if (!model) missing.push(label);
+    else if (model.provider === "fake") placeholders.push(label);
+  }
+  const list = new Intl.ListFormat("en");
+  const issues = [];
+  if (!mock && (!defaults.agent || defaults.agent.startsWith("fake:"))) issues.push("the director needs a real language model");
+  if (missing.length) issues.push("no usable model is selected for " + list.format(missing));
+  if (placeholders.length) issues.push("test models produce only placeholders for " + list.format(placeholders));
+  if (!issues.length) return;
+  const message = issues.length === 2 ? issues.join(", and ") : list.format(issues);
+  return message[0].toUpperCase() + message.slice(1) + ". Enter a provider key in API Space and choose your default models.";
+}
+
+export async function status(ctx) {
+  checkCancellation(ctx);
+  return report(ctx, await inspectStack(ctx), true);
+}
+
+export async function start(ctx, { folder, ...input } = {}) {
+  checkCancellation(ctx);
+  const warnings = [];
+  if (folder !== undefined) {
+    const repo = await repoFromFolder(folder, ctx);
+    checkStartFolder(repo);
+    checkCancellation(ctx);
+    const env = { ...ctx.env, ADCRAFT_REPO: repo };
+    delete env.ADCRAFT_URL;
+    const saved = await writeConfig({ repo }, { env, cwd: ctx.cwd });
+    if (ctx.env.ADCRAFT_REPO && ctx.config.repo !== repo) {
+      warnings.push("ADCRAFT_REPO will override the saved folder on later calls.");
+    }
+    if (ctx.env.ADCRAFT_URL || saved.url) {
+      const source = ctx.env.ADCRAFT_URL ? "ADCRAFT_URL" : "The configured URL";
+      warnings.push(source + " takes priority over the saved folder on later calls.");
+    }
+    ctx = { ...ctx, env, config: { ...saved, url: null } };
+    ctx.reconnect?.();
+  }
+  const result = await report(ctx, { started: [], ...await startStack(ctx, input) });
+  const { data } = result;
+  if (warnings.length) {
+    data.warnings = [...warnings, ...(data.warnings ?? [])];
+    const step = data.next?.[0];
+    if (step?.tool === "adcraft_start") step.arguments.folder = ctx.config.repo;
+    else delete data.next;
+  }
+  return result;
+}
+
+export async function stop(ctx, { folder } = {}) {
+  checkCancellation(ctx);
+  if (folder !== undefined) {
+    const repo = await repoFromFolder(folder, ctx);
+    ctx = { ...ctx, config: await stopConfig(ctx, repo) };
+  }
+  const { stopped, skipped, alreadyGone, preparing, external } = await stopStack(ctx);
+  const messages = [];
+  if (stopped.length) messages.push("Stopped " + stopped.join(", ") + ".");
+  const unsafe = skipped.filter((name) => !preparing || name !== "api");
+  if (unsafe.length) messages.push("Could not safely stop " + unsafe.join(", ") + ".");
+  if (preparing) {
+    messages.push(`AdCraft is still preparing its database, so the API (PID ${preparing}) was left running. Run stop again in a minute.`);
+  }
+  if (!messages.length && alreadyGone) messages.push("The services started by this skill had already stopped.");
+  if (external) {
+    const script = process.platform === "win32" ? "scripts/stop-native-windows.ps1" : "scripts/stop-native-linux.sh";
+    const labels = { api: "API", web: "web app", agent: "agent" };
+    const services = new Intl.ListFormat("en").format(external.map((name) => labels[name]));
+    const single = external.length === 1;
+    messages.push(`The ${services} ${single ? "is" : "are"} still running. This skill has no record of starting ${single ? "it" : "them"}. Use ${script}.`);
+  }
+  if (!messages.length) messages.push("No services started by the skill were stopped.");
+  return { summary: messages.join(" "), data: { state: skipped.length ? "partial" : "ready", stopped, skipped } };
+}
+
+export async function open(ctx, { page = "canvas", project_id, launch = true } = {}) {
+  checkCancellation(ctx);
+  const { web, api } = await ctx.getEndpoints();
+  if (!web) {
+    throw new AdcraftError("web_unavailable", "The API is running, but AdCraft's web app is unavailable.", {
+      hint: "Run adcraft_start to start the web app or set ADCRAFT_URL to its address.",
+    });
+  }
+  let project;
+  if ((page === "canvas" && (project_id || ctx.session.project)) || (page === "logs" && project_id)) {
+    project = await resolveProject(ctx, project_id);
+  }
+  const url = pageUrl(web, page, {
+    projectId: project?.id,
+    workflowId: project?.workflow_id,
+    allowRemote: ctx.config.allowRemote,
+  });
+  checkCancellation(ctx);
+  const data = { state: "ready", page, url, opened: false, ...(project ? { project } : {}) };
+  if (!launch) return { summary: "AdCraft page address is " + url + ".", data };
+  const result = isLoopbackHost(new URL(url).hostname)
+    ? await ctx.openBrowser(url)
+    : { opened: false, reason: "Only loopback addresses can be opened automatically." };
+  checkCancellation(ctx);
+  data.opened = result.opened;
+  if (result.opened && page === "canvas" && project) {
+    try {
+      await ctx.state.remember(api, { project, canvasOpened: true });
+    } catch {
+      data.warnings = ["Could not remember the open canvas. It may open again next time."];
+    }
+  }
+  if (!result.opened) data.warnings = [result.reason || "Open the link manually."];
+  return { summary: result.opened ? "Opened AdCraft in your browser." : "Open " + url + " manually.", data };
+}

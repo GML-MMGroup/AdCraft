@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "adcraft": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/skills/adcraft/scripts/adcraft.mjs", "mcp"]
+    }
+  }
+}

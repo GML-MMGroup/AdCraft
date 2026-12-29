@@ -1,0 +1,24 @@
+{
+  "name": "adcraft",
+  "version": "1.0.0",
+  "description": "Create pictures, clips and complete advertisements on your local AdCraft canvas.",
+  "author": { "name": "AdCraft" },
+  "skills": "./skills/",
+  "mcpServers": "./mcp.json",
+  "interface": {
+    "displayName": "AdCraft",
+    "shortDescription": "Create on your local AdCraft canvas",
+    "longDescription": "Draw a picture, generate a clip or work with AdCraft’s director on a complete advertisement. Keep the results on an editable canvas and save the files locally. Requires AdCraft and Node.js. Your configured model providers may charge for generation.",
+    "developerName": "AdCraft",
+    "category": "Design",
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": [
+      "Draw a square poster of an iced soda with AdCraft.",
+      "Use AdCraft to plan a 15-second ad for my coffee brand.",
+      "打开 AdCraft，画一张冰镇柠檬汽水海报。"
+    ],
+    "brandColor": "#9DAFE6",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/logo.png"
+  }
+}

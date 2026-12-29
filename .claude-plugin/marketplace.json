@@ -1,0 +1,12 @@
+{
+  "name": "adcraft-local",
+  "description": "Connect your AI assistant to the local AdCraft canvas and director.",
+  "owner": { "name": "AdCraft" },
+  "plugins": [
+    {
+      "name": "adcraft",
+      "source": "./plugins/adcraft",
+      "description": "Create pictures, clips and complete advertisements on your local AdCraft canvas."
+    }
+  ]
+}

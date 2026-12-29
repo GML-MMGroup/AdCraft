@@ -1,0 +1,550 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+
+import { failure } from "../context.mjs";
+import { AdcraftError, toAdcraftError } from "../errors.mjs";
+import { previewFor } from "../media.mjs";
+import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
+import { resolveProject } from "./projects.mjs";
+
+const REFERENCE_ERROR = "AdCraft could not send this reference. Use an image reference or describe the clip in the prompt.";
+const MODEL_ERROR = 'Check the provider key in AdCraft using adcraft_open with page "models".';
+const running = (node) => node.status === "working" || node.status === "queued";
+const pathFor = (project) => `/api/v2/workflows/${encodeURIComponent(project.workflow_id)}`;
+
+function cleanMessage(value) {
+  if (!value) return "";
+  const { message } = failure(new AdcraftError("node_error", value)).error;
+  return message.split(/[\r\n]|Traceback \(most recent call last\)/, 1)[0].trim();
+}
+
+function attemptError(node, live) {
+  return node.latest_attempt?.error ?? live?.error ?? node.error;
+}
+
+function nodeError(error) {
+  if (error?.code === "provider_reference_delivery_unavailable") return REFERENCE_ERROR;
+  if (error?.code?.startsWith("provider_credentials_")) return MODEL_ERROR;
+  const message = cleanMessage(error?.message);
+  const action = error?.actionable_failure?.user_action;
+  if (action === "revise") return `${message || "Generation failed."} Ask the user for a different prompt.`;
+  if (action === "retry") return `${message || "Generation failed."} The provider may charge again for a retry.`;
+  return message || "Generation failed. Check this node on the canvas.";
+}
+
+function checkCancelled(ctx) {
+  if (ctx.signal?.aborted) throw new AdcraftError("cancelled", "The operation was cancelled.");
+}
+
+function nodeStatus(node, live) {
+  const attempt = node.latest_attempt;
+  // The workflow is read after runtime. A newer terminal attempt supersedes its earlier phase.
+  if (attempt?.execution_id && attempt.execution_id === live?.execution_id) {
+    if (attempt.status === "succeeded" || attempt.status === "cancelled") return node.status;
+    if (attempt.status === "failed") return "failed";
+    if (["blocked", "skipped_dependency"].includes(attempt.status)) return "waiting";
+  }
+  if (live?.phase === "blocked_by_upstream" || live?.phase === "waiting_for_input") return "waiting";
+  if (live?.phase === "queued") return "queued";
+  if (live?.phase) return "working";
+  switch (attempt?.status) {
+    case "queued": return "queued";
+    case "running": return "working";
+    case "waiting":
+    case "blocked":
+    case "skipped_dependency": return "waiting";
+    case "failed": return "failed";
+    default: return live?.visible_status ?? node.status;
+  }
+}
+
+function blocked(node, live) {
+  return live?.blocked_by_node_ids?.length ||
+    (node.latest_attempt?.execution_id === live?.execution_id &&
+      ["blocked", "skipped_dependency"].includes(node.latest_attempt?.status));
+}
+
+function statuses(nodes, runtime) {
+  const result = new Map();
+  const byId = new Map(nodes.map((node) => [node.node_id, node]));
+  const waiting = new Map();
+  for (const node of nodes) {
+    const live = runtime?.node_runtime?.[node.node_id];
+    const status = nodeStatus(node, live);
+    result.set(node.node_id, status);
+    if (status !== "waiting" || blocked(node, live) || !runtime?.active_execution_id ||
+        live?.execution_id !== runtime.active_execution_id) continue;
+    // A prompt preparation barrier has the same phase as a block, but no blocked member IDs.
+    const sources = live.waiting_for_node_ids?.length
+      ? live.waiting_for_node_ids : (live.missing_required_source_node_ids ?? []);
+    if (sources.length || live.phase === "blocked_by_upstream") waiting.set(node.node_id, sources);
+  }
+  // Between scheduler waves even the "missing" list can still contain just-completed inputs.
+  // Resolve chains from their sources, leaving cycles and unavailable inputs for the user.
+  let changed;
+  do {
+    changed = false;
+    for (const [id, sources] of waiting) {
+      if (!sources.every((source) => {
+        const sourceNode = byId.get(source);
+        if (sourceNode?.status === "ready") return true;
+        const sourceLive = runtime?.node_runtime?.[source];
+        return sourceLive?.execution_id === runtime?.active_execution_id &&
+          ["queued", "working"].includes(result.get(source));
+      })) continue;
+      result.set(id, "queued");
+      waiting.delete(id);
+      changed = true;
+    }
+  } while (changed && waiting.size);
+  return result;
+}
+
+function waitReason(node, live, status) {
+  const sources = [live?.blocked_by_node_ids, live?.waiting_for_node_ids, live?.missing_required_source_node_ids]
+    .find((ids) => ids?.length) ?? [];
+  const stopped = blocked(node, live);
+  const missing = stopped ? sources : sources.filter((id) => status.get(id) !== "ready");
+  const error = cleanMessage(attemptError(node, live)?.message);
+  if (!missing.length) return error || "Check the inputs on the canvas and run this node again.";
+  const message = stopped ? "Blocked by upstream input" : "Waiting for input";
+  return `${message} from ${missing.join(", ")}. ${error || "Run or reconnect the listed inputs on the canvas."}`;
+}
+
+function mediaUrl(endpoints, assetId, versionId) {
+  const url = new URL(`/api/v2/assets/${encodeURIComponent(assetId)}/content`, endpoints.web || endpoints.api);
+  if (versionId) url.searchParams.set("v", versionId);
+  return url.href;
+}
+
+export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = false, endpoints } = {}) {
+  const byId = new Map(workflow.nodes.map((node) => [node.node_id, node]));
+  const states = statuses(workflow.nodes, runtime);
+  return [...new Set(nodeIds ?? byId.keys())].map((id) => {
+    const node = byId.get(id);
+    if (!node) return { id, status: "failed", error: "This node was not found on the canvas. Check adcraft_canvas." };
+    const live = runtime?.node_runtime?.[id];
+    const status = states.get(id);
+    const result = { id, type: node.node_type, role: node.creative_role, title: node.title, status };
+    if (status === "waiting") result.error = waitReason(node, live, states);
+    if (status === "failed") result.error = nodeError(attemptError(node, live));
+    if (node.latest_attempt?.status === "cancelled" && status === "draft") result.error = "Generation was cancelled.";
+    if (status === "ready" && node.output_asset_id) {
+      result.asset_id = node.output_asset_id;
+      if (node.output_asset_version_id) result.asset_version_id = node.output_asset_version_id;
+      if (endpoints) result.media_url = mediaUrl(endpoints, result.asset_id, result.asset_version_id);
+    }
+    if (includePrompts && node.generation_prompt) result.prompt = node.generation_prompt;
+    return result;
+  });
+}
+
+function connections(workflow, nodeIds) {
+  const selected = nodeIds && new Set(nodeIds);
+  const result = [];
+  for (const { source, target_node_id: to, input_role: role, enabled } of workflow.bindings ?? []) {
+    const from = source.source_node_id ?? source.source_asset_id;
+    if (selected && !selected.has(to) && !selected.has(from)) continue;
+    const connection = { from, to, role };
+    if (source.source_asset_version_id) connection.asset_version_id = source.source_asset_version_id;
+    if (enabled === false) connection.enabled = false;
+    result.push(connection);
+  }
+  return result;
+}
+
+function counts(nodes) {
+  const totals = new Map();
+  for (const { status } of nodes) totals.set(status, (totals.get(status) ?? 0) + 1);
+  return [...totals].map(([status, count]) => `${count} ${status}`).join(", ");
+}
+
+function generationSummary(nodes) {
+  const total = nodes.length;
+  const type = nodes.every((n) => n.type === nodes[0].type) ? nodes[0].type : null;
+  const label = { image: "image", video: "video", audio: "audio clip", script: "script" }[type] ?? "result";
+  const failed = nodes.filter((node) => node.status === "failed");
+  const reason = failed[0]?.error?.trim();
+  if (failed.length === total) {
+    if (reason?.startsWith("Generation failed")) return reason;
+    return `Generation failed: ${reason}${/[.!?。！？]$/.test(reason) ? "" : "."}`;
+  }
+  if (total === 1 && nodes[0].error) return nodes[0].error;
+  const parts = [];
+  function add(count, description) {
+    if (!count) return;
+    const subject = total === 1 ? `The ${label}` : parts.length ? count
+      : `${count === total ? count : count + " of " + total} ${label}s`;
+    parts.push(`${subject} ${count === 1 ? "is" : "are"} ${description}`);
+  }
+  add(nodes.filter((n) => n.status === "ready").length, "ready");
+  add(nodes.filter(running).length, "still being generated");
+  add(nodes.filter((n) => n.status === "waiting").length, "waiting for input");
+  add(nodes.filter((n) => n.status === "draft").length, "still in draft");
+  if (failed.length) parts.push(`${failed.length} failed`);
+  return parts.join(", ") + "." + (reason ? " " + reason : "");
+}
+
+function addNext(data, step) {
+  const steps = data.next ??= [];
+  if (!steps.some((s) => s.tool === step.tool && isDeepStrictEqual(s.arguments, step.arguments))) steps.push(step);
+}
+
+function nodeSteps(data, ids, tool, args, why) {
+  for (let offset = 0; offset < ids.length; offset += 32) {
+    addNext(data, { tool, arguments: { project_id: data.project.id, node_ids: ids.slice(offset, offset + 32), ...args }, why });
+  }
+}
+
+// Generation often ends in a later wait, which should save the way the drawing was asked to.
+export function rememberSaveChoice(ctx, ids, { save, output_dir }) {
+  const choices = ctx.session.saveChoices ??= new Map();
+  for (const id of ids) choices.set(id, { save, output_dir });
+}
+
+function suggestSaves(ctx, data) {
+  const folders = new Map();
+  for (const { id, asset_id } of data.nodes) {
+    const { save, output_dir } = ctx.session.saveChoices?.get(id) ?? {};
+    if (!asset_id || save === false) continue;
+    if (!folders.has(output_dir)) folders.set(output_dir, []);
+    folders.get(output_dir).push(id);
+  }
+  for (const [output_dir, ids] of folders) {
+    nodeSteps(data, ids, "adcraft_save", output_dir ? { output_dir } : {}, "Save the finished files to this computer.");
+  }
+}
+
+function suggestRetries(data, workflow, runtime) {
+  const failed = new Set(data.nodes.filter((n) => n.status === "failed").map((n) => n.id));
+  const ids = [];
+  for (const node of workflow.nodes) {
+    if (!failed.has(node.node_id)) continue;
+    const error = attemptError(node, runtime?.node_runtime?.[node.node_id]);
+    if (error?.actionable_failure?.user_action === "retry") ids.push(node.node_id);
+  }
+  nodeSteps(data, ids, "adcraft_run", { retry_failed: true }, "Retry the failed generation. The provider may charge again.");
+}
+
+function canRunDraft(node) {
+  return node.status === "draft" && node.execution_mode !== "source_only" && node.node_type !== "editing" &&
+    (!node.latest_attempt || !["queued", "waiting", "running", "blocked", "skipped_dependency"].includes(node.latest_attempt.status)) &&
+    (!node.prompt_preparation || node.prompt_preparation.status === "ready") && node.generation_prompt?.trim();
+}
+
+function editingReady(workflow, node) {
+  const { manifest, preview, active_export } = node.structured_content ?? {};
+  if (!Number.isInteger(manifest?.manifest_revision) || manifest.manifest_revision < 1 ||
+      ["queued", "exporting"].includes(active_export?.status)) return false;
+  const clips = (manifest.video_entries ?? []).filter((entry) => entry.enabled !== false);
+  if (!clips.length) return false;
+  const inputs = manifest.bgm && manifest.bgm.enabled !== false ? [...clips, manifest.bgm] : clips;
+  return inputs.every((entry) => {
+    const audio = entry === manifest.bgm;
+    const id = entry.binding_id || entry.asset_id;
+    const clip = preview?.clips?.find((item) => item.reference_id === id);
+    // The server's timeline preview also checks trim points and unplaced assets.
+    const availability = audio ? preview?.bgm_availability : clip?.availability;
+    if (availability) return availability === "available";
+    if (clip?.warning) return false;
+    const binding = workflow.bindings?.find((edge) => edge.binding_id === entry.binding_id);
+    const source = workflow.nodes.find((n) => n.node_id === (clip?.node_id || binding?.source.source_node_id));
+    if (entry.binding_id && !source?.output_asset_id) return false;
+    const asset = workflow.assets?.find((a) => a.asset_id === (entry.asset_id || source?.output_asset_id));
+    return asset ? asset.status === "ready" && asset.media_type === (audio ? "audio" : "video") : Boolean(source?.output_asset_id);
+  });
+}
+
+function suggestActions(data, workflow, nodeIds) {
+  const project_id = data.project.id;
+  const drafts = workflow.nodes.filter((n) => (!nodeIds || nodeIds.includes(n.node_id)) && canRunDraft(n));
+  if (drafts.length) {
+    const args = nodeIds ? { node_ids: drafts.map((n) => n.node_id) } : { all_drafts: true };
+    addNext(data, { tool: "adcraft_run", arguments: { project_id, ...args },
+      why: "Generate the drafts that are ready to run." });
+  }
+  for (const node of workflow.nodes) {
+    if (node.node_type !== "editing" || !editingReady(workflow, node)) continue;
+    addNext(data, { tool: "adcraft_export", arguments: { project_id, node_id: node.node_id },
+      why: `Export “${node.title}” from the finished clips.` });
+  }
+}
+
+export function outputAsset(workflow, node) {
+  if (!node.output_asset_id) return;
+  return workflow.assets?.find((asset) => asset.asset_id === node.output_asset_id &&
+    (!node.output_asset_version_id || asset.version_id === node.output_asset_version_id));
+}
+
+function referenceIssue(node, live, output, byId, bindings) {
+  const attempt = node.latest_attempt;
+  const provenance = output?.generation_provenance;
+  const current = !attempt || attempt.execution_id === live?.execution_id;
+  const omissions = provenance?.omitted_optional_inputs ?? (current ? live?.omitted_optional_inputs : null);
+  if (omissions?.length) {
+    const missing = omissions.filter((item) => item.reason_code === "omitted_no_output");
+    if (!missing.length) {
+      return `“${node.title}” was generated without some inputs because the model accepts fewer references than requested.`;
+    }
+    const names = missing.map((item) => item.source_title ?? byId.get(item.source_node_id)?.title).filter(Boolean);
+    const list = names.length ? new Intl.ListFormat("en").format(names.map((name) => `“${name}”`)) : "a reference";
+    return `“${node.title}” was generated without ${list}.` +
+      (omissions.length > missing.length ? " The model also accepts fewer references than requested." : "");
+  }
+  // The server can freeze an existing source version before regenerating it in the same run.
+  if (!attempt?.execution_id || attempt.status !== "succeeded") return;
+  const used = provenance?.source_asset_version_ids;
+  if (!used?.length) return;
+  for (const edge of bindings) {
+    if (edge.target_node_id !== node.node_id || edge.enabled === false || edge.input_role === "text_context") continue;
+    if (edge.created_at > attempt.updated_at) continue;
+    const source = byId.get(edge.source.source_node_id);
+    if (source?.latest_attempt?.execution_id === attempt.execution_id && source.latest_attempt.status === "succeeded" &&
+        source.output_asset_version_id && !used.includes(source.output_asset_version_id)) {
+      return `“${node.title}” was generated without the new version of “${source.title}”.`;
+    }
+  }
+}
+
+export async function modelGuidance(ctx, data, workflow, runtime) {
+  const ready = new Set(data.nodes.filter((n) => n.status === "ready").map((n) => n.id));
+  // A repeated run can show earlier results without polling for generation.
+  if (!runtime && workflow.bindings.some((edge) => ready.has(edge.target_node_id) && edge.input_role !== "text_context")) {
+    const api = await ctx.getApi();
+    runtime = (await api.get(`${pathFor(data.project)}/runtime`, { signal: ctx.signal })).data;
+  }
+  const byId = new Map(workflow.nodes.map((node) => [node.node_id, node]));
+  let placeholder = false;
+  const issues = [];
+  for (const id of ready) {
+    const node = byId.get(id);
+    if (node.execution_mode === "source_only") continue;
+    const output = outputAsset(workflow, node);
+    if (output?.provider === "fake") placeholder = true;
+    const issue = referenceIssue(node, runtime?.node_runtime?.[id], output, byId, workflow.bindings);
+    if (issue) issues.push(issue);
+  }
+  if (issues.length) {
+    const prefix = issues.length > 1 ? `${issues.length} results are missing references. For example, ` : "";
+    (data.warnings ??= []).push(prefix + issues[0]);
+  }
+  if (placeholder) {
+    (data.warnings ??= []).push("AdCraft's built-in test model made one or more results. It only returns placeholders. Tell the user and do not make a substitute.");
+  }
+  if (placeholder || data.nodes.some((node) => node.error === MODEL_ERROR)) {
+    addNext(data, { tool: "adcraft_open", arguments: { page: "models" }, why: "API Space is where the user sets up models and keys." });
+  }
+}
+
+async function snapshot(ctx, project) {
+  const api = await ctx.getApi();
+  const path = pathFor(project);
+  // Read the workflow last so a newly published result includes its version and asset.
+  const { data: runtime } = await api.get(`${path}/runtime`, { signal: ctx.signal });
+  checkCancelled(ctx);
+  const { data: workflow } = await api.get(path, { signal: ctx.signal });
+  return { workflow, runtime };
+}
+
+function stillRunning(nodes, nodeIds, runtime) {
+  const selected = nodeIds && new Set(nodeIds);
+  if (!selected) return nodes.some(running);
+  // A selected node may be two or more steps downstream of a node that is still running.
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  for (const id of selected) {
+    const node = byId.get(id);
+    if (!node) continue;
+    if (running(node)) return true;
+    if (node.status !== "waiting") continue;
+    const live = runtime.node_runtime?.[id];
+    for (const dependency of live?.waiting_for_node_ids ?? []) selected.add(dependency);
+  }
+  return false;
+}
+
+async function boundedRead(ctx, timeoutMs, read) {
+  checkCancelled(ctx);
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), timeoutMs);
+  const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout.signal]) : timeout.signal;
+  // The director can perform several reads. Bound the full snapshot even if one read ignores its signal.
+  let onAbort;
+  const interrupted = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([read({ ...ctx, signal }), interrupted]);
+  } catch (error) {
+    checkCancelled(ctx);
+    if (timeout.signal.aborted) {
+      throw new AdcraftError("timeout", "AdCraft did not respond in time. Check again with adcraft_wait.", {
+        retryable: true,
+      });
+    }
+    throw toAdcraftError(error);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function poll(ctx, project, { nodeIds, turnId, director, waitSeconds = DEFAULT_WAIT_SECONDS }) {
+  checkCancelled(ctx);
+  const start = Date.now();
+  const deadline = start + waitSeconds * 1000;
+  const read = director && (await import("./director.mjs")).readDirector;
+  const watchNodes = !turnId || nodeIds?.length;
+  const observed = new Set();
+  for (let attempt = 0; ; attempt++) {
+    // Even a zero-second wait needs one complete read. Subsequent polls share the original deadline.
+    const timeoutMs = attempt === 0 ? 15_000 : Math.max(1, deadline - Date.now() + 2500);
+    const [current, turn] = await boundedRead(ctx, timeoutMs, (request) => Promise.all([
+      watchNodes ? snapshot(request, project) : { workflow: { nodes: [] }, runtime: {} },
+      read ? read(request, project, { turnId }) : null,
+    ]));
+    checkCancelled(ctx);
+    const { workflow, runtime } = current;
+    const nodes = summarizeNodes(workflow, runtime);
+    const active = stillRunning(nodes, nodeIds, runtime);
+    for (const node of nodes) {
+      const member = runtime.active_execution_id &&
+        runtime.node_runtime?.[node.id]?.execution_id === runtime.active_execution_id;
+      if (running(node) || node.status === "waiting" || member) observed.add(node.id);
+    }
+    const settled = !active && turn?.state !== "working";
+    const remaining = deadline - Date.now();
+    if (settled || remaining <= 0) return { ...current, settled, turn, observed };
+    const progress = nodes.filter((node) => nodeIds ? nodeIds.includes(node.id) : observed.has(node.id));
+    const topics = [counts(progress), turn?.state === "working" && "waiting for the director"].filter(Boolean);
+    ctx.progress(`After ${Math.floor((Date.now() - start) / 1000)}s, ${topics.join(", ")}.`);
+    try {
+      await sleep(Math.min(1200, remaining), undefined, { signal: ctx.signal });
+    } catch (error) {
+      throw toAdcraftError(error);
+    }
+  }
+}
+
+export async function waitForNodes(ctx, project, nodeIds, { waitSeconds } = {}) {
+  const { workflow, runtime, settled } = await poll(ctx, project, { nodeIds, waitSeconds });
+  return { workflow, runtime, settled };
+}
+
+async function previews(ctx, nodes) {
+  const targets = nodes.filter((node) => node.asset_id && ["image", "video", "editing"].includes(node.type)).slice(0, 4);
+  if (!targets.length) return [];
+  const images = await Promise.all(targets.map((node) => previewFor(ctx, {
+    assetId: node.asset_id,
+    versionId: node.asset_version_id,
+    mediaType: node.type === "editing" ? "video" : node.type,
+    label: node.title,
+  })));
+  checkCancelled(ctx);
+  return images.filter(Boolean);
+}
+
+function resultState(nodes, { settled, turn }, selected) {
+  if (!settled) return "working";
+  const failures = nodes.filter((node) => node.status === "failed").length;
+  if (failures) return failures === nodes.length ? "failed" : "partial";
+  if (turn?.state === "failed" || turn?.state === "partial") return turn.state;
+  if (turn?.pending || turn?.state === "needs_input") return "needs_input";
+  if (nodes.some((node) => node.status === "waiting" || (selected && node.status === "draft"))) return "needs_input";
+  return "ready";
+}
+
+async function render(ctx, project, current, { nodeIds, turnId, includePrompts, attachPreviews, canvasView, suggest }) {
+  const { workflow, runtime, turn, observed } = current;
+  const ids = !canvasView && !nodeIds && observed?.size ? [...observed] : nodeIds;
+  const nodes = summarizeNodes(workflow, runtime, { nodeIds: ids, includePrompts, endpoints: await ctx.getEndpoints() });
+  const state = resultState(nodes, current, Boolean(nodeIds));
+  const data = { state, project, nodes };
+  const summary = [];
+  if (canvasView) data.connections = connections(workflow, nodeIds);
+  if (canvasView && nodes.length) summary.push(`Checked ${nodes.length} node${nodes.length === 1 ? "" : "s"} (${counts(nodes)}).`);
+  else if (nodes.length) summary.push(generationSummary(nodes));
+  else if (!turnId) summary.push(canvasView ? "The canvas is empty." : "Nothing is running.");
+  if (turn) {
+    data.pending = turn.pending ?? null;
+    if (turn.turn_id) data.turn_id = turn.turn_id;
+    if (turn.error_code) data.error_code = turn.error_code;
+    if (turn.reply && (!canvasView || turn.error_code || turn.state === "failed")) data.reply = turn.reply;
+    for (const step of turn.next ?? []) {
+      if (step.tool !== "adcraft_canvas" || turnId) addNext(data, step);
+    }
+    if (turn.state === "failed") summary.push("The director could not finish this step.");
+    else if (turn.pending) summary.push("The director has a question.");
+    else if (turn.state === "working") summary.push("The director is still working.");
+    else if (turnId) summary.push("The director replied.");
+  }
+  if (canvasView && nodes.some((node) => node.error === REFERENCE_ERROR)) summary.push(REFERENCE_ERROR);
+  if (state === "working") {
+    const args = { project_id: project.id };
+    if (nodeIds?.length && nodeIds.length <= 32) args.node_ids = nodeIds;
+    if (turnId) args.turn_id = turnId;
+    addNext(data, { tool: "adcraft_wait", arguments: args, why: "Check for the remaining results." });
+  }
+  suggestRetries(data, workflow, runtime);
+  if (state !== "working" && suggest && !turn?.pending && !turn?.error_code && !summarizeNodes(workflow, runtime).some(running)) {
+    suggestActions(data, workflow, nodeIds);
+  }
+  await modelGuidance(ctx, data, workflow, runtime);
+  const images = attachPreviews ? await previews(ctx, nodes) : [];
+  return { summary: summary.join(" "), data, ...(images.length ? { images } : {}) };
+}
+
+export async function generationResult(ctx, project, nodeIds, { waitSeconds } = {}) {
+  const current = await waitForNodes(ctx, project, nodeIds, { waitSeconds });
+  return render(ctx, project, current, { nodeIds, attachPreviews: true });
+}
+
+async function projectFor(ctx, input) {
+  checkCancelled(ctx);
+  return resolveProject(ctx, input.project_id);
+}
+
+export async function canvas(ctx, input) {
+  const project = await projectFor(ctx, input);
+  const nodeIds = input.node_ids?.length ? input.node_ids : undefined;
+  const current = await poll(ctx, project, { nodeIds, waitSeconds: 0, director: true });
+  return render(ctx, project, current, {
+    nodeIds, canvasView: true, suggest: true, includePrompts: input.include_prompts, attachPreviews: input.previews,
+  });
+}
+
+export async function wait(ctx, input) {
+  const project = await projectFor(ctx, input);
+  const nodeIds = input.node_ids?.length ? input.node_ids : undefined;
+  const turnId = input.turn_id;
+  const current = await poll(ctx, project, {
+    nodeIds, turnId, waitSeconds: input.wait_seconds, director: Boolean(turnId) || !nodeIds,
+  });
+  const result = await render(ctx, project, current, { nodeIds, turnId, suggest: true, attachPreviews: true });
+  suggestSaves(ctx, result.data);
+  return result;
+}
+
+export async function cancel(ctx, input) {
+  const project = await projectFor(ctx, input);
+  const api = await ctx.getApi();
+  const path = pathFor(project);
+  const { data: runtime } = await api.get(`${path}/runtime`, { signal: ctx.signal });
+  const executionId = runtime.active_execution_id;
+  const data = { state: "ready", project, cancelled_node_ids: [] };
+  if (!executionId) return { summary: "No generation is running.", data };
+  checkCancelled(ctx);
+  try {
+    const { data: result } = await api.post(`${path}/runs/${encodeURIComponent(executionId)}/cancel`, {
+      json: { reason: "user_cancelled" },
+      signal: ctx.signal,
+    });
+    data.cancelled_node_ids = result.cancelled_node_ids;
+    data.warnings = ["The provider may still bill work it had already started."];
+    const count = data.cancelled_node_ids.length;
+    return { summary: `Cancelled generation for ${count} node${count === 1 ? "" : "s"}.`, data };
+  } catch (error) {
+    if (error?.code === "execution_already_terminal") return { summary: "The generation had already ended.", data };
+    throw error;
+  }
+}

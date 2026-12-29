@@ -1,0 +1,12 @@
+{
+  "name": "adcraft-local",
+  "interface": { "displayName": "AdCraft Local" },
+  "plugins": [
+    {
+      "name": "adcraft",
+      "source": { "source": "local", "path": "./plugins/adcraft" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Design"
+    }
+  ]
+}
