@@ -7,6 +7,7 @@ import type {
   CanvasNodeV2,
   NodeRuntimeV2,
   CanvasRuntimeModelResolutionV2,
+  CanvasRuntimeSnapshotV2,
   ProviderInputManifestAuditV2,
   SaveAgentCanvasImageToLibraryRequestV2,
   UpstreamInputReadinessIssueV2,
@@ -28,6 +29,7 @@ export interface AgentCanvasInlineWorkbenchProps {
   workflow: AgentCanvasWorkflowV2;
   node: CanvasNodeV2;
   runtime?: NodeRuntimeV2 | null;
+  runtimeSnapshot?: CanvasRuntimeSnapshotV2 | null;
   patchNode: PatchNode;
   patchBinding?: PatchBinding;
   deleteBinding?: (bindingId: string) => Promise<void>;

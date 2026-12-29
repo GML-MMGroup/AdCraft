@@ -215,6 +215,11 @@ def generated_asset_publication_metadata(
         "execution_mode": context.execution_mode,
         "semantic_extraction": context.semantic_extraction,
     }
+    if context.input_manifest is not None and context.input_manifest.omitted_optional_inputs:
+        metadata["omitted_optional_inputs"] = [
+            item.model_dump(mode="json", exclude_none=True)
+            for item in context.input_manifest.omitted_optional_inputs
+        ]
     if context.world_setting is not None:
         metadata["world_setting_context"] = {
             "source_node_id": context.world_setting.source_node_id,

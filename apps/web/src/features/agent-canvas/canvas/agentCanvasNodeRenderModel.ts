@@ -75,6 +75,7 @@ export function areAgentCanvasNodePropsEqual(
     && previous.selected === next.selected
     && previous.isConnectable === next.isConnectable
     && sameNode
+    && previousData.outputReferenceNote === nextData.outputReferenceNote
     && previousData.runPending === nextData.runPending
     && sameAgentCanvasAssetPresentation(previousData.asset, nextData.asset)
     && sameRuntime

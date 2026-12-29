@@ -1,6 +1,8 @@
 import { beginUpload } from "../../api/uploadProgress.ts";
 import { useSearchParams } from "react-router-dom";
 import { useTranslation } from "../../i18n/useTranslation";
+import { useUiLocale } from "../../i18n/locale.tsx";
+import { outputReferenceNote } from "./model/outputReferenceNote.ts";
 import { ConnectionEffectContext } from "./canvas/connection-effects/connectionEffectContext.ts";
 import { canvasConnectionColor } from "./canvas/connection-effects/connectionColor.ts";
 import { PrimaryNavigation } from "../../components/Layout";
@@ -214,6 +216,7 @@ type CanvasInteractionReason = "viewport" | "node-drag";
 
 export function AgentCanvasPage() {
   const t = useTranslation();
+  const locale = useUiLocale();
   const { refreshProjects, savedProjects, renameProject } = useApp();
   const session = useAgentCanvasSession();
   const pointerSpotlight = useCanvasPointerSpotlight<HTMLDivElement>();
@@ -756,6 +759,7 @@ export function AgentCanvasPage() {
     );
   }, []);
 
+  const workbenchRuntime = session.state.selectedNodeId ? live.state.runtime : null;
   const renderWorkbench = useCallback((node: CanvasNodeV2, runtime: NodeRuntimeV2 | null) => {
     if (!workflow || session.state.selectedNodeId !== node.node_id) return null;
     return (
@@ -764,6 +768,7 @@ export function AgentCanvasPage() {
           workflow={workflow}
           node={node}
           runtime={runtime}
+          runtimeSnapshot={workbenchRuntime}
           patchNode={patchNode}
           patchBinding={patchBinding}
           deleteBinding={deleteBinding}
@@ -788,7 +793,7 @@ export function AgentCanvasPage() {
         />
       </Suspense>
     );
-  }, [beginNodeRun, connectionPolicy, deleteBinding, deleteNode, live.state.inputManifestsByNodeId, live.state.inputReadinessIssue, live.state.modelResolutionsByNodeId, live.state.pendingNodeIds, openEditing, patchBinding, patchNode, providerModels.defaultModelRef, providerModels.error, providerModels.loading, providerModels.models, refreshWorkflow, runNode, saveImageToLibrary, session.state.selectedNodeId, setSelectedNodeId, workflow]);
+  }, [beginNodeRun, connectionPolicy, deleteBinding, deleteNode, live.state.inputManifestsByNodeId, live.state.inputReadinessIssue, live.state.modelResolutionsByNodeId, live.state.pendingNodeIds, openEditing, patchBinding, patchNode, providerModels.defaultModelRef, providerModels.error, providerModels.loading, providerModels.models, refreshWorkflow, runNode, saveImageToLibrary, session.state.selectedNodeId, setSelectedNodeId, workbenchRuntime, workflow]);
 
   const openNodeVideoPreview = useCallback((nodeId: string, asset: ProjectAssetSummaryV2) => {
     const node = workflowNodesRef.current.find((candidate) => candidate.node_id === nodeId);
@@ -892,8 +897,10 @@ export function AgentCanvasPage() {
         .filter((className) => className && className !== "is-conversation-highlighted");
       if (highlighted.has(node.id)) classNames.push("is-conversation-highlighted");
       if (progressiveActiveNodeId === node.id) classNames.push("is-progressive-reveal");
-      if (live.state.pendingNodeIds.has(node.id)) {
-        return { ...node, className: classNames.join(" "), data: { ...node.data, runPending: true } };
+      const runPending = live.state.pendingNodeIds.has(node.id);
+      const note = workflow ? outputReferenceNote(workflow, node.data.node, locale, node.data.asset) : undefined;
+      if (runPending || note) {
+        return { ...node, className: classNames.join(" "), data: { ...node.data, runPending, outputReferenceNote: note } };
       }
       return classNames.join(" ") === (node.className ?? "")
         ? node
@@ -902,7 +909,7 @@ export function AgentCanvasPage() {
     const stableNodes = reuseCanvasArray(presentedNodesRef.current, nextNodes);
     presentedNodesRef.current = stableNodes;
     return stableNodes;
-  }, [highlightedNodeIds, live.state.pendingNodeIds, overlayLayoutPreview, progressiveActiveNodeId, visibleCanonicalNodes]);
+  }, [highlightedNodeIds, live.state.pendingNodeIds, locale, overlayLayoutPreview, progressiveActiveNodeId, visibleCanonicalNodes, workflow]);
   const canonicalEdges = useMemo(
     () => {
       const nextEdges = workflow?.bindings

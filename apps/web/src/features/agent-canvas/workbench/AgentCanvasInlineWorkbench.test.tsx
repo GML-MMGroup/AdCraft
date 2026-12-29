@@ -12,6 +12,7 @@ import type {
   AgentCanvasWorkflowV2,
   CanvasNodeTypeV2,
   CanvasNodeV2,
+  CanvasRuntimeSnapshotV2,
   NodeRuntimeV2,
   PresentationStreamEventV1,
 } from "../../../types-v2.ts";
@@ -88,6 +89,7 @@ function makeReferenceWorkflow(target: CanvasNodeV2): AgentCanvasWorkflowV2 {
     node_id: "source-image",
     title: "Character board",
     output_asset_id: "source-image-asset",
+    output_asset_version_id: "source-version",
   };
   return {
     ...makeWorkflow(target),
@@ -97,7 +99,7 @@ function makeReferenceWorkflow(target: CanvasNodeV2): AgentCanvasWorkflowV2 {
       workflow_id: "workflow-1",
       source: { kind: "node_output", source_node_id: source.node_id },
       target_node_id: target.node_id,
-      input_role: "visual_reference",
+      input_role: "image_reference",
       enabled: true,
       order: 0,
       label: null,
@@ -107,6 +109,7 @@ function makeReferenceWorkflow(target: CanvasNodeV2): AgentCanvasWorkflowV2 {
     }],
     assets: [{
       asset_id: "source-image-asset",
+      version_id: "source-version",
       project_id: "project-1",
       workflow_id: "workflow-1",
       media_type: "image",
@@ -204,6 +207,21 @@ function failedRuntime(node: CanvasNodeV2): NodeRuntimeV2 {
     },
   };
 }
+
+function generatedWorkflow(run: string, omissions?: unknown[]) {
+  const node = {
+    ...makeNode("image", "ready"), output_asset_id: "beach", output_asset_version_id: `version-${run}`,
+  };
+  const workflow = makeReferenceWorkflow(node);
+  workflow.assets.push({
+    ...workflow.assets[0], asset_id: "beach", version_id: node.output_asset_version_id,
+    source_node_id: node.node_id, source_execution_id: run,
+    generation_provenance: omissions ? { omitted_optional_inputs: omissions } : {},
+  });
+  return workflow;
+}
+
+const noPicture = { binding_id: "source-binding", source_node_id: "source-image", reason_code: "omitted_no_output" };
 
 function privacyError(index: number | null) {
   return `media_api_failed:\nprovider=volcengine\nresponse_body=${JSON.stringify({ error: {
@@ -2116,6 +2134,165 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(screen.getByRole("button", { name: "Choose asset references" })).toBeTruthy();
     expect(screen.getByRole("button", { name: `Run ${type} node` })).toBeTruthy();
     expect(Boolean(screen.queryByLabelText("Duration seconds"))).toBe(type !== "image");
+  });
+
+  it.each(["draft", "failed"] as const)("warns before running with a %s reference and no output", (status) => {
+    const node = makeNode("image");
+    const workflow = makeReferenceWorkflow(node);
+    const source = workflow.nodes[0];
+    source.status = status;
+    source.output_asset_id = source.output_asset_version_id = null;
+    const props = renderWorkbench(node, { workflow });
+
+    const chip = screen.getByRole("article", { name: /Character board.*will be skipped/ });
+    expect(chip.querySelector(".agent-node-workbench__reference-warning")).toBeTruthy();
+    expect(screen.getByText("Character board is not ready and will be skipped.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Run image node" }).hasAttribute("disabled")).toBe(false);
+    expect(props.onRun).not.toHaveBeenCalled();
+
+    workflow.bindings[0].enabled = false;
+    props.view.rerender(<AgentCanvasInlineWorkbench {...props} workflow={workflow} />);
+    expect(screen.queryByText(/will be skipped/)).toBeNull();
+    expect(chip.querySelector(".agent-node-workbench__reference-warning")).toBeNull();
+  });
+
+  it.each(["working", "queued", "waiting", "running"] as const)(
+    "does not predict a skip for a %s source in the workflow", (activity) => {
+      const node = makeNode("image");
+      const workflow = makeReferenceWorkflow(node);
+      const source = workflow.nodes[0];
+      source.output_asset_id = source.output_asset_version_id = null;
+      source.status = activity === "working" ? "working" : "draft";
+      if (activity !== "working") {
+        source.latest_attempt = {
+          execution_id: "run", member_id: "source", run_intent_snapshot_id: null,
+          status: activity, error: null, created_at: source.created_at, updated_at: source.updated_at,
+        };
+      }
+      renderWorkbench(node, { workflow });
+      expect(screen.queryByText(/will be skipped/)).toBeNull();
+      expect(screen.getByRole("article", { name: source.title }).title).toBe(source.title);
+    },
+  );
+
+  it.each(["draft", "failed"] as const)("tracks a %s reference through the queue, an upstream wait and generation", (status) => {
+    const node = makeNode("image");
+    const workflow = makeReferenceWorkflow(node);
+    const source = workflow.nodes[0];
+    source.status = status;
+    source.output_asset_id = source.output_asset_version_id = null;
+    const props = renderWorkbench(node, { workflow });
+    const failed = failedRuntime(source);
+    const snapshot = (phase: NodeRuntimeV2["phase"]): CanvasRuntimeSnapshotV2 => ({
+      workflow_id: workflow.workflow_id, active_execution_id: failed.execution_id, execution_status: "running",
+      node_runtime: { [source.node_id]: phase ? {
+        ...failed, visible_status: status, phase, error: status === "failed" ? failed.error : null,
+        waiting_for_node_ids: phase === "waiting_for_input" ? ["upstream"] : [],
+      } : failed },
+      queued_node_ids: phase === "queued" ? [source.node_id] : [],
+      waiting_node_ids: phase === "waiting_for_input" ? [source.node_id] : [],
+      working_node_ids: [], ready_node_ids: [], failed_node_ids: phase && status === "draft" ? [] : [source.node_id],
+      events_cursor: 1, updated_at: failed.updated_at,
+    });
+    for (const phase of ["queued", "waiting_for_input", "running"] as const) {
+      props.view.rerender(<AgentCanvasInlineWorkbench {...props} runtimeSnapshot={snapshot(phase)} />);
+      expect(screen.queryByText(/will be skipped/)).toBeNull();
+      const chip = screen.getByRole("article", { name: source.title });
+      expect(chip.title).toBe(source.title);
+      expect(chip.querySelector(".agent-node-workbench__reference-warning")).toBeNull();
+      expect(chip.querySelector("button")?.hasAttribute("aria-description")).toBe(false);
+    }
+    props.view.rerender(<AgentCanvasInlineWorkbench {...props} runtimeSnapshot={snapshot(null)} />);
+    expect(screen.getByText("Character board is not ready and will be skipped.")).toBeTruthy();
+    const blocked = snapshot("blocked_by_upstream");
+    blocked.node_runtime[source.node_id].blocked_by_node_ids = ["upstream"];
+    const inactive = { ...snapshot("queued"), active_execution_id: null, execution_status: null };
+    for (const stale of [blocked, inactive, { ...snapshot("queued"), active_execution_id: "another-run" }]) {
+      props.view.rerender(<AgentCanvasInlineWorkbench {...props} runtimeSnapshot={stale} />);
+      expect(screen.getByText(/will be skipped/)).toBeTruthy();
+    }
+  });
+
+  it("ties the note to the displayed output through a failed retry and clears it on successful regeneration", () => {
+    const workflow = generatedWorkflow("first", [noPicture]);
+    const request = vi.spyOn(agentCanvasApi, "agentCanvasEvents");
+    const node = workflow.nodes[1];
+    const props = renderWorkbench(node, { workflow });
+    const note = "Not used: Character board. No picture was available when this was generated.";
+    expect(screen.getByText(note).closest(".agent-node-workbench__references")).toBeTruthy();
+    expect(screen.queryByText(/will be skipped/)).toBeNull();
+    props.view.rerender(<AgentCanvasInlineWorkbench {...props} runtime={failedRuntime(node)} />);
+    expect(screen.getByText(note)).toBeTruthy();
+    const next = generatedWorkflow("second");
+    props.view.rerender(<AgentCanvasInlineWorkbench {...props} node={next.nodes[1]} workflow={workflow} />);
+    expect(screen.queryByText(/Not used/)).toBeNull();
+    next.assets.push(workflow.assets[1]);
+    props.view.rerender(<AgentCanvasInlineWorkbench {...props} workflow={next} />);
+    expect(screen.getByText(note)).toBeTruthy();
+    props.view.rerender(<AgentCanvasInlineWorkbench {...props} node={next.nodes[1]} workflow={next} />);
+    expect(screen.queryByText(/Not used/)).toBeNull();
+    expect(screen.queryByText(/will be skipped/)).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("groups missing pictures by title and keeps the output note when one becomes ready", () => {
+    const workflow = generatedWorkflow("first", [
+      noPicture, { ...noPicture, binding_id: "bike-binding", source_node_id: "bike" },
+    ]);
+    const [source, node] = workflow.nodes;
+    const bike = { ...source, node_id: "bike", title: "Source bike" };
+    workflow.nodes.push(bike);
+    workflow.bindings[0].label = "Required main reference"; // guided drafts label the role, not the node
+    workflow.bindings.push({
+      ...workflow.bindings[0], binding_id: "bike-binding", source: { kind: "node_output", source_node_id: "bike" },
+    });
+    for (const item of [source, bike]) {
+      item.status = "draft";
+      item.output_asset_id = item.output_asset_version_id = null;
+    }
+    const props = renderWorkbench(node, { workflow });
+    expect(screen.getByText("Character board and Source bike are not ready and will be skipped.")).toBeTruthy();
+    const updated = { ...workflow, nodes: [makeReferenceWorkflow(node).nodes[0], node, bike] };
+    props.view.rerender(<AgentCanvasInlineWorkbench {...props} workflow={updated} />);
+    expect(screen.getByText("Source bike is not ready and will be skipped.")).toBeTruthy();
+    expect(screen.getByText("Not used: Character board and Source bike. No picture was available when this was generated.")).toBeTruthy();
+  });
+
+  it("keeps the saved title after a rename, deletion and reload without requesting events", () => {
+    const workflow = generatedWorkflow("first", [
+      { ...noPicture, source_title: "Source bike", source_node_type: "image" },
+    ]);
+    const node = workflow.nodes[1];
+    const request = vi.spyOn(agentCanvasApi, "agentCanvasEvents");
+    const props = renderWorkbench(node, { workflow });
+    const note = "Not used: Source bike. No picture was available when this was generated.";
+    expect(screen.getByText(note)).toBeTruthy();
+    props.view.unmount();
+    renderWorkbench(node, { workflow: { ...workflow, nodes: [node], bindings: [] }, runtime: failedRuntime(node) });
+    expect(screen.getByText(note)).toBeTruthy();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("ignores runtime omissions for older outputs without saved provenance", () => {
+    const workflow = generatedWorkflow("first");
+    const node = workflow.nodes[1];
+    const request = vi.spyOn(agentCanvasApi, "agentCanvasEvents");
+    renderWorkbench(node, { workflow, runtime: {
+      ...failedRuntime(node), execution_id: "first", visible_status: "ready", error: null, omitted_optional_inputs: [noPicture],
+    } });
+    expect(screen.queryByText(/Not used/)).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("uses saved model limits, ignores unknown entries and translates the note", () => {
+    const workflow = generatedWorkflow("first", [
+      { binding_id: "asset-binding", asset_id: "source-image-asset", reason_code: "omitted_provider_reference_limit" },
+      { ...noPicture, reason_code: "unknown" }, null,
+    ]);
+    const props = renderWorkbench(workflow.nodes[1], { workflow });
+    expect(screen.getByText(/The model reached its reference limit/)).toBeTruthy();
+    props.view.rerender(<LocaleProvider initialLocale="zh-CN"><AgentCanvasInlineWorkbench {...props} /></LocaleProvider>);
+    expect(screen.getByRole("status").textContent).toBe("未使用「Character board」，参考素材数量已达模型上限。请减少参考素材后重试。");
   });
 
   it("renders upstream media as removable thumbnails without generic workbench chrome", () => {

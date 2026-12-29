@@ -635,6 +635,16 @@
   backdrop-filter: blur(10px);
 }
 
+.agent-canvas-node__fallback-warning[data-reference-warning] {
+  display: -webkit-box;
+  max-width: calc(100% - 22px);
+  border-radius: 7px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .agent-canvas-node__working {
   position: absolute;
   z-index: 4;

@@ -81,6 +81,7 @@ export interface AgentCanvasNodeCallbacks {
 
 export interface AgentCanvasNodeData extends Record<string, unknown>, AgentCanvasNodeCallbacks {
   node: CanvasNodeV2;
+  outputReferenceNote?: string;
   asset?: ProjectAssetSummaryV2 | null;
   runtime?: NodeRuntimeV2 | null;
   workbenchActive?: boolean;
@@ -103,6 +104,7 @@ type AgentCanvasNodeShellStyle = CSSProperties & {
 
 interface AgentCanvasNodeCardProps extends AgentCanvasNodeCallbacks {
   node: CanvasNodeV2;
+  outputReferenceNote?: string;
   asset?: ProjectAssetSummaryV2 | null;
   runtime?: NodeRuntimeV2 | null;
   selected?: boolean;
@@ -225,6 +227,7 @@ function NodeSurface({
 export function AgentCanvasNodeCard({
   node,
   asset,
+  outputReferenceNote,
   selected = false,
   runPending = false,
   onOpenVideoPreview,
@@ -258,6 +261,8 @@ export function AgentCanvasNodeCard({
     : null;
   const usedDeterministicFallback = node.metadata.materialization_mode === "deterministic_fallback"
     && node.metadata.warning_code === "specialist_materialization_fallback";
+  const warning = [outputReferenceNote, usedDeterministicFallback && t("Created with a simplified fallback")]
+    .filter(Boolean).join(" ");
 
   useLayoutEffect(() => {
     const previous = previousNodeRef.current;
@@ -327,9 +332,10 @@ export function AgentCanvasNodeCard({
         ) : null}
       </div>
 
-      {usedDeterministicFallback ? (
-        <span className="agent-canvas-node__fallback-warning" role="status">
-          Created with a simplified fallback
+      {warning ? (
+        <span className="agent-canvas-node__fallback-warning" role="status" title={warning}
+          data-reference-warning={outputReferenceNote ? true : undefined}>
+          {warning}
         </span>
       ) : null}
 
@@ -418,6 +424,7 @@ function AgentCanvasNodeRendererComponent({
       ) : null}
       <AgentCanvasNodeCard
         node={data.node}
+        outputReferenceNote={data.outputReferenceNote}
         asset={data.asset}
         runtime={data.runtime}
         runPending={data.runPending}

@@ -492,6 +492,7 @@
 
 .agent-node-workbench__references {
   display: flex;
+  flex-direction: column;
   min-height: 58px;
   align-items: flex-start;
   padding: 10px 12px 0;
@@ -499,8 +500,9 @@
 
 .agent-node-workbench__runtime-inputs {
   display: grid;
+  width: 100%;
   gap: 7px;
-  padding: 0 12px;
+  overflow-wrap: anywhere;
 }
 
 .agent-node-workbench__resolved-input-list {

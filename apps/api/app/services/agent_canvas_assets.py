@@ -17,8 +17,13 @@ from app.persistence.project_deletion_repository import (
     require_asset_not_purged,
     require_workflow_not_purged,
 )
-from app.schemas.agent_canvas import ProjectAssetSummaryV2
+from app.schemas.agent_canvas import (
+    AgentCanvasWorkflowV2,
+    OmittedOptionalInputV2,
+    ProjectAssetSummaryV2,
+)
 from app.schemas.agent_canvas_runtime import (
+    GeneratedAssetOmittedInputV2,
     GeneratedAssetProvenanceV2,
     PublishedMediaFactsV2,
 )
@@ -343,7 +348,8 @@ class AgentCanvasAssetService:
         node = next((item for item in workflow.nodes if item.node_id == node_id), None)
         generated_provenance = _generated_provenance(
             provenance,
-            workflow_id=workflow_id,
+            workflow=workflow,
+            assets=self._assets,
             node_id=node_id,
             execution_id=execution_id,
             node_revision=(node.revision if node is not None else 1),
@@ -471,7 +477,8 @@ class AgentCanvasAssetService:
             "publication_id": fingerprint,
             "generated_asset_provenance": _generated_provenance(
                 dict(publication_metadata or {}),
-                workflow_id=workflow_id,
+                workflow=workflow,
+                assets=self._assets,
                 node_id=node_id,
                 execution_id=execution_id,
                 node_revision=node_revision,
@@ -1069,7 +1076,8 @@ def _optional_nonnegative_float(value: object) -> float | None:
 def _generated_provenance(
     metadata: Mapping[str, object],
     *,
-    workflow_id: str,
+    workflow: AgentCanvasWorkflowV2,
+    assets: V2AssetLibraryRepository,
     node_id: str,
     execution_id: str,
     node_revision: int,
@@ -1102,6 +1110,9 @@ def _generated_provenance(
         requested_parameters=_json_mapping(metadata.get("requested_parameters")),
         effective_parameters=_json_mapping(metadata.get("effective_parameters")),
         normalizations=_generated_normalizations(metadata.get("normalizations")),
+        omitted_optional_inputs=_generated_omissions(
+            metadata.get("omitted_optional_inputs"), workflow, assets
+        ),
         source_asset_version_ids=tuple(
             item
             for item in metadata.get("source_asset_version_ids", ())
@@ -1110,6 +1121,39 @@ def _generated_provenance(
         if isinstance(metadata.get("source_asset_version_ids"), (list, tuple))
         else (),
     )
+
+
+def _generated_omissions(
+    value: object,
+    workflow: AgentCanvasWorkflowV2,
+    assets: V2AssetLibraryRepository,
+) -> tuple[GeneratedAssetOmittedInputV2, ...]:
+    if not isinstance(value, (list, tuple)) or not value:
+        return ()
+    omitted = [OmittedOptionalInputV2.model_validate(item) for item in value]
+    nodes = {node.node_id: node for node in workflow.nodes}
+    versions = assets.find_versions_by_id(
+        tuple(
+            item.asset_version_id
+            for item in omitted
+            if not item.source_node_id and item.asset_version_id
+        )
+    )
+    result = []
+    for item in omitted:
+        source = nodes.get(item.source_node_id) if item.source_node_id else None
+        version = versions.get(item.asset_version_id) if item.asset_version_id else None
+        title = source.title if source else None
+        if not item.source_node_id and version and version.asset_id == item.asset_id:
+            title = _optional_string(version.metadata.get("display_name"))
+        result.append(
+            GeneratedAssetOmittedInputV2(
+                **item.model_dump(),
+                source_title=title,
+                source_node_type=source.node_type if source else None,
+            )
+        )
+    return tuple(result)
 
 
 def _generated_normalizations(

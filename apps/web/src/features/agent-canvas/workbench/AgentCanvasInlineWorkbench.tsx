@@ -54,6 +54,7 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
     <NodeReferenceStrip
       workflow={workflow}
       node={node}
+      runtimeSnapshot={props.runtimeSnapshot}
       rejectedBindingId={rejectedBindingId}
       deleteBinding={deleteBinding}
       pending={draft.pending}

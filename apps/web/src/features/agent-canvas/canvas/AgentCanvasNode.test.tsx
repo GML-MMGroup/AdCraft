@@ -1339,6 +1339,21 @@ describe("AgentCanvasNodeRenderer", () => {
     expect(areAgentCanvasNodePropsEqual(previous, next)).toBe(true);
   });
 
+  it("updates the result badge when the saved references arrive or change", () => {
+    const data = { node: makeNode("image", "ready"), asset: makeAsset("image") };
+    const card = (outputReferenceNote?: string) => (
+      <ReactFlowProvider>
+        <AgentCanvasNodeRenderer {...rendererProps({ ...data, outputReferenceNote })} />
+      </ReactFlowProvider>
+    );
+    const view = render(card());
+    const note = "Not used: Source bike. No picture was available when this was generated.";
+    view.rerender(card(note));
+    expect(screen.getByRole("status").textContent).toBe(note);
+    view.rerender(card());
+    expect(screen.queryByText(note)).toBeNull();
+  });
+
   it("rerenders for optimistic Run feedback even when canonical node and runtime are unchanged", () => {
     const previous = rendererProps({ node: makeNode("image"), runtime: null });
     const pending = rendererProps({ ...previous.data, runPending: true });
