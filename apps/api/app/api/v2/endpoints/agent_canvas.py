@@ -8,6 +8,7 @@ import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Literal, cast
@@ -3424,10 +3425,7 @@ def submit_chat_message(
     if stream is not None:
         runtime.presentation_publisher.started(stream)
         accepted = accepted.model_copy(update={"presentation_stream_id": stream.stream_id})
-    if (
-        not accepted.replayed
-        and runtime.conversations.get_turn(accepted.turn_id).status == "queued"
-    ):
+    if not accepted.replayed:
         background_tasks.add_task(
             runtime.accepted_background.run,
             AcceptedBackgroundWork(
@@ -4459,7 +4457,34 @@ def _process_agent_turn_and_resume(
     workflow_id: str,
     turn_id: str,
 ) -> None:
-    turn = runtime.conversations.process_turn(turn_id)
+    turn = runtime.conversations.get_turn(turn_id)
+    # Recovery can finish between message acceptance and stream creation.
+    if turn.status in {"completed", "failed"}:
+        _finish_turn_stream(runtime, turn)
+        return
+    finish = partial(_finish_agent_turn, runtime)
+    if turn.turn_kind == "message":
+        runtime.conversations.drain_messages(workflow_id, on_processed=finish)
+    else:
+        runtime.conversations.process_turn(turn_id, on_processed=finish)
+
+
+def recover_agent_canvas_turns(runtime: AgentCanvasRuntime) -> None:
+    runtime.conversations.recover_pending_turns(on_processed=partial(_finish_agent_turn, runtime))
+
+
+def _finish_agent_turn(runtime: AgentCanvasRuntime, turn: ChatTurnV2) -> None:
+    _finish_turn_stream(runtime, turn)
+    runtime.auto_run_dispatcher.run_once()
+    active = runtime.runtime_repository.get_active_execution(turn.workflow_id)
+    if active is not None:
+        runtime.scheduler.resume(active.execution_id)
+
+
+def _finish_turn_stream(runtime: AgentCanvasRuntime, turn: ChatTurnV2) -> None:
+    if turn.status not in {"completed", "failed"}:
+        return
+    workflow_id, turn_id = turn.workflow_id, turn.turn_id
     stream_id = presentation_stream_id(workflow_id, turn_id)
     try:
         presentation_streams = getattr(runtime, "presentation_streams", None)
@@ -4469,7 +4494,9 @@ def _process_agent_turn_and_resume(
             if presentation_streams is not None and presentation_publisher is not None
             else None
         )
-        if stream is not None and turn.status == "completed":
+        if stream is None or stream.status != "open":
+            return
+        if turn.status == "completed":
             persisted_result = _persisted_assistant_result(runtime, workflow_id, turn_id)
             authoritative_id, message = persisted_result or (turn.turn_id, "")
             if persisted_result is not None:
@@ -4488,14 +4515,10 @@ def _process_agent_turn_and_resume(
                 authoritative_id=authoritative_id,
                 content=message,
             )
-        elif stream is not None and turn.status == "failed":
+        elif turn.status == "failed":
             presentation_publisher.fail(stream, turn.error_code or "presentation_stream_failed")
     except V2PersistenceError:
         pass
-    runtime.auto_run_dispatcher.run_once()
-    active = runtime.runtime_repository.get_active_execution(workflow_id)
-    if active is not None:
-        runtime.scheduler.resume(active.execution_id)
 
 
 def _publish_next_brand_interaction_after_form_submit(

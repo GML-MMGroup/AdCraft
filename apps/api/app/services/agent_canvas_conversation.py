@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
+from threading import Lock
 from typing import Literal, Protocol, cast
 
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -249,6 +250,9 @@ from app.services.video_agent_operation_registry import VideoAgentOperationRegis
 
 
 logger = logging.getLogger(__name__)
+# Request and poll runtimes are separate, but only one of them may own a turn.
+_turn_lock = Lock()
+_active_turns: set[str] = set()
 
 
 def _answer_context_from_agent_context(
@@ -1806,16 +1810,51 @@ class AgentConversationService:
             idempotency_key=idempotency_key,
         )
 
+    def drain_messages(
+        self, workflow_id: str, *, on_processed: Callable[[ChatTurnV2], None] | None = None
+    ) -> None:
+        while turn_id := self._conversations.next_queued_message(workflow_id):
+            try:
+                turn = self.process_turn(turn_id, on_processed=on_processed)
+            except Exception:
+                logger.exception("Agent Canvas message failed.", extra={"turn_id": turn_id})
+                turn = self.get_turn(turn_id)
+            # Another worker owns this workflow, or the head could not start.
+            if turn.status == "queued":
+                return
+
     def process_turn(
         self,
         turn_id: str,
         *,
         proposal: ConceptProposalCreateV2 | None = None,
+        recovering: bool = False,
+        on_processed: Callable[[ChatTurnV2], None] | None = None,
     ) -> ChatTurnV2:
         turn = self._conversations.get_turn(turn_id)
-        if turn.status == "completed":
-            return turn
-        self._conversations.mark_turn_running(turn_id)
+        key = turn.workflow_id if turn.turn_kind == "message" else turn_id
+        with _turn_lock:
+            if key in _active_turns:
+                return turn
+            _active_turns.add(key)
+        try:
+            turn = self._conversations.get_turn(turn_id)
+            if turn.status == "queued":
+                self._conversations.mark_turn_running(turn_id)
+            elif not (recovering and turn.status == "running"):
+                return turn
+            result = self._process_owned_turn(turn, proposal)
+            if on_processed is not None and result.status in {"completed", "failed"}:
+                on_processed(result)
+            return result
+        finally:
+            with _turn_lock:
+                _active_turns.remove(key)
+
+    def _process_owned_turn(
+        self, turn: ChatTurnV2, proposal: ConceptProposalCreateV2 | None
+    ) -> ChatTurnV2:
+        turn_id = turn.turn_id
         try:
             if turn.turn_kind == "message":
                 return self._process_message_turn(turn_id, turn, proposal)
@@ -3274,14 +3313,27 @@ class AgentConversationService:
     def get_turn(self, turn_id: str) -> ChatTurnV2:
         return self._conversations.get_turn(turn_id)
 
-    def recover_pending_turns(self) -> tuple[ChatTurnV2, ...]:
-        self._reconcile_terminal_expert_activities()
-        return tuple(
-            self.process_turn(turn_id)
-            for turn_id in self._conversations.list_recoverable_turn_ids()
-        )
+    def recover_pending_turns(
+        self, *, on_processed: Callable[[ChatTurnV2], None] | None = None
+    ) -> None:
+        workflows = set()
+        for turn_id in self._conversations.list_recoverable_turn_ids():
+            try:
+                turn = self.get_turn(turn_id)
+                if turn.turn_kind == "message":
+                    workflows.add(turn.workflow_id)
+                    if turn.status == "queued":
+                        continue
+                self.process_turn(turn_id, recovering=True, on_processed=on_processed)
+            except Exception:
+                logger.exception("Agent Canvas turn recovery failed.", extra={"turn_id": turn_id})
+        for workflow_id in workflows:
+            try:
+                self.drain_messages(workflow_id, on_processed=on_processed)
+            except Exception:
+                logger.exception("Agent Canvas message recovery failed workflow_id=%s", workflow_id)
 
-    def _reconcile_terminal_expert_activities(self) -> None:
+    def reconcile_terminal_expert_activities(self) -> None:
         for activity, turn in self._conversations.list_working_activities_with_terminal_turns():
             error_code = (
                 turn.error_code

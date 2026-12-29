@@ -13,7 +13,11 @@ from app.api.internal.router import router as internal_agent_router
 from app.api.internal.model_calls import router as internal_model_calls_router
 from app.api.v2.persistence import v2_persistence_exception_handler
 from app.api.v2.router import api_router as api_v2_router
-from app.api.v2.endpoints.agent_canvas import AgentCanvasRuntime, create_agent_canvas_runtime
+from app.api.v2.endpoints.agent_canvas import (
+    AgentCanvasRuntime,
+    create_agent_canvas_runtime,
+    recover_agent_canvas_turns,
+)
 from app.core.config import Settings, get_settings
 from app.persistence.errors import V2PersistenceError
 from app.schemas.v2_persistence import PersistenceBootstrapFailure
@@ -266,7 +270,8 @@ def _recover_agent_canvas_chat_turns(
     runtime = (runtime_factory or create_agent_canvas_runtime)(settings)
     try:
         runtime.commands.recover_applying_plans()
-        runtime.conversations.recover_pending_turns()
+        runtime.conversations.reconcile_terminal_expert_activities()
+        recover_agent_canvas_turns(runtime)
     finally:
         runtime.database.dispose()
 
@@ -359,6 +364,7 @@ def _recover_agent_canvas_continuations(
     try:
         runtime.continuation_worker.run_once()
         runtime.auto_run_dispatcher.run_once()
+        recover_agent_canvas_turns(runtime)
     finally:
         runtime.database.dispose()
 

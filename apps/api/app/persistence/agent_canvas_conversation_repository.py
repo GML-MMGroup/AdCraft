@@ -72,6 +72,7 @@ from app.persistence.models import (
     AgentCanvasBindingRow,
     AgentCanvasSkillRunRow,
     AgentCanvasWorkflowRow,
+    AgentRunRow,
     WorkflowEventRow,
 )
 from app.schemas.agent_canvas_requirements import CharacterOccurrenceV1
@@ -2824,6 +2825,25 @@ class AgentCanvasConversationRepository:
                 "agent_conversation_unavailable", "Conversation storage failed."
             ) from error
 
+    def next_queued_message(self, workflow_id: str) -> str | None:
+        """Use acceptance order, including retries without a new user entry."""
+        turn = AgentCanvasChatTurnRow
+        event = WorkflowEventRow
+        with self._database.engine.connect() as connection:
+            return connection.execute(
+                select(turn.turn_id)
+                .join(event, func.json_extract(event.payload_json, "$.turn_id") == turn.turn_id)
+                .where(
+                    turn.workflow_id == workflow_id,
+                    turn.turn_kind == "message",
+                    turn.status == "queued",
+                    event.workflow_id == workflow_id,
+                    event.event_type == "agent_turn_queued",
+                )
+                .order_by(event.seq)
+                .limit(1)
+            ).scalar_one_or_none()
+
     def mark_turn_running(self, turn_id: str) -> ChatTurnV2:
         return self._set_turn_status(turn_id, "running", "chat_turn_started")
 
@@ -5348,19 +5368,35 @@ class AgentCanvasConversationRepository:
         )
 
     def list_recoverable_turn_ids(self) -> tuple[str, ...]:
+        turn = AgentCanvasChatTurnRow
+        run = AgentRunRow
+        run_turn = func.json_extract(run.audit_metadata_json, "$.invocation_scope.turn_id")
+        live_lease = select(run.run_id).where(
+            run.status.in_(("queued", "running")),
+            run.lease_owner_id.is_not(None),
+            func.julianday(run.lease_expires_at) > func.julianday("now"),
+            run.workflow_id == turn.workflow_id,
+            # Proposal revisions and command replans have no turn ID in their scope.
+            (run_turn == turn.turn_id)
+            | (run_turn.is_(None) & (turn.turn_kind != "message") & (turn.status == "running")),
+        )
         try:
             with self._database.engine.connect() as connection:
                 return tuple(
                     str(value)
                     for value in connection.execute(
-                        select(AgentCanvasChatTurnRow.turn_id)
+                        select(turn.turn_id)
                         .where(
-                            AgentCanvasChatTurnRow.status.in_(("queued", "running")),
-                            AgentCanvasChatTurnRow.turn_id.not_in(
+                            turn.status.in_(("queued", "running")),
+                            # Guided actions attach their turn just after creating it.
+                            turn.turn_kind.in_(("message", "proposal_action", "command_action"))
+                            | turn.turn_id.in_(select(AgentCanvasGuidedActionRow.apply_turn_id)),
+                            ~live_lease.exists(),
+                            turn.turn_id.not_in(
                                 select(AgentCanvasContinuationOutboxRow.continuation_turn_id)
                             ),
                         )
-                        .order_by(AgentCanvasChatTurnRow.created_at.asc())
+                        .order_by(turn.created_at)
                     ).scalars()
                 )
         except SQLAlchemyError as error:
