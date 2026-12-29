@@ -1281,7 +1281,7 @@ export function AgentCanvasChatPanel({
             ) : null}
             {!chat.state.loading && !showWorking
               && !timelineEntries.length && !inlineBrandForm && !finalVideoUrl && !idleStatus
-              && !chat.state.currentSessionActions.length ? (
+              && !chat.state.currentSessionActions.length && !chat.actions.continueProduction ? (
               <div className="agent-chat__empty agent-chat__welcome">
                 <img src="/imgs/logo.png" alt="" width={44} height={44} />
                 {t("Describe the ad you want to build.")}
@@ -1431,6 +1431,11 @@ export function AgentCanvasChatPanel({
               </div>
             )}
             {showWorking && <AgentWorkingRow messageKey={workingMessage} />}
+            {!showWorking && chat.actions.continueProduction && (
+              <div className="agent-chat__command-actions">
+                <button type="button" className="is-confirm" onClick={chat.actions.continueProduction}>{t("Continue production")}</button>
+              </div>
+            )}
             {!showWorking && !standaloneGuidedInteraction && (awaiting?.kind === "manual_node_run" || awaiting?.kind === "milestone_idle")
               ? <GuidanceAwaitingRow awaiting={awaiting} />
               : !showWorking && !standaloneGuidedInteraction && idleStatus

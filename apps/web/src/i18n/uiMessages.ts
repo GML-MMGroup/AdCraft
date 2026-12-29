@@ -815,6 +815,7 @@ export const uiMessages = {
   "Preparing the selected design...": "正在根据已选方案准备制作素材...",
   "Waiting to retry the current step...": "正在等待重试当前步骤...",
   "Production is paused": "制作已暂停",
+  "Continue production": "继续制作",
   "This production step failed": "当前制作步骤失败",
   "Waiting for an external dependency": "正在等待外部依赖就绪",
   "Organizing brand information...": "正在整理品牌信息...",

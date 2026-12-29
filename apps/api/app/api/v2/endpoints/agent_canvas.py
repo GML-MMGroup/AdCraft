@@ -3774,7 +3774,9 @@ def act_on_chat_proposal(
         if replayed_interaction is not None:
             proposal = runtime.conversation_repository.get_private_proposal(proposal_id)
             source_turn = runtime.conversation_repository.get_turn(proposal.turn_id)
-            if proposal.materialization is None:
+            if proposal.materialization is None and not isinstance(
+                request, (DeferTopicActionV2, ExcludeElementActionV2)
+            ):
                 raise V2PersistenceError(
                     "guided_interaction_incomplete",
                     "Guided interaction replay is missing its Materialization.",
@@ -3784,7 +3786,11 @@ def act_on_chat_proposal(
                 workflow_id=workflow_id,
                 conversation_id=source_turn.conversation_id,
                 message_id=None,
-                turn_id=proposal.materialization.turn_id,
+                turn_id=(
+                    proposal.materialization.turn_id
+                    if proposal.materialization is not None
+                    else source_turn.turn_id
+                ),
                 events_cursor=replayed_interaction.events_cursor,
                 replayed=True,
             )

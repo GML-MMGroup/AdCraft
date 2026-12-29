@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageSwitcher } from "../../../components/LanguageSwitcher.tsx";
@@ -47,6 +47,7 @@ vi.mock("../../../api/v2Client.ts", () => ({
 }));
 
 import { useAgentCanvasChat } from "./useAgentCanvasChat.ts";
+import { AgentCanvasChatPanel } from "./AgentCanvasChatPanel.tsx";
 import { buildConceptChoiceSubmitRequest } from "./conceptChoiceSubmission.ts";
 
 function workflow(workflowId = "workflow-1"): AgentCanvasWorkflowV2 {
@@ -1380,6 +1381,45 @@ describe("useAgentCanvasChat", () => {
     );
     expect(api.submitAgentCanvasChatMessage).not.toHaveBeenCalled();
     expect(api.retryAgentCanvasChatTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("waits for explicit advance after deferral (older manual wait: %s)", async (olderWait) => {
+    const precondition = { ...guidanceAdvancePrecondition(), journey_stage_status: "waiting_user" };
+    const session: GuidedSessionStateV2 = {
+      ...guidedSession(), interaction: null, current_topic_id: "scene-1",
+      awaiting: olderWait ? {
+        awaiting_id: "wait", workflow_id: "workflow-1", session_id: "guidance-1", checkpoint_id: "checkpoint",
+        kind: "manual_node_run", resume_policy: "node_terminal", requires_user_action: true,
+        interaction_id: null, node_ids: ["node-1"], stage: "product", stage_revision: 2,
+        created_at: "2026-08-10T00:00:00Z",
+      } : null,
+      topics: [{
+        topic_id: "scene-1", topic_kind: "scene", title: "Scene", status: "deferred",
+        capability_id: "scene_design", capability_display_name: "Scene Designer",
+        related_node_ids: [], source_proposal_id: "old-proposal", revision: 2,
+      }],
+    };
+    api.agentCanvasChatTimeline.mockResolvedValue(emptyTimeline({
+      guidanceSession: session, guidanceAdvancePrecondition: precondition,
+    }));
+    const props = { workflow: workflow(), chatEvents: [], onFocusNode: vi.fn() };
+    const { rerender } = render(<AgentCanvasChatPanel {...props} chatRevision={0} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    rerender(<AgentCanvasChatPanel {...props} chatRevision={1} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(80); });
+    expect(api.advanceAgentCanvasGuidance).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    const button = screen.getByRole("button", { name: "Continue production" });
+    await act(async () => {
+      fireEvent.click(button);
+      fireEvent.click(button);
+    });
+    expect(api.advanceAgentCanvasGuidance).toHaveBeenCalledExactlyOnceWith(
+      "workflow-1", { precondition }, expect.stringContaining(precondition.authority_digest),
+    );
+    expect(screen.queryByRole("button", { name: "Continue production" })).toBeNull();
+    expect(api.submitAgentCanvasChatMessage).not.toHaveBeenCalled();
   });
 
   it("does not synthesize a Guidance Advance when Timeline reports no authority snapshot", async () => {

@@ -1727,9 +1727,17 @@ class AgentCanvasGuidedInteractionRepository:
                         ),
                     )
 
+                journey = _journey(session)
+                if proposal_action == "defer_topic" and (
+                    journey.active_action is None
+                    or journey.active_action.action_id != interaction.content.action_id
+                    or journey.stage_revision != interaction.content.stage_revision
+                    or journey.suspended_action is not None
+                ):
+                    raise _error("guided_interaction_stale", "Concept Proposal is not current.")
                 next_journey = _journey_after_state_action(
                     policy,
-                    _journey(session),
+                    journey,
                     element_decisions,
                     proposal_action,
                     submission_id=submission_id,
@@ -1775,7 +1783,9 @@ class AgentCanvasGuidedInteractionRepository:
                         element_decisions_json=_dump(
                             [item.model_dump(mode="json") for item in element_decisions]
                         ),
-                        current_topic_id=None,
+                        current_topic_id=(
+                            proposal["topic_id"] if proposal_action == "defer_topic" else None
+                        ),
                         active_proposal_id=None,
                         journey_state_json=next_journey.model_dump_json(),
                         revision=next_session_revision,
@@ -3339,7 +3349,7 @@ def _journey_after_state_action(
     submission_id: str,
 ) -> GuidedProductionJourneyV2:
     if proposal_action == "defer_topic":
-        return journey.model_copy(update={"stage_status": "waiting_user"})
+        return journey.model_copy(update={"stage_status": "waiting_user", "active_action": None})
     evidence_kind = {
         "world_view": "world_view_excluded",
         "props": "props_excluded",

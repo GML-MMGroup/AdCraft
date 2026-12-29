@@ -4853,6 +4853,23 @@ class AgentCanvasConversationRepository:
                         item for item in element_decisions if item.element_kind != topic_kind
                     ) + (replacement,)
                 topic_status = "deferred" if action == "defer_topic" else "excluded"
+                journey_json = str(session["journey_state_json"])
+                current_topic_id = None
+                if action == "defer_topic" and continuation is None:
+                    current = _guidance_session(connection, session)
+                    journey = current.journey
+                    # A matching open card goes through guided submit at the endpoint.
+                    if awaiting_blocks_authoring(
+                        current.awaiting, stage=journey.stage, stage_revision=journey.stage_revision
+                    ) or (
+                        journey.active_action is not None
+                        and not _proposal_owns_journey_action(connection, proposal_row, journey)
+                    ):
+                        raise _error("proposal_action_stale", "Proposal is not current.")
+                    current_topic_id = proposal.topic_id
+                    journey_json = journey.model_copy(
+                        update={"stage_status": "waiting_user", "active_action": None}
+                    ).model_dump_json()
                 connection.execute(
                     update(AgentCanvasGuidanceTopicRow)
                     .where(
@@ -4885,8 +4902,9 @@ class AgentCanvasConversationRepository:
                         element_decisions_json=_dump(
                             [item.model_dump(mode="json") for item in element_decisions]
                         ),
-                        current_topic_id=None,
+                        current_topic_id=current_topic_id,
                         active_proposal_id=None,
+                        journey_state_json=journey_json,
                         revision=next_revision,
                         updated_at=now,
                     )
@@ -7262,6 +7280,35 @@ def _historical_proposal_action_descriptors(
     return tuple(descriptors)
 
 
+def _proposal_owns_journey_action(
+    connection: Connection, proposal: RowMapping, journey: GuidedProductionJourneyV2
+) -> bool:
+    action = journey.active_action
+    if (
+        action is None
+        or action.status != "reserved"
+        or journey.suspended_action is not None
+        or action.action_kind != f"invoke_capability:{proposal['capability_id']}"
+    ):
+        return False
+    # The closed card retains the reservation identity even for revised proposals.
+    card = AgentCanvasGuidedInteractionRow
+    return (
+        connection.execute(
+            select(card.interaction_id).where(
+                card.session_id == proposal["guidance_session_id"],
+                card.kind == "concept_choice",
+                card.status == "closed",
+                func.json_extract(card.content_json, "$.proposal_id") == proposal["proposal_id"],
+                func.json_extract(card.content_json, "$.action_id") == action.action_id,
+                func.json_extract(card.content_json, "$.stage") == action.stage,
+                func.json_extract(card.content_json, "$.stage_revision") == action.stage_revision,
+            )
+        ).scalar_one_or_none()
+        is not None
+    )
+
+
 def _guidance_session(
     connection: Connection,
     row: RowMapping,
@@ -7303,6 +7350,40 @@ def _guidance_session(
         if persisted_awaiting is not None
         else _derive_historical_manual_awaiting(connection, row, journey)
     )
+    current_topic_id = row["current_topic_id"]
+    if (
+        journey.stage_status == "waiting_user"
+        and journey.active_action is not None
+        and current_topic_id is None
+        and row["active_proposal_id"] is None
+        and (interaction_row is None or interaction_row["kind"] == "media_review")
+        and not awaiting_blocks_authoring(
+            awaiting, stage=journey.stage, stage_revision=journey.stage_revision
+        )
+    ):
+        # Older deferrals closed the card but left its reservation behind. Project the
+        # idle state until the next revision-checked reservation replaces it.
+        for topic in topic_rows:
+            if topic["status"] != "deferred":
+                continue
+            proposal = (
+                connection.execute(
+                    select(AgentCanvasConceptProposalRow).where(
+                        AgentCanvasConceptProposalRow.proposal_id == topic["source_proposal_id"],
+                        AgentCanvasConceptProposalRow.guidance_session_id == row["session_id"],
+                        AgentCanvasConceptProposalRow.topic_id == topic["topic_id"],
+                        AgentCanvasConceptProposalRow.availability == "superseded",
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if proposal is not None and _proposal_owns_journey_action(
+                connection, proposal, journey
+            ):
+                current_topic_id = topic["topic_id"]
+                journey = journey.model_copy(update={"active_action": None})
+                break
     return GuidedSessionStateV2(
         session_id=str(row["session_id"]),
         workflow_id=str(row["workflow_id"]),
@@ -7326,9 +7407,7 @@ def _guidance_session(
             CreativeElementDecisionV2.model_validate(item)
             for item in json.loads(str(row["element_decisions_json"]))
         ),
-        current_topic_id=(
-            str(row["current_topic_id"]) if row["current_topic_id"] is not None else None
-        ),
+        current_topic_id=current_topic_id,
         topics=tuple(
             GuidanceTopicStateV2(
                 topic_id=str(topic["topic_id"]),
