@@ -9,6 +9,8 @@ apps/web/coverage/
 
 # Project documentation allowlist; generated and local docs remain ignored
 /docs/*
+!/docs/adcraft-skill.md
+!/docs/adcraft-skill_zh.md
 !/docs/deployment-with-docker.md
 !/docs/deployment-with-docker_zh.md
 !/docs/deployment-without-docker.md

@@ -391,6 +391,10 @@ AdCraft 不绑定单一生成模型，而是支持接入多个主流图片、视
 - **部署方式** — 可参考 [不使用 Docker 的本地部署教程](./docs/deployment-without-docker_zh.md) 或 [Docker 部署教程](./docs/deployment-with-docker_zh.md)。
 - **本地维护** — 参见[备份、升级与恢复说明](./docs/local-maintenance_zh.md)。
 
+### 在聊天中使用 AdCraft
+
+[安装本地插件或技能](./docs/adcraft-skill_zh.md)后，就能在 Codex、ChatGPT 桌面应用或 Claude Code 里使用 AdCraft 画布。在 Codex 中试试“@adcraft 画一张冰镇汽水的方形海报”，也可以用 `$adcraft` 开头。在 ChatGPT 桌面应用中输入 `@`，选择 AdCraft。Claude Code 列出的技能是 `/adcraft:adcraft`，子代理是 `@agent-adcraft:adcraft`。你可以从回复中打开画布，也可以描述一条完整广告，再在对话中回答导演的问题。
+
 ### 📦 下载资源包
 
 在 GitHub 仓库页面右侧点击 **Releases**，或直接打开 [AdCraft Releases](https://github.com/GML-MMGroup/AdCraft/releases)。展开对应版本的 **Assets** 区域，下载下列两个文件。GitHub 自动生成的 **Source code (zip/tar.gz)** 是源码压缩包，不是资源包。

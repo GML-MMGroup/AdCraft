@@ -395,6 +395,10 @@ All orchestrated by AI agents, fully editable on an infinite canvas.
 - **Deployment options** — Follow [native deployment without Docker](./docs/deployment-without-docker.md) or [Docker deployment](./docs/deployment-with-docker.md).
 - **Local maintenance** — See [backup, upgrade and recovery](./docs/local-maintenance.md).
 
+### Use AdCraft from chat
+
+[Install the local plugin or skill](./docs/adcraft-skill.md) to work on the same canvas from Codex, ChatGPT desktop or Claude Code. In Codex, try “@adcraft draw a square poster of an iced soda” or start with `$adcraft`. In ChatGPT desktop, select AdCraft from `@`. Claude Code lists `/adcraft:adcraft` and `@agent-adcraft:adcraft`. Open the canvas from the reply, or describe a full ad and answer the director's questions in chat.
+
 ### 📦 Download the Resource Pack
 
 Open **Releases** in the right-hand sidebar of the GitHub repository, or go directly to [AdCraft Releases](https://github.com/GML-MMGroup/AdCraft/releases). Expand the release's **Assets** section and download both files below. The automatically generated **Source code (zip/tar.gz)** downloads are not the resource pack.
