@@ -31,6 +31,11 @@ class _PrivateGuidanceAuthorityModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+class FailedDerivativeDeliveryV1(_PrivateGuidanceAuthorityModel):
+    envelope_id: str
+    lease_generation: int = Field(ge=0)
+
+
 class GuidedActionExecutionLeafV1(_PrivateGuidanceAuthorityModel):
     """Bounded causal execution state for one logical guided action."""
 
@@ -46,6 +51,9 @@ class GuidedActionExecutionLeafV1(_PrivateGuidanceAuthorityModel):
     retry_attempt_no: int = Field(ge=1)
     error_code: str | None = Field(default=None, min_length=1, max_length=160)
     retryable: bool = False
+    recoverable_derivative: FailedDerivativeDeliveryV1 | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ContinuationTurnRetrySnapshotV1(_PrivateGuidanceAuthorityModel):
@@ -101,7 +109,7 @@ class GuidanceAdvanceRequestV1(_GuidanceModel):
 
 
 class GuidanceAdvanceTargetV1(_GuidanceModel):
-    source_kind: Literal["fresh_next_action"] = "fresh_next_action"
+    source_kind: Literal["fresh_next_action", "resume_derivative"] = "fresh_next_action"
     source_id: str = Field(min_length=1, max_length=160)
     journey_stage: JourneyStageV2
     journey_stage_revision: int = Field(ge=1)

@@ -192,8 +192,10 @@ def plan_guidance_advance(
             snapshot,
             stage="guidance_advance_service",
         )
+    leaf = snapshot.execution_leaf
+    resume = leaf is not None and leaf.recoverable_derivative is not None
     target = GuidanceAdvanceTargetV1(
-        source_kind="fresh_next_action",
+        source_kind="resume_derivative" if resume else "fresh_next_action",
         source_id=request.precondition.source_id,
         journey_stage=request.precondition.journey_stage,
         journey_stage_revision=request.precondition.journey_stage_revision,
@@ -221,8 +223,8 @@ def plan_guidance_advance(
         active_continuation_id=snapshot.active_continuation_id,
         target=target,
         command_turn_id=f"turn_{identity[:32]}",
-        executable_turn_id=f"turn_{identity[32:]}",
-        continuation_id=f"continuation_{identity[:24]}",
+        executable_turn_id=leaf.leaf_turn_id if resume else f"turn_{identity[32:]}",
+        continuation_id=leaf.continuation_id if resume else f"continuation_{identity[:24]}",
         continuation_idempotency_key=f"guidance-next-action:{identity}",
         created_at=datetime.now(timezone.utc),
     )

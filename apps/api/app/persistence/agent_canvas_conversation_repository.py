@@ -124,6 +124,7 @@ from app.schemas.agent_canvas_guidance import (
     ContinuationTurnRetrySnapshotV1,
     GuidanceAdvanceAuthorityPlanV1,
     GuidanceAdvanceCommitReceiptV1,
+    GuidedActionExecutionLeafV1,
 )
 from app.schemas.agent_canvas_guided_checkpoint import GuidedCheckpointOriginV1
 from app.schemas.agent_canvas_guided_interactions import (
@@ -2442,7 +2443,7 @@ class AgentCanvasConversationRepository:
                             connection.commit()
                         return _guidance_accepted(connection, receipt)
 
-                    _validate_guidance_advance_authority(
+                    recovery = _validate_guidance_advance_authority(
                         connection,
                         plan=plan,
                         requirements=self._requirements,
@@ -2489,20 +2490,57 @@ class AgentCanvasConversationRepository:
                         )
                     )
 
-                    continuation = ContinuationCommitV2(
-                        continuation_id=plan.continuation_id,
-                        continuation_turn_id=plan.executable_turn_id,
-                        source_turn_id=plan.command_turn_id,
-                        source_action_id=plan.target.source_id,
-                        idempotency_key=plan.continuation_idempotency_key,
-                    )
-                    self.insert_continuation_in_transaction(
-                        connection,
-                        workflow_id=workflow_id,
-                        conversation_id=conversation_id,
-                        continuation=continuation,
-                        now=now,
-                    )
+                    if recovery is not None:
+                        assert recovery.recoverable_derivative is not None
+                        assert recovery.error_code is not None
+                        outbox.reopen_failed_materialization(
+                            plan.continuation_id,
+                            workflow_id=workflow_id,
+                            envelope_id=recovery.recoverable_derivative.envelope_id,
+                            expected_lease_generation=recovery.recoverable_derivative.lease_generation,
+                            expected_error_code=recovery.error_code,
+                            now=plan.created_at,
+                            connection=connection,
+                        )
+                        connection.execute(
+                            update(AgentCanvasChatTurnRow)
+                            .where(AgentCanvasChatTurnRow.turn_id == recovery.leaf_turn_id)
+                            .values(
+                                status="queued",
+                                retryable=False,
+                                retry_attempt_no=recovery.retry_attempt_no + 1,
+                                operation_stage=None,
+                                operation_failure_json=None,
+                                error_code=None,
+                                error_message=None,
+                                updated_at=now,
+                            )
+                        )
+                        connection.execute(
+                            update(AgentCanvasExpertActivityRow)
+                            .where(AgentCanvasExpertActivityRow.turn_id == recovery.leaf_turn_id)
+                            .values(
+                                status="working",
+                                error_code=None,
+                                error_message=None,
+                                updated_at=now,
+                            )
+                        )
+                    else:
+                        continuation = ContinuationCommitV2(
+                            continuation_id=plan.continuation_id,
+                            continuation_turn_id=plan.executable_turn_id,
+                            source_turn_id=plan.command_turn_id,
+                            source_action_id=plan.target.source_id,
+                            idempotency_key=plan.continuation_idempotency_key,
+                        )
+                        self.insert_continuation_in_transaction(
+                            connection,
+                            workflow_id=workflow_id,
+                            conversation_id=conversation_id,
+                            continuation=continuation,
+                            now=now,
+                        )
 
                     accepted_event = self._events.append_in_transaction(
                         connection,
@@ -2534,7 +2572,7 @@ class AgentCanvasConversationRepository:
                         event_cursor=accepted_event.seq,
                         request_digest=plan.request_digest,
                         retry_of_turn_id=None,
-                        retry_attempt_no=1,
+                        retry_attempt_no=recovery.retry_attempt_no + 1 if recovery else 1,
                         replayed=False,
                     )
                     if owns_transaction:
@@ -5668,7 +5706,7 @@ def _validate_guidance_advance_authority(
     plan: GuidanceAdvanceAuthorityPlanV1,
     requirements: AgentCanvasRequirementRepository,
     continuations: AgentCanvasContinuationOutboxRepository,
-) -> None:
+) -> GuidedActionExecutionLeafV1 | None:
     del continuations
     snapshot = GuidanceAdvanceAuthoritySnapshotRepository(requirements).read_in_transaction(
         connection, plan.workflow_id
@@ -5682,6 +5720,8 @@ def _validate_guidance_advance_authority(
             stage="guidance_advance_commit",
         )
     require_guidance_advance_eligible(snapshot)
+    leaf = snapshot.execution_leaf
+    recovery = leaf if leaf is not None and leaf.recoverable_derivative is not None else None
     if (
         plan.session_id != submitted.session_id
         or plan.session_status != submitted.session_status
@@ -5692,6 +5732,9 @@ def _validate_guidance_advance_authority(
         or plan.open_proposal_id != snapshot.open_proposal_id
         or plan.open_decision_bundle_id != snapshot.open_decision_bundle_id
         or plan.active_continuation_id != snapshot.active_continuation_id
+        or (plan.target.source_kind == "resume_derivative") != (recovery is not None)
+        or (recovery is not None and plan.executable_turn_id != recovery.leaf_turn_id)
+        or (recovery is not None and plan.continuation_id != recovery.continuation_id)
         or plan.target.source_id != submitted.source_id
         or plan.target.journey_stage != submitted.journey_stage
         or plan.target.journey_stage_revision != submitted.journey_stage_revision
@@ -5703,6 +5746,7 @@ def _validate_guidance_advance_authority(
             snapshot,
             stage="guidance_advance_commit",
         )
+    return recovery
 
 
 def _guidance_replay_receipt(

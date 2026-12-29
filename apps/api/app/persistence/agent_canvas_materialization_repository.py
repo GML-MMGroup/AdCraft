@@ -95,7 +95,6 @@ from app.services.agent_canvas_production_journey import parse_production_journe
 from app.schemas.agent_canvas_materialization import (
     CapabilityMaterializationEnvelopeV1,
     ProposalPublicationEnvelopeV1,
-    SelectedConceptOptionV1,
 )
 from app.schemas.agent_canvas_materialization_commit import (
     MaterializationAuthoritySnapshotV1,
@@ -344,13 +343,10 @@ class AgentCanvasMaterializationRepository:
                     "guided_interaction_option_invalid",
                     "Custom Materialization requires the original custom direction.",
                 )
-            selected_option = SelectedConceptOptionV1(
-                option_id=option_id,
-                title="Custom direction",
-                public_summary=materialization_plan.custom_text,
-                key_decisions=(materialization_plan.custom_text,),
-                custom_text=materialization_plan.custom_text,
-            )
+            if option_id != "custom_" + _digest(materialization_plan.custom_text)[:32]:
+                raise _error("proposal_option_not_found", "Concept option was not found.")
+            option_title = "Custom direction"
+            option_summary = materialization_plan.custom_text
         else:
             selected_option = next(
                 (option for option in proposal.options if option.option_id == option_id),
@@ -358,6 +354,8 @@ class AgentCanvasMaterializationRepository:
             )
             if selected_option is None:
                 raise _error("proposal_option_not_found", "Concept option was not found.")
+            option_title = selected_option.title
+            option_summary = selected_option.public_summary
         now = _now()
         materialization_outcome: MaterializationOutcomeV1 | None = None
         try:
@@ -421,6 +419,7 @@ class AgentCanvasMaterializationRepository:
                                 AgentCanvasConceptProposalRow.requirement_revision_no,
                                 AgentCanvasConceptProposalRow.requirement_digest,
                                 AgentCanvasConceptProposalRow.proposal_revision,
+                                AgentCanvasConceptProposalRow.materialization_option_id,
                                 AgentCanvasConceptProposalRow.target_node_id,
                             ).where(
                                 AgentCanvasConceptProposalRow.proposal_id == proposal_id,
@@ -449,6 +448,11 @@ class AgentCanvasMaterializationRepository:
                             "proposal_not_available",
                             "Proposal is not available for application.",
                         )
+                    if (
+                        materialization_plan.operation_kind == "derivative"
+                        and proposal_state["materialization_option_id"] != option_id
+                    ):
+                        raise _error("proposal_option_not_found", "Concept option was not found.")
                     if (
                         int(proposal_state["proposal_revision"])
                         != materialization_plan.expected_proposal_revision
@@ -799,8 +803,8 @@ class AgentCanvasMaterializationRepository:
                                     if materialization_plan.journey_event is not None
                                     else None
                                 ),
-                                title=selected_option.title,
-                                public_summary=selected_option.public_summary,
+                                title=option_title,
+                                public_summary=option_summary,
                                 revision_no=requirement_head.revision_no + 1,
                             ),
                             revision_no=requirement_head.revision_no + 1,
@@ -2655,6 +2659,10 @@ class AgentCanvasMaterializationRepository:
                             "parent_materialization_missing",
                             "The accepted parent materialization is not available.",
                         )
+                    if not self._envelopes.matches_derivative_selection_in_transaction(
+                        connection, envelope
+                    ):
+                        raise _error("proposal_option_not_found", "Concept option was not found.")
                     parent = (
                         connection.execute(
                             select(AgentCanvasNodeRow).where(
@@ -3015,21 +3023,10 @@ class AgentCanvasMaterializationRepository:
         try:
             with self._database.engine.begin() as connection:
                 if envelope.operation_kind == "derivative":
-                    proposal = (
-                        connection.execute(
-                            select(AgentCanvasConceptProposalRow).where(
-                                AgentCanvasConceptProposalRow.proposal_id == envelope.proposal_id,
-                                AgentCanvasConceptProposalRow.availability == "applied",
-                            )
-                        )
-                        .mappings()
-                        .one_or_none()
-                    )
-                    if proposal is None:
-                        raise _error(
-                            "proposal_materialization_conflict",
-                            "Parent materialization is not available for the derived operation.",
-                        )
+                    if not self._envelopes.matches_derivative_selection_in_transaction(
+                        connection, envelope
+                    ):
+                        raise _error("proposal_option_not_found", "Concept option was not found.")
                 else:
                     result = connection.execute(
                         update(AgentCanvasConceptProposalRow)

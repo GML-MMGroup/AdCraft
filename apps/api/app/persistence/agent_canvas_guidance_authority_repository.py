@@ -35,11 +35,13 @@ from app.persistence.models import (
     AgentCanvasWorkflowRow,
 )
 from app.schemas.agent_canvas_guidance import (
+    FailedDerivativeDeliveryV1,
     GuidanceAdvanceAuthoritySnapshotV1,
     GuidanceAdvancePreconditionV1,
     GuidedActionExecutionLeafV1,
 )
 from app.schemas.agent_canvas_continuation import ContinuationOperationV2
+from app.schemas.agent_canvas_materialization import ProposalPublicationEnvelopeV1
 from app.schemas.agent_canvas_guided_checkpoint import GuidedCheckpointOriginV1
 from app.services.agent_canvas_storyboard_selection_identity import (
     identity_digest_from_envelope,
@@ -476,7 +478,7 @@ def _guidance_advance_blocker(
             "Current journey work is already active.",
             stage="guidance_advance_service",
         )
-    if leaf is not None and leaf.leaf_status == "failed":
+    if leaf is not None and leaf.leaf_status == "failed" and leaf.recoverable_derivative is None:
         return V2PersistenceError(
             "guidance_advance_blocked_by_failed_turn",
             "Current guided work must be resolved before continuing.",
@@ -591,6 +593,7 @@ def _execution_leaf(
     if len(incoming_rows) > 1:
         raise _lineage_error("Guided action execution lineage is ambiguous.")
     incoming = incoming_rows[0] if incoming_rows else None
+    incoming_envelope = None
     if incoming is not None:
         incoming_envelope = _validate_delivery_envelope(
             connection,
@@ -642,7 +645,7 @@ def _execution_leaf(
         if len(matching) != 1:
             raise _lineage_error("Typed retry lineage is missing its Continuation.")
         incoming = matching[0]
-        _validate_delivery_envelope(
+        incoming_envelope = _validate_delivery_envelope(
             connection,
             workflow_id=workflow_id,
             turn_id=child_id,
@@ -654,6 +657,35 @@ def _execution_leaf(
     leaf_status = str(current["status"])
     if leaf_status == "superseded":
         leaf_status = "completed"
+    recovery = None
+    # Reopen only the original failed delivery. Character wraps the option lookup error.
+    if (
+        leaf_status == "failed"
+        and current["retry_attempt_no"] == 1
+        and incoming is not None
+        and incoming["status"] == "failed"
+        and incoming["last_error_code"] == current["error_code"]
+        and isinstance(incoming_envelope, ProposalPublicationEnvelopeV1)
+        and incoming_envelope.operation_kind == "derivative"
+        and incoming_envelope.action == "select_option"
+        and incoming_envelope.selected_option.custom_text is not None
+        and incoming_envelope.stage_revision == session.journey.stage_revision
+        and incoming_envelope.expected_session_revision == session.revision
+        and action.action_kind == f"invoke_capability:{incoming_envelope.capability_id}"
+        and action.occurrence_id == incoming_envelope.occurrence_id
+        and action.character_phase == incoming_envelope.character_phase
+        and current["error_code"]
+        == (
+            "character_pair_publication_failed"
+            if incoming_envelope.capability_id == "character_design"
+            else "proposal_option_not_found"
+        )
+        and envelopes.matches_derivative_selection_in_transaction(connection, incoming_envelope)
+    ):
+        recovery = FailedDerivativeDeliveryV1(
+            envelope_id=incoming_envelope.envelope_id,
+            lease_generation=incoming["lease_generation"],
+        )
     return GuidedActionExecutionLeafV1(
         workflow_id=workflow_id,
         logical_action_id=action.action_id,
@@ -667,6 +699,7 @@ def _execution_leaf(
         retry_attempt_no=int(current["retry_attempt_no"]),
         error_code=(str(current["error_code"]) if current["error_code"] else None),
         retryable=bool(current["retryable"]),
+        recoverable_derivative=recovery,
     )
 
 

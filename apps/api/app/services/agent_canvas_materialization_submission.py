@@ -325,7 +325,7 @@ class _ProposalSelectionSubmissionService:
             option = SelectedProposalCardV2(
                 option_id=option_id,
                 title="Custom direction",
-                public_summary=action.custom_text,
+                public_summary=action.custom_text[:240],
                 custom_text=action.custom_text,
             )
             selection_reason = "The user supplied this direction directly."

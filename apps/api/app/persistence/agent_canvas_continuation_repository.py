@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -713,13 +714,18 @@ class AgentCanvasContinuationOutboxRepository:
         expected_lease_generation: int,
         expected_error_code: str,
         now: datetime,
+        connection: Connection | None = None,
     ) -> ContinuationDeliveryV2:
         """Requeue one inspected failure without replacing its publication identity."""
 
         timestamp = _utc(now)
+        owns_transaction = connection is None
         try:
-            with self._database.engine.connect() as connection:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            with (
+                self._database.engine.connect() if owns_transaction else nullcontext(connection)
+            ) as connection:
+                if owns_transaction:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
                     row = _select_one(connection, continuation_id)
                     if (
@@ -787,10 +793,12 @@ class AgentCanvasContinuationOutboxRepository:
                         ),
                         created_at=timestamp,
                     )
-                    connection.commit()
+                    if owns_transaction:
+                        connection.commit()
                     return _delivery(updated)
                 except BaseException:
-                    connection.rollback()
+                    if owns_transaction:
+                        connection.rollback()
                     raise
         except V2PersistenceError:
             raise
