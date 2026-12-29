@@ -1213,6 +1213,18 @@ describe("ProposalCard", () => {
     expect(screen.getByRole("article", { name: "Selected option: Hero" })).toBeTruthy();
   });
 
+  it("retains letters A to F and the selected direction in revised proposal history", () => {
+    const options = Array.from({ length: 6 }, (_, index) => ({
+      ...proposalCard.proposal.options[0], option_id: `id-${index}`, title: `Direction ${index + 1}`,
+    }));
+    render(<ProposalCard pending={false} readOnly optimisticSelectedOptionId="id-5"
+      card={{ ...proposalCard, proposal: { ...proposalCard.proposal, proposal_revision: 2, options } }} />);
+    expect(Array.from(document.querySelectorAll(".agent-chat__historical-option-marker"), el => el.textContent))
+      .toEqual(["A", "B", "C", "D", "E", "F"]);
+    expect(screen.getByRole("article", { name: "Selected option: Direction 6" })).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("renders historical option markers without circular chrome", () => {
     const cssPath = resolve(process.cwd(), "src/features/agent-canvas/chat/agent-canvas-chat.css");
     const css = readFileSync(cssPath, "utf8");
@@ -2913,6 +2925,40 @@ describe("AgentCanvasChatPanel decision dock overlay", () => {
     fireEvent.click(screen.getByRole("radio", { name: /Quiet world/ }));
     expect((screen.getByRole("button", { name: "Confirm direction" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole("status", { name: "World Setting Designer is working..." })).toBeNull();
+  });
+
+  it("shows all six directions in their question after a revision", async () => {
+    const interaction = directionInteraction();
+    const content = interaction.content;
+    if (content.content_kind !== "concept_choice") throw new Error("Expected directions");
+    content.proposal_id = proposalCard.proposal.proposal_id;
+    content.options = Array.from({ length: 6 }, (_, index) => ({
+      ...content.options[0]!, option_id: `id-${index}`, recommended: index === 0,
+      title: `A genuinely different world setting ${index + 1}`,
+    }));
+    interaction.title = content.options.map(option => option.title).join(" / ").slice(0, 160);
+    const options = content.options.map(({ option_id, title, summary }) => ({
+      option_id, title, public_summary: summary, key_decisions: [],
+    }));
+    const chat = mockChatResult([{ ...proposalCard, proposal: {
+      ...proposalCard.proposal, proposal_kind: "world_setting", capability_id: "world_setting", proposal_revision: 2, options,
+    } }]);
+    chat.state.guidedInteraction = interaction;
+    chat.actions.submitGuidedInteraction.mockResolvedValue(true);
+    panelMocks.useAgentCanvasChat.mockReturnValue(chat);
+    render(<AgentCanvasChatPanel workflow={roleMotionWorkflow} chatRevision={0} chatEvents={[]} onFocusNode={vi.fn()} />);
+
+    const question = screen.getByRole("article", { name: "Agent question" });
+    const choices = screen.getAllByRole("radio");
+    expect(choices).toHaveLength(6);
+    expect(choices.every(choice => question.contains(choice))).toBe(true);
+    expect(screen.queryByText(interaction.title)).toBeNull();
+    expect(document.querySelector(".agent-chat__historical-options")).toBeNull();
+    fireEvent.click(choices[5]!);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm direction" }));
+    await waitFor(() => expect(chat.actions.submitGuidedInteraction).toHaveBeenCalledWith(
+      interaction, expect.objectContaining({ action: "select", option_id: "id-5" }),
+    ));
   });
 
   it.each([false, true])("embeds exactly three directions in their question, linked proposal: %s", async (linked) => {

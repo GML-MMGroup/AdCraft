@@ -3422,7 +3422,10 @@ export function normalizeConceptProposalV2(
   const options = expectArray(record.options, `${path}.options`).map((item, index) => (
     normalizeCapabilityProposalOptionV2(item, `${path}.options[${index}]`)
   ));
-  if (options.length < 1 || options.length > 3) fail(`${path}.options`, "expected between 1 and 3 options");
+  if (options.length < 1 || options.length > 6) fail(`${path}.options`, "expected between 1 and 6 options");
+  if (new Set(options.map((option) => option.option_id)).size !== options.length) {
+    fail(`${path}.options`, "option IDs must be unique");
+  }
   return {
     proposal_id: expectNonEmptyString(record.proposal_id, `${path}.proposal_id`),
     workflow_id: expectNonEmptyString(record.workflow_id, `${path}.workflow_id`),
@@ -5491,15 +5494,17 @@ function normalizeGuidedInteractionContentV1(value: unknown, kind: GuidedInterac
     const options = expectArray(record.options, `${path}.options`).map((item, index) => normalizeGuidedChoiceOptionV1(item, `${path}.options[${index}]`));
     const capabilityId = expectNonEmptyString(record.capability_id, `${path}.capability_id`);
     const isCreativeRoute = capabilityId === "brand_creative-route";
-    const optionCountIsValid = isCreativeRoute
-      ? options.length === 2 && options[0].option_id === "guided" && options[1].option_id === "full-script"
-      : isBrandCustomInputCapabilityId(capabilityId)
-      ? options.length >= 3 && options.length <= 12
-      : options.length === 3;
-    if (kind !== "concept_choice" || !optionCountIsValid) {
-      fail(path, isBrandCustomInputCapabilityId(capabilityId)
-        ? "expected between three and twelve concept options"
-        : "expected exactly three concept options");
+    if (kind !== "concept_choice") fail(path, "invalid concept choice interaction content");
+    if (isCreativeRoute) {
+      if (options.length !== 2 || options[0].option_id !== "guided" || options[1].option_id !== "full-script") {
+        fail(path, "expected guided and full-script choices");
+      }
+    } else if (isBrandCustomInputCapabilityId(capabilityId)) {
+      if (options.length < 3 || options.length > 12) fail(path, "expected between three and twelve concept options");
+    } else if (capabilityId.startsWith("brand_")) {
+      if (options.length !== 3) fail(path, "expected exactly three concept options");
+    } else if (options.length < 3 || options.length > 6) {
+      fail(path, "expected between three and six concept options");
     }
     if (new Set(options.map((option) => option.option_id)).size !== options.length) {
       fail(`${path}.options`, "option IDs must be unique");

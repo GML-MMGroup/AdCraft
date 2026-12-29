@@ -374,7 +374,7 @@ export function AgentCanvasChatPanel({
   const inlineChoice = conceptInteraction && conceptContent && (
     conceptContent.capability_id.startsWith("brand_hypothesis")
     || conceptContent.capability_id === "brand_creative-route"
-    || (conceptContent.options.length === 3 && !isBrandCustomInputCard(conceptInteraction))
+    || (conceptContent.options.length >= 3 && !isBrandCustomInputCard(conceptInteraction))
   );
   const currentInteractionSubmitted = Boolean(shownInteractionKey && shownInteractionKey === submittedInteractionKey);
   const conceptInteractionPending = Boolean(
@@ -930,8 +930,8 @@ export function AgentCanvasChatPanel({
 
   function renderChoiceQuestion(label: string, embed: boolean) {
     if (!embed || waitingForInteraction) return <GuidedQuestionBubble label={label} />;
-    // Some production questions consist only of the three titles already shown below.
-    const optionTitles = conceptContent?.options.map(option => option.title).join(" / ");
+    // Production questions can be a truncated list of the titles already shown below.
+    const optionTitles = conceptContent && conceptProposalQuestion(conceptContent.options);
     return <GuidedQuestionBubble>
       <div className="agent-chat__inline-choice">
         {renderStandaloneGuidedInteractionCard(label === optionTitles ? t("Choose a direction") : label)}

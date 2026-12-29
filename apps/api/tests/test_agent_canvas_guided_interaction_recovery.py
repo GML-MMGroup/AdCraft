@@ -880,6 +880,61 @@ def test_legacy_product_question_rejects_stale_generate_and_accepts_reread(world
     assert session(client, base)["interaction"]["kind"] == "concept_choice"
 
 
+def test_world_revisions_keep_the_last_six_options(world, monkeypatch):
+    client, runtime, base, card = world
+    proposal_url = f"{base}/chat/proposals"
+    proposal = client.get(f"{proposal_url}/{card['content']['proposal_id']}").json()
+    assert len(proposal["options"]) == len(card["content"]["options"]) == 3
+
+    def new_directions(self, **kwargs):
+        # The deterministic gateway otherwise repeats the same three choices.
+        result = DeterministicVideoAgentGateway.run_capability(self, **kwargs).model_dump()
+        for option in result["options"]:
+            option["title"] = f"Set {revision} {option['title']}"
+        return result
+
+    monkeypatch.setattr(GuidedGateway, "run_capability", new_directions)
+    for revision in range(2, 5):
+        prior = proposal
+        action = next(a for a in proposal["actions"] if a["action"] == "revise_options")
+        response = client.post(
+            f"{proposal_url}/{prior['proposal_id']}/actions",
+            json={
+                "action": "revise_options",
+                "action_id": action["action_id"],
+                "expected_session_revision": action["expected_session_revision"],
+                "instruction": "Three genuinely new world settings.",
+            },
+            headers={"Idempotency-Key": action["action_id"]},
+        )
+        assert response.status_code == 202, response.text
+        drain(runtime)
+        turn = client.get(f"{base}/chat/turns/{response.json()['turn_id']}").json()
+        assert turn["status"] == "completed", turn["error_code"]
+        card = session(client, base)["interaction"]
+        detail = client.get(f"{proposal_url}/{card['content']['proposal_id']}")
+        assert detail.status_code == 200, detail.text
+        proposal = detail.json()
+        assert proposal["proposal_revision"] == revision
+        titles = [o["title"] for o in proposal["options"]]
+        assert titles[:3] == [o["title"] for o in prior["options"][-3:]]
+        assert titles[3:] == [f"Set {revision} Option {i}" for i in range(1, 4)]
+        timeline = client.get(f"{base}/chat/timeline").json()
+        assert timeline["guidance_session"]["interaction"] == card
+        entries = [item for item in timeline["items"] if item["entry_type"] == "concept_proposal"]
+        ids = [o["option_id"] for o in proposal["options"]]
+        assert [o["option_id"] for o in card["content"]["options"]] == ids
+        assert [o["option_id"] for o in entries[-1]["metadata"]["options"]] == ids
+        historical = client.get(f"{proposal_url}/{prior['proposal_id']}").json()
+        assert historical["availability"] == "superseded"
+        assert historical["options"] == prior["options"]
+
+    selected = submit(client, card, "sixth", action="select", option_id=ids[5])
+    assert selected.status_code == 202, selected.text
+    drain(runtime)
+    assert session(client, base)["interaction"]["kind"] == "product_source"
+
+
 def test_publication_limit_preserves_choice_for_explicit_retry(world):
     client, runtime, base, card = world
     commit = AgentCanvasMaterializationCommitService.commit
