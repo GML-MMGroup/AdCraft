@@ -217,6 +217,14 @@ class AgentCanvasExecutionStateMachine:
                     or not node.output_asset_id
                 ):
                     continue
+                # An admitted rerun can still show the previous output before dispatch.
+                if (
+                    member.state in {"queued", "waiting"}
+                    and member.provider_task_id is None
+                    and member.resolved_input_manifest_id is None
+                    and runtime.admission_node_ids(execution_id, member.node_id)
+                ):
+                    continue
                 self.transition_member(
                     runtime,
                     member,

@@ -177,6 +177,21 @@ class AgentCanvasRuntimeRepository:
         with self._database.engine.connect() as connection:
             return self._read_admission(connection, workflow_id, idempotency_key, request_digest)
 
+    def admission_node_ids(self, execution_id: str, node_id: str) -> set[str]:
+        """Return only members inserted by the request that admitted this node."""
+        with self._database.engine.connect() as connection:
+            results = connection.scalars(
+                select(AgentCanvasExecutionAdmissionRow.result_json).where(
+                    AgentCanvasExecutionAdmissionRow.execution_id == execution_id
+                )
+            )
+            for payload in results:
+                # The keys exclude skipped members. Snapshot IDs can change between waves.
+                snapshots = json.loads(payload).get("snapshot_ids")
+                if isinstance(snapshots, dict) and node_id in snapshots:
+                    return set(snapshots)
+        return set()
+
     def get_parameter_compilation_snapshot(
         self,
         snapshot_id: str,
