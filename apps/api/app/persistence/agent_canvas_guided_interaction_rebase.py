@@ -8,7 +8,7 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import Connection
 
 from app.persistence.event_repository import EventRepository
-from app.persistence.models import AgentCanvasGuidedInteractionRow
+from app.persistence.models import AgentCanvasConceptProposalRow, AgentCanvasGuidedInteractionRow
 from app.schemas.v2_persistence import V2EventInsert
 
 
@@ -23,6 +23,7 @@ def rebase_open_guided_interactions_in_transaction(
     previous_checkpoint_json: str | None,
     next_checkpoint_json: str | None,
     updated_at: str,
+    active_proposal_id: str | None,
 ) -> None:
     """Rebase open interactions when a session revision keeps its checkpoint."""
 
@@ -50,6 +51,27 @@ def rebase_open_guided_interactions_in_transaction(
     for row in rows:
         if checkpoint_id is not None and str(row["checkpoint_id"]) != checkpoint_id:
             continue
+        content = json.loads(row["content_json"])
+        if row["kind"] == "concept_choice" and content.get("proposal_id"):
+            # A changed ledger invalidates the choices. Only a preserved proposal can rebase.
+            if content["proposal_id"] != active_proposal_id:
+                continue
+            proposal = connection.execute(
+                update(AgentCanvasConceptProposalRow)
+                .where(
+                    AgentCanvasConceptProposalRow.proposal_id == active_proposal_id,
+                    AgentCanvasConceptProposalRow.guidance_session_id == session_id,
+                    AgentCanvasConceptProposalRow.availability == "open",
+                    AgentCanvasConceptProposalRow.materialization_id.is_(None),
+                )
+                .values(guidance_session_revision=next_session_revision, updated_at=updated_at)
+            )
+            if proposal.rowcount != 1:
+                continue
+        content_json = row["content_json"]
+        if row["kind"] in {"product_source", "reference_source"}:
+            content["expected_guidance_revision"] = next_session_revision
+            content_json = json.dumps(content, separators=(",", ":"), sort_keys=True)
         changed = connection.execute(
             update(AgentCanvasGuidedInteractionRow)
             .where(
@@ -59,6 +81,7 @@ def rebase_open_guided_interactions_in_transaction(
                 <= previous_session_revision,
             )
             .values(
+                content_json=content_json,
                 expected_session_revision=next_session_revision,
                 revision=int(row["revision"]) + 1,
                 updated_at=updated_at,

@@ -1901,15 +1901,7 @@ def create_agent_canvas_runtime(
         ),
         publisher=materialization_publisher.publish,
     )
-    publication_runner = ProposalPublicationRunner(
-        context_loader=lambda envelope: materialization_context_from_state(
-            envelope,
-            conversations=conversation_repository,
-            workflows=workflow_repository,
-            asset_resolver=asset_service.resolve_asset,
-        ),
-        publisher=materialization_publisher.publish,
-    )
+    publication_runner = ProposalPublicationRunner(publisher=materialization_publisher.publish)
 
     def execute_materialization(envelope_id: str, lease_guard) -> object:
         envelope = materialization_repository.get_envelope(envelope_id)
@@ -3356,6 +3348,8 @@ def get_chat_timeline(
 ) -> ChatTimelineListResponseV2:
     try:
         session = runtime.conversation_repository.get_guidance_session_or_none(workflow_id)
+        if session is not None:
+            session = runtime.guidance_orphan_recovery.recover_open_question(session)
         if (
             session is not None
             and session.awaiting is not None
@@ -4083,7 +4077,8 @@ def get_creative_session(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
 ) -> GuidedSessionStateV2:
     try:
-        return runtime.conversation_repository.get_guidance_session(workflow_id)
+        session = runtime.conversation_repository.get_guidance_session(workflow_id)
+        return runtime.guidance_orphan_recovery.recover_open_question(session)
     except V2PersistenceError as error:
         raise _persistence_http_error(error) from error
 

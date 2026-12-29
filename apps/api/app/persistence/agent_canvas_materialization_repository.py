@@ -420,6 +420,9 @@ class AgentCanvasMaterializationRepository:
                                 AgentCanvasConceptProposalRow.requirement_digest,
                                 AgentCanvasConceptProposalRow.proposal_revision,
                                 AgentCanvasConceptProposalRow.materialization_option_id,
+                                AgentCanvasConceptProposalRow.materialization_id,
+                                AgentCanvasConceptProposalRow.materialization_turn_id,
+                                AgentCanvasConceptProposalRow.materialization_status,
                                 AgentCanvasConceptProposalRow.target_node_id,
                             ).where(
                                 AgentCanvasConceptProposalRow.proposal_id == proposal_id,
@@ -482,15 +485,6 @@ class AgentCanvasMaterializationRepository:
                         connection,
                         proposal.workflow_id,
                     )
-                    if materialization_plan.operation_kind != "derivative" and (
-                        proposal_state["requirement_revision_id"] != requirement_head.revision_id
-                        or proposal_state["requirement_revision_no"] != requirement_head.revision_no
-                        or proposal_state["requirement_digest"] != requirement_head.digest
-                    ):
-                        raise _error(
-                            "requirement_revision_superseded",
-                            "Requirements changed before Proposal selection.",
-                        )
                     persisted_skill_run_id = (
                         str(proposal_state["video_skill_run_id"])
                         if proposal_state["video_skill_run_id"]
@@ -562,6 +556,20 @@ class AgentCanvasMaterializationRepository:
                         option_id=option_id,
                         expected_session_revision=expected_session_revision,
                     )
+                    # A closed submission owns the selected option. Its worker builds the
+                    # Draft at the current head, even if the user has since edited the brief.
+                    accepted = (
+                        guided_submission is not None
+                        and guided_submission["submission_already_committed"]
+                        and proposal_state["materialization_id"] == materialization_id
+                        and proposal_state["materialization_turn_id"] == source_turn_id
+                        and proposal_state["materialization_option_id"] == option_id
+                        and proposal_state["materialization_status"] == "working"
+                        and proposal_state["requirement_revision_no"] is not None
+                        and requirement_head.revision_no > proposal_state["requirement_revision_no"]
+                    )
+                    if materialization_plan.operation_kind != "derivative" and not accepted:
+                        _require_proposal_requirements(proposal_state, requirement_head)
                     current_journey = parse_production_journey(str(session["journey_state_json"]))
                     next_journey = journey_reducer.reduce(
                         current_journey,
@@ -2075,7 +2083,7 @@ class AgentCanvasMaterializationRepository:
                     "guidance_action_lineage_invalid",
                     "Failed Storyboard materialization has a terminal continuation.",
                 )
-            _requeue_storyboard_lineage(
+            _requeue_materialization(
                 connection,
                 events=self._events,
                 workflow_id=envelope.workflow_id,
@@ -2264,6 +2272,12 @@ class AgentCanvasMaterializationRepository:
                                 "guided_interaction_incomplete",
                                 "Proposal submission is missing guided interaction authority.",
                             )
+                        _require_proposal_requirements(
+                            proposal,
+                            self._requirements.get_current_in_transaction(
+                                connection, envelope.workflow_id
+                            ),
+                        )
                         wave_digest = sha256(
                             f"{envelope.workflow_id}:{session_row['session_id']}:"
                             f"{envelope.proposal_id}:{envelope.proposal_revision}:"
@@ -2852,7 +2866,92 @@ class AgentCanvasMaterializationRepository:
             )
         return persisted_envelope
 
-    def retry_storyboard_turn(
+    def recover_interrupted_selection(
+        self, workflow_id: str, *, expected_session_revision: int
+    ) -> bool:
+        """Resume a first save rejected by an older worker after the choice was closed."""
+        with self._database.engine.begin() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            session = _require_guidance_session_row_by_workflow(connection, workflow_id)
+            if (
+                session["status"] != "active"
+                or session["revision"] != expected_session_revision
+                or self._outbox.get_active_for_workflow_in_transaction(connection, workflow_id)
+            ):
+                return False
+            proposal = AgentCanvasConceptProposalRow
+            delivery = AgentCanvasContinuationOutboxRow
+            turn = AgentCanvasChatTurnRow
+            row = (
+                connection.execute(
+                    select(proposal, delivery.continuation_id, delivery.payload_json)
+                    .join(
+                        delivery, delivery.continuation_turn_id == proposal.materialization_turn_id
+                    )
+                    .join(turn, turn.turn_id == proposal.materialization_turn_id)
+                    .where(
+                        proposal.workflow_id == workflow_id,
+                        proposal.proposal_id == session["active_proposal_id"],
+                        proposal.availability == "open",
+                        proposal.materialization_attempt_no == 1,
+                        proposal.materialization_status == "failed",
+                        proposal.materialization_retryable.is_(False),
+                        proposal.materialization_updated_at >= session["updated_at"],
+                        proposal.materialization_error_code.in_(
+                            (
+                                "proposal_not_available",
+                                "proposal_revision_conflict",
+                                "guidance_revision_conflict",
+                            )
+                        ),
+                        delivery.workflow_id == workflow_id,
+                        delivery.operation == "capability_materialization",
+                        delivery.status == "failed",
+                        delivery.lease_owner.is_(None),
+                        delivery.last_error_code == proposal.materialization_error_code,
+                        turn.status == "failed",
+                        turn.error_code == proposal.materialization_error_code,
+                        ~select(AgentCanvasMaterializationCommitRow.materialization_id)
+                        .where(
+                            AgentCanvasMaterializationCommitRow.action_turn_id
+                            == proposal.materialization_turn_id
+                        )
+                        .exists(),
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                return False
+            envelope = self._envelopes.validate_identity_in_transaction(
+                connection,
+                envelope_id=json.loads(row["payload_json"])["envelope_id"],
+                workflow_id=workflow_id,
+                operation="capability_materialization",
+                continuation_turn_id=row["materialization_turn_id"],
+            )
+            journey = parse_production_journey(session["journey_state_json"])
+            if (
+                not _matches_accepted_selection(connection, envelope, row)
+                or envelope.stage_revision != journey.stage_revision
+                or journey.suspended_action is not None
+                or expected_session_revision <= envelope.expected_session_revision + 1
+            ):
+                return False
+            _requeue_materialization(
+                connection,
+                events=self._events,
+                workflow_id=workflow_id,
+                proposal_id=envelope.proposal_id,
+                materialization_id=envelope.materialization_id,
+                turn_id=envelope.action_turn_id,
+                continuation_id=row["continuation_id"],
+                timestamp=_now(),
+            )
+            return True
+
+    def retry_publication_turn(
         self,
         workflow_id: str,
         turn_id: str,
@@ -2898,7 +2997,6 @@ class AgentCanvasMaterializationRepository:
                     connection.execute(
                         select(AgentCanvasConceptProposalRow).where(
                             AgentCanvasConceptProposalRow.materialization_turn_id == turn_id,
-                            AgentCanvasConceptProposalRow.capability_id == "storyboard_design",
                         )
                     )
                     .mappings()
@@ -2915,10 +3013,14 @@ class AgentCanvasMaterializationRepository:
                     or proposal["materialization_status"] != "failed"
                     or not proposal["materialization_retryable"]
                     or proposal["availability"] != "open"
+                    or (
+                        proposal["capability_id"] != "storyboard_design"
+                        and proposal["materialization_error_code"] != "proposal_publication_failed"
+                    )
                 ):
                     raise _error(
                         "chat_turn_not_retryable",
-                        "This Storyboard materialization cannot be retried.",
+                        "This materialization cannot be retried.",
                     )
                 workflow_revision = connection.execute(
                     select(AgentCanvasWorkflowRow.revision).where(
@@ -2938,7 +3040,7 @@ class AgentCanvasMaterializationRepository:
                 frozen = json.loads(str(turn["retry_snapshot_json"])).get(
                     "materialization_authority"
                 )
-                current = _storyboard_retry_authority(connection, workflow_id)
+                current = _materialization_retry_authority(connection, workflow_id)
                 if frozen is not None:
                     stale = frozen != current
                 else:
@@ -2965,10 +3067,16 @@ class AgentCanvasMaterializationRepository:
                     .one()
                 )
                 envelope_id = json.loads(str(continuation["payload_json"]))["envelope_id"]
-                envelope = self._envelopes.get_in_transaction(connection, envelope_id)
+                envelope = self._envelopes.validate_identity_in_transaction(
+                    connection,
+                    envelope_id=envelope_id,
+                    workflow_id=workflow_id,
+                    operation="capability_materialization",
+                    continuation_turn_id=turn_id,
+                )
                 journey = parse_production_journey(str(session["journey_state_json"]))
                 if journey.stage_revision != envelope.stage_revision:
-                    raise _error("chat_turn_retry_stale", "The Storyboard authoring stage changed.")
+                    raise _error("chat_turn_retry_stale", "The authoring stage changed.")
                 active = connection.execute(
                     select(AgentCanvasContinuationOutboxRow.continuation_id).where(
                         AgentCanvasContinuationOutboxRow.workflow_id == workflow_id,
@@ -2982,7 +3090,29 @@ class AgentCanvasMaterializationRepository:
                         "active_continuation_conflict",
                         "Another continuation already owns this workflow.",
                     )
-                if not self._resolve_storyboard_identity_in_transaction(
+                if proposal["capability_id"] != "storyboard_design":
+                    if (
+                        session["status"] != "active"
+                        or turn["status"] != "failed"
+                        or turn["error_code"] != proposal["materialization_error_code"]
+                        or continuation["status"] != "failed"
+                        or continuation["last_error_code"] != turn["error_code"]
+                        or continuation["lease_owner"] is not None
+                        or journey.suspended_action is not None
+                        or not _matches_accepted_selection(connection, envelope, proposal)
+                    ):
+                        raise _error("chat_turn_retry_stale", "The accepted selection changed.")
+                    _requeue_materialization(
+                        connection,
+                        events=self._events,
+                        workflow_id=workflow_id,
+                        proposal_id=envelope.proposal_id,
+                        materialization_id=envelope.materialization_id,
+                        turn_id=turn_id,
+                        continuation_id=continuation["continuation_id"],
+                        timestamp=timestamp,
+                    )
+                elif not self._resolve_storyboard_identity_in_transaction(
                     connection,
                     envelope,
                     action_request=json.loads(str(turn["request_json"])),
@@ -3121,8 +3251,11 @@ class AgentCanvasMaterializationRepository:
                 return False
             turn = _require_turn(connection, turn_id)
             retry_snapshot = json.loads(str(turn["retry_snapshot_json"]))
-            if proposal["capability_id"] == "storyboard_design":
-                retry_snapshot["materialization_authority"] = _storyboard_retry_authority(
+            if (
+                proposal["capability_id"] == "storyboard_design"
+                or error_code == "proposal_publication_failed"
+            ):
+                retry_snapshot["materialization_authority"] = _materialization_retry_authority(
                     connection, str(proposal["workflow_id"])
                 )
             connection.execute(
@@ -3850,6 +3983,20 @@ def _guidance_response_locale(connection: Connection, workflow_id: str) -> str:
     return ResponseLocaleResolverV1().resolve(str(value or "und"))
 
 
+def _require_proposal_requirements(
+    proposal: Mapping[str, object], head: RequirementLedgerRevisionV1
+) -> None:
+    if (
+        proposal["requirement_revision_id"] != head.revision_id
+        or proposal["requirement_revision_no"] != head.revision_no
+        or proposal["requirement_digest"] != head.digest
+    ):
+        raise _error(
+            "requirement_revision_superseded",
+            "Requirements changed before Proposal selection.",
+        )
+
+
 def _guided_submission_context(
     connection: Connection,
     *,
@@ -4263,7 +4410,30 @@ def _insert_storyboard_alias(
     )
 
 
-def _storyboard_retry_authority(connection: Connection, workflow_id: str) -> dict[str, object]:
+def _matches_accepted_selection(
+    connection: Connection, envelope: MaterializationEnvelopeV1, proposal: Mapping[str, object]
+) -> bool:
+    if (
+        not isinstance(envelope, ProposalPublicationEnvelopeV1)
+        or envelope.workflow_id != proposal["workflow_id"]
+        or envelope.proposal_id != proposal["proposal_id"]
+        or envelope.proposal_revision != proposal["proposal_revision"]
+        or envelope.materialization_id != proposal["materialization_id"]
+        or envelope.selected_option.option_id != proposal["materialization_option_id"]
+    ):
+        return False
+    submission = _guided_submission_context(
+        connection,
+        source_turn_id=envelope.action_turn_id,
+        workflow_id=envelope.workflow_id,
+        proposal_id=envelope.proposal_id,
+        option_id=envelope.selected_option.option_id,
+        expected_session_revision=envelope.expected_session_revision,
+    )
+    return bool(submission and submission["submission_already_committed"])
+
+
+def _materialization_retry_authority(connection: Connection, workflow_id: str) -> dict[str, object]:
     workflow = (
         connection.execute(
             select(
@@ -4300,7 +4470,7 @@ def _storyboard_retry_authority(connection: Connection, workflow_id: str) -> dic
     }
 
 
-def _requeue_storyboard_lineage(
+def _requeue_materialization(
     connection: Connection,
     *,
     events: EventRepository,
@@ -4386,7 +4556,7 @@ def _requeue_storyboard_lineage(
     ):
         raise _error(
             "guidance_action_lineage_invalid",
-            "Canonical Storyboard retry lineage is incomplete.",
+            "Materialization retry lineage is incomplete.",
         )
     attempt_no = connection.execute(
         select(AgentCanvasConceptProposalRow.materialization_attempt_no).where(

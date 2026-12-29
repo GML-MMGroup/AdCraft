@@ -1927,6 +1927,13 @@ button.agent-chat__node-links--related:hover {
   font-weight: 600;
 }
 
+.agent-chat__proposal.is-read-only > small {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--agent-chat-muted);
+  font-size: 10px;
+}
+
 .agent-chat__proposal.is-compact {
   display: block;
   padding: 0;

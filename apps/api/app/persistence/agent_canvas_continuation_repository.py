@@ -832,12 +832,15 @@ class AgentCanvasContinuationOutboxRepository:
         *,
         reason: str,
         now: datetime,
+        connection: Connection | None = None,
     ) -> ContinuationDeliveryV2:
-        """Terminally supersede one queued delivery without dispatching it."""
+        """Retire a nonterminal delivery, optionally together with its replacement."""
 
         timestamp = _utc(now)
         try:
-            with self._database.engine.begin() as connection:
+            with (
+                nullcontext(connection) if connection is not None else self._database.engine.begin()
+            ) as connection:
                 row = _select_one(connection, continuation_id)
                 if row is None:
                     raise _error(
@@ -864,6 +867,8 @@ class AgentCanvasContinuationOutboxRepository:
                     update(AgentCanvasContinuationOutboxRow)
                     .where(
                         AgentCanvasContinuationOutboxRow.continuation_id == continuation_id,
+                        AgentCanvasContinuationOutboxRow.lease_generation
+                        == row["lease_generation"],
                         AgentCanvasContinuationOutboxRow.status.in_(
                             ("queued", "leased", "retry_wait")
                         ),

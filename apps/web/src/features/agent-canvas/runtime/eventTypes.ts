@@ -94,6 +94,7 @@ export const AGENT_CANVAS_SSE_EVENT_TYPES = [
   "guided_editing_ready",
   "guided_production_completed",
   "guided_interaction_opened",
+  "guided_interaction_updated",
   "guided_interaction_submitted",
   "guided_interaction_closed",
   "guided_interaction_superseded",

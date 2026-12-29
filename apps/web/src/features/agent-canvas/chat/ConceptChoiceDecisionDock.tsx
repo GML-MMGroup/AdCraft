@@ -63,7 +63,7 @@ export function ConceptChoiceDecisionDock({
     setCustomSelected(false);
     setCustomText("");
     setCustomSubmitting(false);
-  }, [actionId, interaction.revision]);
+  }, [actionId]);
 
   if (!content) return null;
 

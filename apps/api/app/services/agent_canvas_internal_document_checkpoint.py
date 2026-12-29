@@ -48,7 +48,10 @@ from app.services.agent_canvas_production_journey import (
     parse_production_journey,
 )
 from app.services.agent_canvas_guided_duration import GuidedDurationAuthorityPolicy
-from app.services.agent_canvas_storyboard_sequences import timing_seed_segments
+from app.services.agent_canvas_storyboard_sequences import (
+    is_storyboard_timing_seed,
+    timing_seed_segments,
+)
 from app.services.response_locale_resolver import ResponseLocaleResolverV1
 
 
@@ -316,36 +319,36 @@ class AgentCanvasInternalDocumentCheckpointPublisher:
         authored_text: str,
         current: AgentWorkingDocumentV2 | None,
     ) -> StoryboardProductionPlanContentV3:
+        requirement = self._requirements.get_current_in_transaction(
+            connection, envelope.workflow_id
+        )
+        outline = authored_text
         if current is not None:
             if not isinstance(current.content, StoryboardProductionPlanContentV3):
                 raise _error(
                     "agent_storyboard_plan_invalid",
                     "The internal checkpoint requires the authoritative Storyboard Plan.",
                 )
-            requirement = self._requirements.get_current_in_transaction(
-                connection,
-                envelope.workflow_id,
-            )
-            self._duration_authority.validate_plan(requirement, current.content)
             label = "Style lock" if stage == "style_lock" else "Storyboard plan"
             outline = f"{current.content.narrative_outline}\n{label}: {authored_text}"
-            return current.content.model_copy(
-                update={
-                    "narrative_outline": outline,
-                    "creative_direction_snapshot_id": envelope.style_projection.get(
-                        "creative_direction_snapshot_id"
-                    ),
-                }
-            )
-        if stage != "narrative_direction":
+            if (
+                current.content.requirement_revision_id == requirement.revision_id
+                or not is_storyboard_timing_seed(current.content)
+            ):
+                self._duration_authority.validate_plan(requirement, current.content)
+                return current.content.model_copy(
+                    update={
+                        "narrative_outline": outline,
+                        "creative_direction_snapshot_id": envelope.style_projection.get(
+                            "creative_direction_snapshot_id"
+                        ),
+                    }
+                )
+        elif stage != "narrative_direction":
             raise _error(
                 "agent_document_not_found",
                 "Narrative Direction must create the Storyboard Plan first.",
             )
-        requirement = self._requirements.get_current_in_transaction(
-            connection,
-            envelope.workflow_id,
-        )
         constraints = dict((envelope.capability_context or {}).get("explicit_constraints", {}))
         constraints.update(
             {control.control: control.value for control in requirement.ledger.hard_controls}
@@ -360,7 +363,7 @@ class AgentCanvasInternalDocumentCheckpointPublisher:
                 creative_direction_snapshot_id=envelope.style_projection.get(
                     "creative_direction_snapshot_id"
                 ),
-                narrative_outline=authored_text,
+                narrative_outline=outline,
                 requirement_revision_id=requirement.revision_id,
                 requirement_revision_no=requirement.revision_no,
                 global_parameters=StoryboardPlanGlobalParametersV2(

@@ -552,15 +552,11 @@ class GuidedProductionJourneyService:
 
     def sync_character_occurrences(
         self,
-        workflow_id: str,
-        *,
-        expected_session_revision: int,
-        idempotency_key: str,
+        session: GuidedSessionStateV2,
     ) -> GuidedSessionStateV2:
         """Project the latest canonical Ledger roster into the persisted Journey."""
 
-        session = self._conversations.get_guidance_session(workflow_id)
-        revision = self._requirements.get_current(workflow_id)
+        revision = self._requirements.get_current(session.workflow_id)
         authority = character_occurrence_authority_for_authoring(revision)
         occurrences = authority.occurrences
         journey = reconcile_character_occurrences(session.journey, occurrences)
@@ -569,8 +565,8 @@ class GuidedProductionJourneyService:
         return self._conversations.replace_guidance_journey(
             session.session_id,
             journey=journey,
-            expected_session_revision=expected_session_revision,
-            idempotency_key=idempotency_key,
+            expected_session_revision=session.revision,
+            idempotency_key=f"sync-character-roster:{revision.revision_id}:{session.revision}",
             event_type="journey_character_roster_changed",
             event_payload={
                 "requirement_revision_id": revision.revision_id,
@@ -602,6 +598,53 @@ class GuidedProductionJourneyService:
                     "stage_revision": session.journey.stage_revision,
                 },
             )
+
+    def recover_terminal_targeted_action(
+        self, session: GuidedSessionStateV2
+    ) -> GuidedSessionStateV2:
+        """Old refusals and clarification replies can leave a suspension without a receipt."""
+        action = session.journey.active_action
+        if action is None or action.action_kind != "targeted_authoring":
+            return session
+        turn = self._conversations.get_turn(action.action_id)
+        if (
+            turn.workflow_id != session.workflow_id
+            or turn.turn_kind != "message"
+            or turn.status not in {"failed", "completed"}
+        ):
+            return session
+        receipt_id = self._conversations.targeted_draft_receipt(session.workflow_id, turn.turn_id)
+        return self.finish_targeted_action(
+            session, turn_id=turn.turn_id, source_id=receipt_id or turn.turn_id
+        )
+
+    def finish_targeted_action(
+        self, session: GuidedSessionStateV2, *, turn_id: str, source_id: str
+    ) -> GuidedSessionStateV2:
+        if session.journey.suspended_action is None:
+            return session
+        active = session.journey.active_action
+        if (
+            active is None
+            or active.action_kind != "targeted_authoring"
+            or active.action_id != turn_id
+        ):
+            raise V2PersistenceError(
+                "targeted_authoring_authority_missing",
+                "Direct Draft authoring lost its targeted journey authority.",
+                stage="guided_production_journey_service",
+            )
+        return self.apply_evidence(
+            session.workflow_id,
+            evidence=JourneyEvidenceV2(
+                evidence_id=f"targeted-finish:{source_id}",
+                evidence_kind="targeted_action_finished",
+                source_id=source_id,
+                action_id=turn_id,
+            ),
+            expected_session_revision=session.revision,
+            idempotency_key=f"targeted-finish:{turn_id}",
+        )
 
     def apply_evidence(
         self,

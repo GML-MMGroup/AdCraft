@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import cast
 
 from sqlalchemy import select, update
+from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.persistence.agent_canvas_expert_activity_terminal_publication import (
@@ -133,67 +134,19 @@ class AgentCanvasCapabilitySupersessionRepository:
                             "continuation_lease_stale",
                             "Continuation lease has been superseded or expired.",
                         )
-                    turn_changed = connection.execute(
-                        update(AgentCanvasChatTurnRow)
-                        .where(
-                            AgentCanvasChatTurnRow.turn_id == turn_id,
-                            AgentCanvasChatTurnRow.status.in_(("queued", "running")),
-                        )
-                        .values(
-                            status="superseded",
-                            retryable=False,
-                            operation_stage="superseded",
-                            operation_failure_json=None,
-                            error_code=None,
-                            error_message=None,
-                            updated_at=timestamp,
-                        )
-                    )
-                    if turn_changed.rowcount != 1:
-                        raise _error(
-                            "guided_capability_supersession_conflict",
-                            "Guided capability Turn changed before supersession.",
-                        )
-                    expert = publish_expert_activity_terminal_in_transaction(
+                    expert = self.publish_superseded_turn_in_transaction(
                         connection,
-                        self._events,
-                        turn_id=turn_id,
-                        status="superseded",
-                        now=timestamp,
+                        turn=turn,
+                        continuation_id=continuation_id,
+                        timestamp=timestamp,
+                        publish_continuation=True,
                     )
-                    payload = {
-                        "continuation_id": continuation_id,
-                        "turn_id": turn_id,
-                        "activity_id": expert.activity.activity_id,
-                        "capability_id": expert.activity.capability_id,
-                        "operation": expert.activity.operation,
-                        "status": "superseded",
-                    }
-                    workflow_id = str(delivery["workflow_id"])
-                    conversation_id = str(delivery["conversation_id"])
-                    for event_type in (
-                        "continuation_superseded",
-                        "agent_command_superseded",
-                        "agent_turn_superseded",
-                        "agent_operation_superseded",
-                    ):
-                        self._events.append_in_transaction(
-                            connection,
-                            V2EventInsert(
-                                workflow_id=workflow_id,
-                                conversation_id=conversation_id,
-                                turn_id=turn_id,
-                                event_type=event_type,
-                                transition_key=f"conversation:{turn_id}:{event_type}",
-                                created_at=timestamp,
-                                payload=payload,
-                            ),
-                        )
+                    assert expert is not None
                     connection.commit()
                     return CapabilitySupersessionPublication(
                         continuation_id=continuation_id,
                         turn_id=turn_id,
-                        activity=expert.activity,
+                        activity=expert,
                         changed=True,
                     )
                 except BaseException:
@@ -206,6 +159,76 @@ class AgentCanvasCapabilitySupersessionRepository:
                 "guided_capability_supersession_unavailable",
                 "Guided capability supersession could not be persisted.",
             ) from error
+
+    def publish_superseded_turn_in_transaction(
+        self,
+        connection: Connection,
+        *,
+        turn: RowMapping,
+        continuation_id: str,
+        timestamp: str,
+        publish_continuation: bool,
+    ) -> ExpertActivityV2 | None:
+        """Finish the turn and its expert, if any, after retiring the delivery."""
+        turn_id = str(turn["turn_id"])
+        turn_changed = connection.execute(
+            update(AgentCanvasChatTurnRow)
+            .where(
+                AgentCanvasChatTurnRow.turn_id == turn_id,
+                AgentCanvasChatTurnRow.status.in_(("queued", "running")),
+            )
+            .values(
+                status="superseded",
+                retryable=False,
+                operation_stage="superseded",
+                operation_failure_json=None,
+                error_code=None,
+                error_message=None,
+                updated_at=timestamp,
+            )
+        )
+        if turn_changed.rowcount != 1:
+            raise _error(
+                "guided_capability_supersession_conflict",
+                "Guided capability Turn changed before supersession.",
+            )
+        activity = None
+        payload = {
+            "continuation_id": continuation_id,
+            "turn_id": turn_id,
+            "operation": str(turn["turn_kind"]),
+            "status": "superseded",
+        }
+        if turn["turn_kind"] == "capability":
+            activity = publish_expert_activity_terminal_in_transaction(
+                connection, self._events, turn_id=turn_id, status="superseded", now=timestamp
+            ).activity
+            payload.update(
+                activity_id=activity.activity_id,
+                capability_id=activity.capability_id,
+                operation=activity.operation,
+            )
+        for event_type in (
+            "continuation_superseded",
+            "agent_command_superseded",
+            "agent_turn_superseded",
+            "agent_operation_superseded",
+        ):
+            if event_type == "continuation_superseded" and not publish_continuation:
+                continue
+            self._events.append_in_transaction(
+                connection,
+                V2EventInsert(
+                    workflow_id=str(turn["workflow_id"]),
+                    conversation_id=str(turn["conversation_id"]),
+                    turn_id=turn_id,
+                    event_type=event_type,
+                    transition_key=f"conversation:{turn_id}:{event_type}",
+                    created_at=timestamp,
+                    payload=payload,
+                ),
+            )
+        return activity
 
 
 def _activity(row) -> ExpertActivityV2:

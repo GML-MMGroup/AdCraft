@@ -295,6 +295,7 @@ describe("runtimeEventPolicy", () => {
   it("refreshes canonical guided interaction, document authority, and production-closure projections", () => {
     for (const eventType of [
       "guided_interaction_opened",
+      "guided_interaction_updated",
       "guided_interaction_submitted",
       "guided_interaction_closed",
       "guidance_awaiting_entered",
@@ -304,6 +305,7 @@ describe("runtimeEventPolicy", () => {
       "guided_closure_blocked",
       "guided_production_completed",
     ]) {
+      expect(AGENT_CANVAS_SSE_EVENT_TYPES).toContain(eventType);
       expect(runtimeEventPolicy(event(eventType))).toMatchObject({
         refreshChat: true,
         refreshWorkflow: true,

@@ -254,6 +254,8 @@ logger = logging.getLogger(__name__)
 _turn_lock = Lock()
 _active_turns: set[str] = set()
 
+_TARGETED_DRAFT_MESSAGE = "The exact requested design is now an editable Draft."
+
 
 def _answer_context_from_agent_context(
     context: WorkflowConversationAgentContext,
@@ -1532,6 +1534,7 @@ class AgentConversationService:
             workflows.database,
             EventRepository(workflows.database),
         )
+        self._materializations = materializations
         self._proposal_publication_submission = ProposalPublicationSubmissionService(
             conversations,
             materializations,
@@ -1910,7 +1913,17 @@ class AgentConversationService:
         turn: ChatTurnV2,
     ) -> ChatTurnV2:
         workflow = self._workflows.get_workflow(turn.workflow_id)
+        # The worker may finish while the message is being classified.
+        pending = self._continuation_outbox.get_active_for_workflow(turn.workflow_id)
         existing_session = self._conversations.get_guidance_session_or_none(turn.workflow_id)
+        receipt_id = self._conversations.targeted_draft_receipt(turn.workflow_id, turn_id)
+        if receipt_id is not None and existing_session is not None:
+            self._journey.finish_targeted_action(
+                existing_session, turn_id=turn_id, source_id=receipt_id
+            )
+            return self._complete_turn(turn_id, turn.workflow_id, _TARGETED_DRAFT_MESSAGE)
+        if existing_session is not None and existing_session.journey.suspended_action is not None:
+            existing_session = self._journey.recover_terminal_targeted_action(existing_session)
         validated_refs = validate_media_references(
             workflow, turn.request, resolve_asset_version=self._resolve_asset_version
         )
@@ -2018,12 +2031,10 @@ class AgentConversationService:
             requirements = applied.revision
             requirement_changed = applied.changed
             existing_session = self._conversations.get_guidance_session_or_none(turn.workflow_id)
-            if existing_session is not None and requirement_changed:
-                existing_session = self._journey.sync_character_occurrences(
-                    turn.workflow_id,
-                    expected_session_revision=existing_session.revision,
-                    idempotency_key=f"sync-character-roster:{requirements.revision_id}",
-                )
+        elif intent.mode == "targeted_authoring":
+            # A replacement question may have opened while the classifier was running.
+            existing_session = self._conversations.get_guidance_session_or_none(turn.workflow_id)
+            requirements = self._requirements.get_current_revision(turn.workflow_id)
         if (
             existing_session is not None
             and not isinstance(
@@ -2032,10 +2043,27 @@ class AgentConversationService:
             )
             and intent.response_locale != existing_session.response_locale
         ):
+            existing_session = self._conversations.get_guidance_session(turn.workflow_id)
             existing_session = self._conversations.update_guidance_response_locale(
                 turn.workflow_id,
                 expected_revision=existing_session.revision,
                 response_locale=intent.response_locale,
+            )
+        pending = pending or self._continuation_outbox.get_active_for_workflow(turn.workflow_id)
+        if intent.mode == "guided_production" and (
+            pending is not None
+            or self._conversations.list_active_materialization_capability_ids(turn.workflow_id)
+            or (
+                existing_session is not None
+                and existing_session.actionable_failure is not None
+                and existing_session.interaction is None
+                and self._materializations.recover_interrupted_selection(
+                    turn.workflow_id, expected_session_revision=existing_session.revision
+                )
+            )
+        ):
+            return complete_message(
+                "The current creative step is still processing and will continue automatically."
             )
         if intent.mode == "ordinary_conversation":
             ordinary_intent = intent.ordinary_intent
@@ -2275,22 +2303,6 @@ class AgentConversationService:
                     f"clarification-completed:{turn_id}:requirements:{requirements.revision_id}"
                 ),
             )
-        if (
-            intent.mode == "targeted_authoring"
-            and session.journey.active_action is not None
-            and session.journey.suspended_action is None
-        ):
-            session = self._journey.apply_evidence(
-                turn.workflow_id,
-                evidence=JourneyEvidenceV2(
-                    evidence_id=f"targeted-start:{turn_id}",
-                    evidence_kind="targeted_action_started",
-                    source_id=turn_id,
-                    action_id=turn_id,
-                ),
-                expected_session_revision=session.revision,
-                idempotency_key=f"targeted-start:{turn_id}",
-            )
         if intent.mode == "guided_production" and awaiting_blocks_authoring(
             session.awaiting,
             stage=session.journey.stage,
@@ -2302,22 +2314,6 @@ class AgentConversationService:
         journey_capability = None
         journey_internal_checkpoint = False
         if intent.mode == "guided_production":
-            active_capabilities = tuple(
-                dict.fromkeys(
-                    (
-                        *self._continuation_outbox.list_nonterminal_capability_ids(
-                            turn.workflow_id
-                        ),
-                        *self._conversations.list_active_materialization_capability_ids(
-                            turn.workflow_id
-                        ),
-                    )
-                )
-            )
-            if active_capabilities:
-                return complete_message(
-                    "The current creative step is still processing and will continue automatically."
-                )
             if session.journey.stage_status == "failed" and self._recover_failed_prompt_preparation(
                 turn.workflow_id,
                 stage=session.journey.stage,
@@ -2348,9 +2344,7 @@ class AgentConversationService:
                 ParentDerivedMaterializationCoordinator(
                     workflows=self._workflows,
                     conversations=self._conversations,
-                    materializations=AgentCanvasMaterializationRepository(
-                        self._workflows.database, self._conversations.events
-                    ),
+                    materializations=self._materializations,
                 ).queue_character_turnaround(session, turn_id=turn_id, lease_guard=lambda: None)
                 is not None
             ):
@@ -2444,6 +2438,7 @@ class AgentConversationService:
             assemble_capability_policy_context(
                 workflow=workflow,
                 session=session,
+                direct_authoring=intent.mode == "targeted_authoring",
                 is_new_guided_production=(
                     existing_session is None and intent.mode == "guided_production"
                 ),
@@ -2562,6 +2557,13 @@ class AgentConversationService:
         if intent.mode == "targeted_authoring":
             return self._apply_targeted_authoring_command(
                 turn=turn,
+                suspend_at_revision=(
+                    session.revision
+                    if pending is None
+                    and session.journey.active_action is not None
+                    and session.journey.suspended_action is None
+                    else None
+                ),
                 capability_id=command.command.capability_id,
                 objective=command.command.objective or intent.objective,
                 reference_plan=reference_plan,
@@ -2665,6 +2667,7 @@ class AgentConversationService:
         self,
         *,
         turn: ChatTurnV2,
+        suspend_at_revision: int | None,
         capability_id: CapabilityIdV1,
         objective: str,
         reference_plan: CapabilityReferencePlanV1,
@@ -2728,7 +2731,7 @@ class AgentConversationService:
                 }
             )
         envelope = AgentActionEnvelopeV2(
-            assistant_message="The exact requested design is now an editable Draft.",
+            assistant_message=_TARGETED_DRAFT_MESSAGE,
             command_plan=AgentCommandPlanDraftV2.model_validate(
                 {
                     "operations": operations,
@@ -2757,35 +2760,36 @@ class AgentConversationService:
                 ),
             ),
         )
-        submission = self._command_service.submit(
-            plan=plan,
-            idempotency_key=f"targeted-authoring:{turn.turn_id}",
-        )
-        if submission.receipt is None:
-            raise V2PersistenceError(
-                "targeted_authoring_confirmation_unexpected",
-                "Direct Draft authoring unexpectedly requires confirmation.",
-                stage="agent_conversation_service",
-            )
-        current_session = self._conversations.get_guidance_session(turn.workflow_id)
-        if current_session.journey.suspended_action is not None:
-            active_action = current_session.journey.active_action
-            if active_action is None:
-                raise V2PersistenceError(
-                    "targeted_authoring_authority_missing",
-                    "Direct Draft authoring lost its targeted journey authority.",
-                    stage="agent_conversation_service",
-                )
+        if suspend_at_revision is not None:
             self._journey.apply_evidence(
                 turn.workflow_id,
                 evidence=JourneyEvidenceV2(
-                    evidence_id=f"targeted-finish:{submission.receipt.receipt_id}",
-                    evidence_kind="targeted_action_completed",
-                    source_id=submission.receipt.receipt_id,
-                    action_id=active_action.action_id,
+                    evidence_id=f"targeted-start:{turn.turn_id}",
+                    evidence_kind="targeted_action_started",
+                    source_id=turn.turn_id,
+                    action_id=turn.turn_id,
                 ),
-                expected_session_revision=current_session.revision,
-                idempotency_key=f"targeted-finish:{turn.turn_id}",
+                expected_session_revision=suspend_at_revision,
+                idempotency_key=f"targeted-start:{turn.turn_id}",
+            )
+        source_id = turn.turn_id
+        try:
+            submission = self._command_service.submit(
+                plan=plan,
+                idempotency_key=f"targeted-authoring:{turn.turn_id}",
+            )
+            if submission.receipt is None:
+                raise V2PersistenceError(
+                    "targeted_authoring_confirmation_unexpected",
+                    "Direct Draft authoring unexpectedly requires confirmation.",
+                    stage="agent_conversation_service",
+                )
+            source_id = submission.receipt.receipt_id
+        finally:
+            self._journey.finish_targeted_action(
+                self._conversations.get_guidance_session(turn.workflow_id),
+                turn_id=turn.turn_id,
+                source_id=source_id,
             )
         return self._complete_turn(
             turn.turn_id,

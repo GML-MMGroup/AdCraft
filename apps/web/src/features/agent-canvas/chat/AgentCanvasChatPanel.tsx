@@ -37,6 +37,7 @@ import type {
   ChatCommandPlanCardV2,
   ChatCapabilityActivityV2,
   ChatProposalCardV2,
+  ChatTimelineItemV2,
   CapabilityProposalOptionV2,
   GuidanceSessionActionV2,
   GuidedSessionStateV2,
@@ -175,8 +176,21 @@ export function TimelineHydrationSkeleton({
 export { GuidanceSessionProgress } from "./GuidanceSessionProgress.tsx";
 export { CapabilityActivityRow } from "./CapabilityActivitySection.tsx";
 
-function interactionRevisionKey(interaction: GuidedInteractionV1): string {
-  return JSON.stringify([interaction.workflow_id, interaction.interaction_id, interaction.revision]);
+function interactionDraftKey(interaction: GuidedInteractionV1, items: ChatTimelineItemV2[]): string {
+  const { content } = interaction;
+  let proposalRevision: number | undefined;
+  if (content.content_kind === "concept_choice" && content.proposal_id) {
+    for (const item of items) {
+      const proposal = item.item_type === "proposal" ? item.proposal : item.item_type === "proposal_pointer" ? item : null;
+      if (proposal?.proposal_id !== content.proposal_id) continue;
+      proposalRevision = proposal.proposal_revision;
+      break;
+    }
+  }
+  // A side task can rebase the submission revisions without changing the question.
+  const question = "expected_guidance_revision" in content
+    ? { ...content, expected_guidance_revision: undefined } : content;
+  return JSON.stringify([interaction.workflow_id, interaction.interaction_id, proposalRevision, question]);
 }
 
 export function AgentCanvasChatPanel({
@@ -312,7 +326,9 @@ export function AgentCanvasChatPanel({
     && shouldRenderStandaloneInteraction(chat.state.guidedInteraction, brandDecisions)
     ? chat.state.guidedInteraction
     : null;
-  const shownInteractionKey = standaloneGuidedInteraction ? interactionRevisionKey(standaloneGuidedInteraction) : null;
+  const shownInteractionKey = useMemo(() => (
+    standaloneGuidedInteraction ? interactionDraftKey(standaloneGuidedInteraction, chat.state.items) : null
+  ), [standaloneGuidedInteraction, chat.state.items]);
   const shownInteractionKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (shownInteractionKey === shownInteractionKeyRef.current) return;
@@ -342,7 +358,7 @@ export function AgentCanvasChatPanel({
     : null;
   const mentions = useMediaMentions({
     workflow, onWorkflowRefresh, textarea: composerTextareaRef, dropRef: composerDropRef,
-    guidedKey: conceptInteraction ? interactionRevisionKey(conceptInteraction) : undefined,
+    guidedKey: conceptInteraction ? shownInteractionKey ?? undefined : undefined,
     disabled: Boolean(conceptInteraction) || chat.state.sending, collapsed,
   });
   const { context: composerContext, open: mentionOpen } = mentions;
@@ -360,7 +376,6 @@ export function AgentCanvasChatPanel({
     || conceptContent.capability_id === "brand_creative-route"
     || (conceptContent.options.length === 3 && !isBrandCustomInputCard(conceptInteraction))
   );
-  const conceptActionId = conceptContent?.action_id ?? null;
   const currentInteractionSubmitted = Boolean(shownInteractionKey && shownInteractionKey === submittedInteractionKey);
   const conceptInteractionPending = Boolean(
     conceptInteraction
@@ -709,17 +724,12 @@ export function AgentCanvasChatPanel({
   });
   useEffect(() => {
     setSelectedConceptOptionId(null);
-  }, [
-    chat.state.brandCardLocked,
-    conceptActionId,
-    conceptInteraction?.interaction_id,
-    conceptInteraction?.revision,
-  ]);
+  }, [chat.state.brandCardLocked, shownInteractionKey]);
 
   useEffect(() => {
     if (!submittedInteractionKey) return;
     const interaction = chat.state.guidedInteraction;
-    if (!interaction || interactionRevisionKey(interaction) !== submittedInteractionKey) {
+    if (!interaction || shownInteractionKey !== submittedInteractionKey) {
       optimisticInteractionSubmitSeqRef.current = null;
       setSubmittedInteractionKey(null);
       return;
@@ -736,14 +746,14 @@ export function AgentCanvasChatPanel({
       setSubmittedInteractionKey(null);
       setInteractionDockCollapsed(false);
     }
-  }, [chat.state.guidedInteraction, chatEvents, submittedInteractionKey, workflow.workflow_id]);
+  }, [chat.state.guidedInteraction, chatEvents, shownInteractionKey, submittedInteractionKey, workflow.workflow_id]);
 
   async function submitGuidedInteraction(
     interaction: NonNullable<typeof standaloneGuidedInteraction>,
     request: Parameters<typeof chat.actions.submitGuidedInteraction>[1],
   ) {
-    const submissionKey = interactionRevisionKey(interaction);
-    if (submittedInteractionKey === submissionKey) return false;
+    const submissionKey = shownInteractionKey;
+    if (!submissionKey || submittedInteractionKey === submissionKey) return false;
     if (interaction.content.content_kind === "concept_choice"
       && ["brand_skill-stack", "brand_skill-stack-early"].includes(interaction.content.capability_id)
       && request.submission_kind === "concept_choice"
@@ -864,7 +874,7 @@ export function AgentCanvasChatPanel({
       mentions.close();
       const accepted = await submitGuidedInteraction(conceptInteraction, request);
       if (!accepted) {
-        if (shownInteractionKeyRef.current === interactionRevisionKey(conceptInteraction)) {
+        if (shownInteractionKeyRef.current === shownInteractionKey) {
           mentions.setDraft(current => current.text ? current : mentions.draft);
         }
         if (optimisticProposalId) {
@@ -877,7 +887,7 @@ export function AgentCanvasChatPanel({
         }
         return;
       }
-      if (shownInteractionKeyRef.current !== interactionRevisionKey(conceptInteraction)) return;
+      if (shownInteractionKeyRef.current !== shownInteractionKey) return;
       setSelectedConceptOptionId(null);
       return;
     }
@@ -930,7 +940,7 @@ export function AgentCanvasChatPanel({
   }
 
   function renderStandaloneGuidedInteractionCard(questionTitle?: string) {
-    if (!standaloneGuidedInteraction || currentInteractionOptimisticallyDismissed) return null;
+    if (!standaloneGuidedInteraction) return null;
     const conceptContent = standaloneGuidedInteraction.content.content_kind === "concept_choice"
       ? standaloneGuidedInteraction.content
       : null;
@@ -950,7 +960,7 @@ export function AgentCanvasChatPanel({
     const card = (
       <GuidedInteractionCard
         questionTitle={questionTitle}
-        key={standaloneGuidedInteraction.interaction_id}
+        key={shownInteractionKey}
         interaction={standaloneGuidedInteraction}
         conceptRoleName={conceptProposal?.proposal.capability_display_name ?? null}
         treatmentSubstep={treatmentSubstep}
@@ -1158,6 +1168,8 @@ export function AgentCanvasChatPanel({
         {options.proposalActivity ? renderTimelineItem(options.proposalActivity, null, { compactCapability: true }) : null}
         {(!embedChoice || item.proposal.materialization || chat.state.proposalIssues[item.proposal.proposal_id]) && <ProposalCard
           card={item}
+          deferred={session?.topics.some(topic => topic.status === "deferred"
+            && topic.source_proposal_id === item.proposal.proposal_id)}
           pending={chat.state.actingProposalId === item.proposal.proposal_id}
           compact={options.compactCapability}
           retryingMaterialization={Boolean(
@@ -1208,7 +1220,7 @@ export function AgentCanvasChatPanel({
           optimisticInteractionSubmitSeqRef.current = chatEvents.reduce(
             (latest, event) => Math.max(latest, event.seq), -1,
           );
-          setSubmittedInteractionKey(interactionRevisionKey(conceptInteraction));
+          setSubmittedInteractionKey(shownInteractionKey);
           setInteractionDockCollapsed(true);
         }
         setBrandConfirmation({
@@ -1477,10 +1489,10 @@ export function AgentCanvasChatPanel({
             <ChevronUpIcon />
           </button>
         ) : null}
-        {/* Collapsing hides the card instead of unmounting it so drafts and scroll position survive. */}
-        {standaloneGuidedInteraction && !inlineChoice && !inlineBrandForm && !currentInteractionOptimisticallyDismissed && !waitingForInteraction ? (
+        {/* Keep the draft mounted while collapsed or waiting for submission to be accepted. */}
+        {standaloneGuidedInteraction && !inlineChoice && !inlineBrandForm && !waitingForInteraction ? (
           <div
-            hidden={interactionDockCollapsed}
+            hidden={interactionDockCollapsed || currentInteractionOptimisticallyDismissed}
             className={`agent-chat__current-interaction agent-chat__current-interaction--overlay${isBrandCustomInputCard(standaloneGuidedInteraction) ? ` agent-chat__current-interaction--brand-custom-input${standaloneGuidedInteraction.content.content_kind === "concept_choice" && standaloneGuidedInteraction.content.options.length > 3 ? " agent-chat__current-interaction--brand-custom-input-expanded" : ""}` : ""}`}
             aria-live="polite"
           >
@@ -1971,6 +1983,7 @@ export function ActionReceiptCard({
 
 export function ProposalCard({
   card,
+  deferred = false,
   pending,
   onSelect,
   onRevise,
@@ -1983,6 +1996,7 @@ export function ProposalCard({
   compact = false,
 }: {
   card: ChatProposalCardV2;
+  deferred?: boolean;
   pending: boolean;
   onSelect?: (
     proposalId: string,
@@ -2098,6 +2112,7 @@ export function ProposalCard({
           />
         )}
       </header> : null}
+      {readOnly && (deferred || isSuperseded) ? <small>{t(deferred ? "Deferred" : "Superseded")}</small> : null}
       {readOnly ? (
         <HistoricalProposalOptions
           options={displayOptions}

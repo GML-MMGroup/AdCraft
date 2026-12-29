@@ -2713,6 +2713,7 @@ export interface ChatProposalCardV2 {
 export interface ChatProposalPointerV2 {
   item_type: "proposal_pointer";
   proposal_id: string;
+  proposal_revision?: number;
   /** Available from the timeline before proposal detail finishes loading. */
   question?: string;
   sequence: number;

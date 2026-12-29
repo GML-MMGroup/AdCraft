@@ -33,6 +33,7 @@ def assemble_capability_policy_context(
     targeted_capability: CapabilityIdV1 | None = None,
     journey_capability: CapabilityIdV1 | None = None,
     is_new_guided_production: bool = False,
+    direct_authoring: bool = False,
 ) -> CapabilityPolicyContextV1:
     """Derive policy facts from canonical Nodes, session decisions, and topics."""
 
@@ -41,6 +42,12 @@ def assemble_capability_policy_context(
             _ROLE_CAPABILITIES[node.creative_role]
             for node in workflow.nodes
             if node.creative_role in _ROLE_CAPABILITIES
+            and not (
+                direct_authoring
+                and node.status == "draft"
+                and node.parameters.get("direct_authoring") is True
+                and node.parameters.get("capability_id") == targeted_capability
+            )
         )
     )
     requirements = derive_capability_requirement_facts(session.element_decisions)

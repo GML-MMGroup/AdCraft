@@ -48,11 +48,10 @@ from app.schemas.agent_canvas_ad_media import (
 )
 from app.schemas.agent_canvas_production_journey import JourneyStageV2
 from app.services.agent_canvas_production_journey import GuidedProductionJourneyPolicyService
+from app.services.agent_canvas_proposal_publication import ProposalPublicationSuperseded
 from app.schemas.agent_canvas_role_prompt_preparation import is_user_edited_prompt
 from app.schemas.agent_canvas_storyboard_sequences import (
     StoryboardSegmentMaterializationDraftV2,
-    StoryboardSequenceAuthorityPlanV2,
-    StoryboardSequenceWindowV2,
     StoryboardSequenceRowDraftV2,
 )
 from app.schemas.agent_canvas_materialization import (
@@ -110,6 +109,7 @@ from app.services.agent_canvas_production_journey_reducer import (
 )
 from app.services.agent_canvas_storyboard_sequences import (
     StoryboardSequenceAuthoringService,
+    is_storyboard_timing_seed,
     timing_seed_segments,
 )
 from app.services.agent_canvas_capability_draft_bundle import (
@@ -226,7 +226,7 @@ class CapabilityMaterializationPublicationService:
     def publish(
         self,
         envelope: ProposalApplicationEnvelopeV1,
-        result: BaseModel,
+        result: BaseModel | None,
         lease_guard: Callable[[], None],
     ) -> str | None:
         recovered = self.resume_committed(envelope, lease_guard)
@@ -240,21 +240,20 @@ class CapabilityMaterializationPublicationService:
             workflows=self._workflows,
             asset_resolver=self._asset_resolver,
         )
-        materialization_context = (
-            result
-            if isinstance(result, CapabilityMaterializationContextV1)
-            else materialization_context_from_state(
-                envelope,
-                conversations=self._conversations,
-                workflows=self._workflows,
-                asset_resolver=self._asset_resolver,
-            )
+        # Read the revision before assembling current facts. A concurrent edit
+        # then invalidates the whole plan at commit, including its prompt context.
+        session = self._conversations.get_guidance_session(envelope.workflow_id)
+        materialization_context = materialization_context_from_state(
+            envelope,
+            conversations=self._conversations,
+            workflows=self._workflows,
+            asset_resolver=self._asset_resolver,
         )
-        if isinstance(result, CapabilityMaterializationContextV1):
+        if result is None:
             normalization: MaterializationNormalizationV1 | CapabilityMaterializationContextV1 = (
-                self._storyboard_normalization(envelope, result)
+                self._storyboard_normalization(envelope, materialization_context)
                 if envelope.capability_id == "storyboard_design"
-                else result
+                else materialization_context
             )
         elif isinstance(result, MaterializationNormalizationV1):
             normalization = result
@@ -265,7 +264,6 @@ class CapabilityMaterializationPublicationService:
                 context=materialization_context,
             )
 
-        session = self._conversations.get_guidance_session(envelope.workflow_id)
         authority_documents: tuple[MaterializationDocumentWriteV1, ...] = ()
         if isinstance(normalization, MaterializationNormalizationV1):
             normalization, authority_documents = self._prepare_storyboard(
@@ -273,6 +271,7 @@ class CapabilityMaterializationPublicationService:
                 normalization,
                 materialization_context,
                 session.session_id,
+                session_revision=session.revision,
                 lease_guard=lease_guard,
             )
         authority_documents += self._prepare_guided_document_stage(
@@ -390,6 +389,20 @@ class CapabilityMaterializationPublicationService:
         try:
             outcome = self._commit_service.commit(plan)
         except Exception as error:
+            if (
+                result is None
+                and session.active_proposal_id == envelope.proposal_id
+                and isinstance(error, V2PersistenceError)
+                and (
+                    error.code == "guidance_revision_conflict"
+                    or (
+                        error.code == "proposal_revision_conflict"
+                        and self._workflows.get_workflow(envelope.workflow_id).revision
+                        != workflow.revision
+                    )
+                )
+            ):
+                raise ProposalPublicationSuperseded from error
             if envelope.capability_id != "character_design":
                 raise
             raise V2PersistenceError(
@@ -1519,6 +1532,7 @@ class CapabilityMaterializationPublicationService:
         context: CapabilityMaterializationContextV1,
         session_id: str,
         *,
+        session_revision: int,
         lease_guard: Callable[[], None] | None = None,
     ) -> tuple[MaterializationNormalizationV1, tuple[MaterializationDocumentWriteV1, ...]]:
         if (
@@ -1537,6 +1551,9 @@ class CapabilityMaterializationPublicationService:
         )
 
         def request_identity(suffix: str, contract_name: str) -> str:
+            # Preserve existing run identities unless the accepted brief has changed.
+            if session_revision > envelope.expected_session_revision + 1:
+                suffix = f"{suffix}:revision:{session_revision}"
             return storyboard_authoring_request_identity(
                 self._workflows.database,
                 request_identity=f"{envelope.materialization_id}:{suffix}",
@@ -1557,11 +1574,10 @@ class CapabilityMaterializationPublicationService:
                     stage="capability_materialization_publication",
                 )
             content = current.content
-            self._duration_authority.validate_plan(requirement, content)
-            if _requires_storyboard_outline(content):
+            if is_storyboard_timing_seed(content):
                 authority_plan = self._duration_authority.plan_sequences(
                     requirement,
-                    aspect_ratio=content.global_parameters.aspect_ratio,
+                    aspect_ratio=context.explicit_constraints.get("aspect_ratio", "16:9"),
                 )
                 outline_context = context.model_copy(
                     update={
@@ -1584,6 +1600,8 @@ class CapabilityMaterializationPublicationService:
                 )
                 content = content.model_copy(
                     update={
+                        "requirement_revision_id": requirement.revision_id,
+                        "requirement_revision_no": requirement.revision_no,
                         "global_parameters": outlined.global_parameters,
                         "segments": outlined.segments,
                         "segment_materializations": tuple(
@@ -1597,6 +1615,7 @@ class CapabilityMaterializationPublicationService:
                         ),
                     }
                 )
+            self._duration_authority.validate_plan(requirement, content)
             document_id = current.document_id
             document_revision = current.revision
         else:
@@ -1658,6 +1677,11 @@ class CapabilityMaterializationPublicationService:
         def publish_progress() -> None:
             if lease_guard is not None:
                 lease_guard()
+            if (
+                self._conversations.get_guidance_session(envelope.workflow_id).revision
+                != session_revision
+            ):
+                raise ProposalPublicationSuperseded
             progress.publish(
                 envelope,
                 attempt_no=attempt_no,
@@ -2285,34 +2309,6 @@ def _first_storyboard_sequence(content: StoryboardProductionPlanContentV3):
             stage="capability_materialization_publication",
         )
     return sequence
-
-
-def _requires_storyboard_outline(content: StoryboardProductionPlanContentV3) -> bool:
-    """Recognize only the bounded engine seed, never user-authored narrative."""
-
-    if (
-        content.rows
-        or content.planned_nodes
-        or content.visual_anchor is not None
-        or content.excluded_media
-        or any(item.status != "pending" for item in content.segment_materializations)
-    ):
-        return False
-    expected = timing_seed_segments(
-        StoryboardSequenceAuthorityPlanV2(
-            aspect_ratio=content.global_parameters.aspect_ratio,
-            total_duration_seconds=content.global_parameters.total_duration_seconds,
-            windows=tuple(
-                StoryboardSequenceWindowV2(
-                    order=segment.order,
-                    start_seconds=segment.start_seconds,
-                    end_seconds=segment.end_seconds,
-                )
-                for segment in content.segments
-            ),
-        )
-    )
-    return content.segments == expected
 
 
 def _existing_segment_draft(

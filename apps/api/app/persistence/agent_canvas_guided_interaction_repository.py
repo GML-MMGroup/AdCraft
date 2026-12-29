@@ -2864,9 +2864,21 @@ class AgentCanvasGuidedInteractionRepository:
 def project_guided_interaction(
     connection: Connection, row: Mapping[str, object]
 ) -> GuidedInteractionV1:
-    """Refresh only scoped open-review admission; never rewrite its frozen source facts."""
+    """Project open question admission without rewriting its frozen source facts."""
 
     interaction = guided_interaction_from_row(row)
+    if (
+        interaction.status == "open"
+        and isinstance(
+            interaction.content, (GuidedProductSourceQuestionV1, GuidedReferenceSourceQuestionV1)
+        )
+        and interaction.content.expected_guidance_revision < interaction.expected_session_revision
+    ):
+        # Older rebases updated only the row. Both tokens describe that same persisted revision.
+        content = interaction.content.model_copy(
+            update={"expected_guidance_revision": interaction.expected_session_revision}
+        )
+        return interaction.model_copy(update={"content": content})
     if interaction.kind != "media_review" or interaction.status != "open":
         return interaction
     awaiting = _awaiting_for_workflow(

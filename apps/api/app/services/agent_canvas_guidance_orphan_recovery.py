@@ -16,6 +16,10 @@ from app.persistence.agent_canvas_guided_interaction_repository import (
 from app.persistence.agent_canvas_conversation_repository import AgentCanvasConversationRepository
 from app.services.agent_canvas_next_action_dispatch import NextActionDispatchService
 from app.services.agent_canvas_production_journey import GuidedProductionJourneyPolicyService
+from app.services.agent_canvas_production_journey_orchestration import (
+    GuidedProductionJourneyService,
+)
+from app.schemas.agent_canvas_creative_session import GuidedSessionStateV2
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.schemas.v2_persistence import V2EventInsert
@@ -46,6 +50,36 @@ class GuidanceOrphanRecoveryService:
         self._events = events
         self._conversations = AgentCanvasConversationRepository(interactions.database, events)
         self._next_action_dispatch = NextActionDispatchService(interactions.database, events)
+
+    def recover_open_question(self, session: GuidedSessionStateV2) -> GuidedSessionStateV2:
+        """Repair interrupted drafts and legacy requirements edits on a client refresh."""
+
+        if session.status != "active" or session.interaction is None:
+            return session
+        workflow_id = session.workflow_id
+        if session.journey.suspended_action is not None:
+            return GuidedProductionJourneyService(
+                self._conversations
+            ).recover_terminal_targeted_action(session)
+        if (
+            session.active_proposal_id is not None
+            and session.awaiting is not None
+            and session.awaiting.kind == "concept_selection"
+            and (
+                session.interaction.expected_session_revision != session.revision
+                or session.interaction.revision > 1
+            )
+            and self._conversations.get_private_proposal(session.active_proposal_id).availability
+            == "superseded"
+        ):
+            self._conversations.refresh_guided_step(workflow_id)
+            return self._conversations.get_guidance_session(workflow_id)
+        # Older busy replies could record characters only in the ledger.
+        if session.interaction.kind != "media_review":
+            return GuidedProductionJourneyService(self._conversations).sync_character_occurrences(
+                session
+            )
+        return session
 
     def recover_promised_progress(
         self,

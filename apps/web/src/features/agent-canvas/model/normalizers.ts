@@ -4286,6 +4286,7 @@ export function normalizeAgentCanvasChatTimelineV2(
         return [{
           item_type: "proposal_pointer",
           proposal_id: proposalId,
+          ...(typeof entry.metadata.proposal_revision === "number" ? { proposal_revision: entry.metadata.proposal_revision } : {}),
           ...(question ? { question } : {}),
           sequence: entry.sequence_no,
           created_at: entry.created_at,

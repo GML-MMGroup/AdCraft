@@ -455,7 +455,7 @@ class AgentCanvasCapabilityProposalRepository:
                             updated_at=timestamp,
                         )
                     )
-                elif source_proposal_id is not None:
+                elif source_proposal_id is not None or topic["status"] == "proposed":
                     connection.execute(
                         update(AgentCanvasGuidanceTopicRow)
                         .where(

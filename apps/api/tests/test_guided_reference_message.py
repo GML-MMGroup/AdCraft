@@ -1,8 +1,9 @@
 """The recovery message reflects the accepted reference choice."""
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from chat_media_helpers import canvas as canvas
@@ -19,11 +20,12 @@ from app.schemas.agent_canvas_creative_session import CreativeGoalV2
 from app.services.agent_canvas_materialization_publication import (
     CapabilityMaterializationPublicationService,
 )
+from test_agent_canvas_guided_interaction_recovery import edit_requirements
 from test_agent_canvas_guided_product_probe_api import png_bytes
 
 
-@pytest.mark.parametrize("skip", [True, False])
-def test_reference_choice_message(canvas, monkeypatch, skip):
+@pytest.mark.parametrize("skip, edited", [(True, False), (False, False), (True, True)])
+def test_reference_choice_message(canvas, monkeypatch, skip, edited):
     client, runtime, workflow_id, _ = canvas
     monkeypatch.setattr(runtime.continuation_worker, "_runtime_ready", None)
     conversations = runtime.conversation_repository
@@ -92,12 +94,18 @@ def test_reference_choice_message(canvas, monkeypatch, skip):
             idempotency_key="lake",
         )
         request.update(asset_id=asset.asset_id, asset_version_id=asset.version_id)
-    response = client.post(
-        interaction.submit_path, json=request, headers={"Idempotency-Key": "choice"}
-    )
+    with patch.object(runtime.continuation_worker, "run_once") if edited else nullcontext():
+        response = client.post(
+            interaction.submit_path, json=request, headers={"Idempotency-Key": "choice"}
+        )
     assert response.status_code == 202, response.text
+    if edited:
+        edit_requirements(client, f"/api/v2/workflows/{workflow_id}")
+        runtime.continuation_worker.run_once()
     resume.assert_called_once()
     timeline = client.get(f"/api/v2/workflows/{workflow_id}/chat/timeline").json()
+    for delivery in timeline["continuations"]:
+        assert delivery["status"] != "failed", delivery["last_error_code"]
     item = [i for i in timeline["presentation_items"] if i["entry_type"] == "message"][-1]
     assert ("skipped" in item["content"]) == skip, item["content"]
     assert ("applied" in item["content"]) != skip

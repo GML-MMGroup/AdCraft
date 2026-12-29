@@ -410,10 +410,11 @@ describe("Agent Conversation Shell v2", () => {
 
     expect(screen.queryByRole("button", { name: "Submit answers" })).toBeNull();
     expect(screen.queryByRole("status", { name: "Guided interaction submitted" })).toBeNull();
-    expect(document.querySelector(".agent-chat__current-interaction--overlay")).toBeNull();
+    expect(document.querySelector(".agent-chat__current-interaction--overlay[hidden]")).toBeTruthy();
 
     finish(false);
     await waitFor(() => expect(screen.getByRole("button", { name: "Submit answers" })).toBeTruthy());
+    expect(screen.getByRole("radio", { name: /30 seconds/, checked: true })).toBeTruthy();
   });
 
   it("keeps the interaction hidden after acceptance until the authoritative interaction closes", async () => {
@@ -428,7 +429,7 @@ describe("Agent Conversation Shell v2", () => {
     fireEvent.click(screen.getByRole("button", { name: "Submit answers" }));
     finish(true);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Submit answers" })).toBeNull());
-    expect(document.querySelector(".agent-chat__current-interaction--overlay")).toBeNull();
+    expect(document.querySelector(".agent-chat__current-interaction--overlay[hidden]")).toBeTruthy();
 
     fixture.chat.state.guidedInteraction = null;
     view.rerender(
@@ -440,6 +441,7 @@ describe("Agent Conversation Shell v2", () => {
       />,
     );
     expect(screen.queryByRole("status", { name: "Guided interaction submitted" })).toBeNull();
+    expect(document.querySelector(".agent-chat__current-interaction--overlay")).toBeNull();
   });
 
   it("restores the interaction when a later materialization failure event arrives", async () => {
@@ -450,7 +452,7 @@ describe("Agent Conversation Shell v2", () => {
     fireEvent.click(screen.getByRole("radio", { name: /30 seconds/ }));
     fireEvent.click(screen.getByRole("button", { name: "Submit answers" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Submit answers" })).toBeNull());
-    expect(document.querySelector(".agent-chat__current-interaction--overlay")).toBeNull();
+    expect(document.querySelector(".agent-chat__current-interaction--overlay[hidden]")).toBeTruthy();
 
     const failedEvent = {
       workflow_id: "workflow-1",
@@ -469,6 +471,7 @@ describe("Agent Conversation Shell v2", () => {
     );
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Submit answers" })).toBeTruthy());
+    expect(screen.getByRole("radio", { name: /30 seconds/, checked: true })).toBeTruthy();
   });
 
   it("clears a sent draft immediately, restores it on failure and consumes context only after acceptance", async () => {
