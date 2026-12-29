@@ -2578,6 +2578,8 @@ export interface CapabilityProposalOptionV2 {
   option_id: string;
   title: string;
   public_summary: string;
+  creative_method_id?: string;
+  creative_method_version?: string;
   /** Backend public projections may omit this private field; normalizers fill it with []. */
   key_decisions: string[];
 }

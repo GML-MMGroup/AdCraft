@@ -3207,7 +3207,9 @@ function normalizeCapabilityProposalOptionV2(
   path: string,
 ): CapabilityProposalOptionV2 {
   const record = expectRecord(value, path);
-  forbidUnknownFields(record, ["option_id", "title", "public_summary", "key_decisions"], path);
+  forbidUnknownFields(record, [
+    "option_id", "title", "public_summary", "key_decisions", "creative_method_id", "creative_method_version",
+  ], path);
   const keyDecisions = record.key_decisions === undefined
     ? []
     : expectArray(record.key_decisions, `${path}.key_decisions`).map((item, index) => (
@@ -3220,6 +3222,8 @@ function normalizeCapabilityProposalOptionV2(
     option_id: expectNonEmptyString(record.option_id, `${path}.option_id`),
     title: expectNonEmptyString(record.title, `${path}.title`),
     public_summary: expectNonEmptyString(record.public_summary, `${path}.public_summary`),
+    creative_method_id: optionalString(record.creative_method_id, `${path}.creative_method_id`),
+    creative_method_version: optionalString(record.creative_method_version, `${path}.creative_method_version`),
     key_decisions: keyDecisions,
   };
 }

@@ -1043,6 +1043,8 @@ describe("Agent Canvas normalizers", () => {
       capability_display_name: "World Setting Designer",
       options: [{
         option_id: "option_59d7f6dce6bb15c9ba2b8ff9e49ef022",
+        creative_method_id: "absence-reveal",
+        creative_method_version: "1.0.0",
         title: "Warm family routine",
         public_summary: "A bright modern home shaped by calm morning and evening routines.",
       }, {
@@ -1070,6 +1072,10 @@ describe("Agent Canvas normalizers", () => {
     });
 
     expect(proposal.options).toHaveLength(3);
+    expect(proposal.options[0]).toMatchObject({
+      creative_method_id: "absence-reveal",
+      creative_method_version: "1.0.0",
+    });
     expect(proposal.options.every((option) => option.key_decisions.length === 0)).toBe(true);
   });
 
