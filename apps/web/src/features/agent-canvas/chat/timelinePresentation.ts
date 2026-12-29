@@ -4,6 +4,8 @@ import type {
 } from "../../../types-v2.ts";
 
 type PresentationMessageKey =
+  | "action.reference_skipped"
+  | "action.reference_applied"
   | "concept_proposal.review"
   | "planning_progress.next_action"
   | "storyboard.authoring_progress"
@@ -22,6 +24,8 @@ type PresentationTemplate = (
 ) => string | null;
 
 const EN_MESSAGES: Record<PresentationMessageKey, PresentationTemplate> = {
+  "action.reference_skipped": () => "You skipped the reference. Authoring has resumed.",
+  "action.reference_applied": () => "The selected reference is applied and authoring has resumed.",
   "concept_proposal.review": (args) => {
     const count = positiveIntegerArgument(args, "option_count");
     return count === null ? null : `Review ${count} option${count === 1 ? "" : "s"}.`;
@@ -43,6 +47,8 @@ const EN_MESSAGES: Record<PresentationMessageKey, PresentationTemplate> = {
 };
 
 const ZH_MESSAGES: Record<PresentationMessageKey, PresentationTemplate> = {
+  "action.reference_skipped": () => "你已跳过参考素材，创作已继续。",
+  "action.reference_applied": () => "已应用所选参考素材，创作已继续。",
   "concept_proposal.review": (args) => {
     const count = positiveIntegerArgument(args, "option_count");
     return count === null ? null : `请查看 ${count} 个方案。`;

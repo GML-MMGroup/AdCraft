@@ -52,6 +52,7 @@ from app.persistence.models import (
     AgentCanvasActionReceiptRow,
     AgentCanvasChatEntryRow,
     AgentCanvasChatTurnRow,
+    AgentCanvasGuidedInteractionSubmissionRow,
     AgentCanvasContinuationOutboxRow,
     AgentCanvasCreativeMemoryRow,
     AgentCanvasConceptOptionRow,
@@ -4065,6 +4066,21 @@ class AgentCanvasConversationRepository:
             raise _error(
                 "agent_conversation_unavailable", "Conversation storage failed."
             ) from error
+
+    def reference_action_for_turn(self, workflow_id: str, turn_id: str) -> str | None:
+        # The continuation retains the original interaction ID across worker retries.
+        interaction_id = self.get_retry_snapshot(turn_id).get("logical_action_id")
+        submission = AgentCanvasGuidedInteractionSubmissionRow
+        with self._database.engine.connect() as connection:
+            return connection.execute(
+                select(func.json_extract(submission.request_json, "$.action")).where(
+                    submission.workflow_id == workflow_id,
+                    submission.interaction_id == interaction_id,
+                    func.json_extract(submission.request_json, "$.submission_kind")
+                    == "reference_source",
+                    submission.result_json.is_not(None),
+                )
+            ).scalar_one_or_none()
 
     def get_retry_snapshot(self, turn_id: str) -> dict[str, object]:
         try:

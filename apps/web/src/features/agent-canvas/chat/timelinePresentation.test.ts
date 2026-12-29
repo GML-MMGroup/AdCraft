@@ -209,6 +209,22 @@ describe("timeline presentation reconciliation", () => {
     });
   });
 
+  it.each([
+    ["action.reference_skipped", "en-US", "You skipped the reference. Authoring has resumed."],
+    ["action.reference_skipped", "zh-CN", "你已跳过参考素材，创作已继续。"],
+    ["action.reference_applied", "en-US", "The selected reference is applied and authoring has resumed."],
+    ["action.reference_applied", "zh-CN", "已应用所选参考素材，创作已继续。"],
+  ])("localizes %s in %s", (message_key, response_locale, text) => {
+    const item = localizeTimelinePresentationItem({
+      ...acknowledgementPresentation({
+        sequence: 20, sourceEntryIds: ["entry"], messageId: "reference", text: "Backend fallback",
+      }),
+      message_key,
+      response_locale,
+    });
+    expect(item).toMatchObject({ item_type: "message", text });
+  });
+
   it("uses the later sequence when the same key has the same revision", () => {
     const earlier = acknowledgementPresentation({
       sequence: 20,
