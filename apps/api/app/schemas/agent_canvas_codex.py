@@ -698,6 +698,8 @@ FilmProblemCodeV1 = Literal[
     "clip_missing",
     "clip_not_ready",
     "clip_too_short",
+    # Made from another picture than the current keyframe. It stays on the timeline.
+    "clip_outdated",
     "clip_not_on_timeline",
     "clip_length_wrong",
     "clip_order_wrong",

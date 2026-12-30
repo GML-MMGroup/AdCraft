@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from app.core.config import Settings
 from app.persistence.agent_canvas_codex_plan import active_plan_items, plan_settings
+from app.persistence.agent_canvas_result_origin import media_origin
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
@@ -36,7 +37,6 @@ from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.services.agent_canvas_assets import _asset_summary
 from app.services.agent_canvas_editing import EditingInputResolver, EditingNodeService
 from app.services.agent_canvas_film_freshness import clip_submissions
-from app.services.agent_canvas_node_versions import media_origin
 from app.services.v2_final_composition_renderer import V2MediaProbe, V2MediaProbeResult
 from app.services.v2_storage_adapter import StorageAdapter
 
@@ -157,21 +157,21 @@ class FilmSources:
             for node_id in self.bindings
             if node_id in self.nodes and self.nodes[node_id].node_type == "video"
         ]
-        music = [p.node_id for p in plan if p.purpose == "music"]
-        voice = [p.node_id for p in plan if p.purpose == "voice"]
-        if music:
-            self.music_id = next((key for key in music if key in self.bindings), music[0])
-        else:
-            self.music_id = next(
-                (
-                    key
-                    for key in self.bindings
-                    if key in self.nodes and self.nodes[key].creative_role == "bgm"
-                ),
-                None,
-            )
-        self.voice_id = voice[0] if voice else None
-        self.multiple_tracks = len(voice) + len(music) > 1
+        # The timeline has one sound track. It plays the planned music, the director's
+        # music or, without either, a planned voice. Other planned sounds are mixed into it.
+        bgm = self.content.manifest.bgm
+        sounds = {p.node_id: p.purpose for p in plan if p.purpose in ("music", "voice")}
+        music = [key for key, purpose in sounds.items() if purpose == "music"] or [
+            key
+            for key in self.bindings
+            if key in self.nodes and self.nodes[key].creative_role == "bgm"
+        ]
+        tracks = sorted(music or sounds, key=lambda key: key not in self.bindings)
+        if bgm and not music:
+            tracks.sort(key=lambda key: not self.matches(key, bgm))
+        self.track_id = tracks[0] if tracks else None
+        self.track_is_voice = sounds.get(self.track_id) == "voice"
+        self.mixed_sounds = {k: v for k, v in sounds.items() if k != self.track_id}
         clips = {p.shot_number: p for p in plan if p.purpose == "clip"}
         frames = {p.shot_number: p for p in plan if p.purpose == "keyframe"}
         self.planned = bool(clips or frames)
@@ -197,12 +197,9 @@ class FilmSources:
             and self.nodes[shot.clip_id].parameters.get("generate_audio") is True
         }
         self.sound_requested = bool(
-            self.music_id
-            or self.voice_id
-            or self.audio_mode not in (None, "none")
-            or self.required_audio_shots
+            self.track_id or self.audio_mode not in (None, "none") or self.required_audio_shots
         )
-        selected = {self.music_id, self.voice_id, editing_node_id, *self.bindings}
+        selected = {self.track_id, editing_node_id, *self.bindings, *sounds}
         for shot in self.sources:
             selected.update((shot.clip_id, shot.keyframe_id))
         asset_ids = {
@@ -211,7 +208,6 @@ class FilmSources:
             if key in self.nodes and self.nodes[key].output_asset_id
         }
         asset_ids.update(e.asset_id for e in self.content.manifest.video_entries if e.asset_id)
-        bgm = self.content.manifest.bgm
         if bgm and bgm.asset_id:
             asset_ids.add(bgm.asset_id)
         export = self.content.last_successful_export
@@ -299,6 +295,12 @@ class FilmSources:
             return self.bindings.get(node_id) == entry.binding_id
         node = self.nodes.get(node_id)
         return bool(node and node.output_asset_id == entry.asset_id)
+
+    def resolves(self, entry: EditingVideoEntryV2 | EditingBgmEntryV2) -> bool:
+        """Say whether an entry of the timeline still has its source on the canvas."""
+        if entry.binding_id:
+            return entry.binding_id in self.bindings.values()
+        return entry.asset_id in self.versions
 
     def _clip_state(self, node: CanvasNodeV2 | None) -> FilmClipStateV1:
         if not node:

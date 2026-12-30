@@ -505,8 +505,15 @@ def test_repeated_film_checks_use_immutable_facts(project, tmp_path, monkeypatch
     assert second_seconds <= first_seconds * 2 + 0.5
 
 
-def test_voice_uses_the_single_sound_track_and_conflicts_with_music(project, tmp_path):
-    client, runtime, wf, settings = project
+def _tone(settings, folder, seconds=1):
+    path = folder / f"{uuid4().hex}.wav"
+    source = f"sine=frequency=440:duration={seconds}"
+    _tool(settings.ffmpeg_path, "-v", "error", "-f", "lavfi", "-i", source, str(path))
+    return path
+
+
+def _one_shot(client, wf, **sounds):
+    """Plan one shot, its sounds by item key, and a film that names them all as inputs."""
     items = [
         {
             "item_key": "clip",
@@ -515,47 +522,125 @@ def test_voice_uses_the_single_sound_track_and_conflicts_with_music(project, tmp
             "prompt": "Move.",
             "shot": {"number": 1, "seconds": 1},
         },
-        {
-            "item_key": "voice",
-            "purpose": "voice",
-            "title": "Voice",
-            "prompt": "Hello",
-            "seconds": 1,
-        },
-        {
-            "item_key": "film",
-            "purpose": "film",
-            "title": "Film",
-            "inputs": [{"item_key": "clip"}, {"item_key": "voice"}],
-        },
+        *(
+            {"item_key": key, "purpose": kind, "title": key, "prompt": "Hello", "seconds": 1}
+            for key, kind in sounds.items()
+        ),
     ]
-    ids = apply_plan(client, wf, items, target_seconds=1)
+    inputs = [{"item_key": item["item_key"]} for item in items]
+    items.append({"item_key": "film", "purpose": "film", "title": "Film", "inputs": inputs})
+    return apply_plan(client, wf, items, target_seconds=1)
+
+
+def _severity(film, code):
+    return [problem["severity"] for problem in film["problems"] if problem["code"] == code]
+
+
+def test_voice_and_music_share_the_single_sound_track(project, tmp_path):
+    client, runtime, wf, settings = project
+    ids = _one_shot(client, wf, voice="voice")
     _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1.1, audio=True))
-    voice = tmp_path / "voice.wav"
-    _tool(settings.ffmpeg_path, "-v", "error", "-f", "lavfi", "-i", "sine=d=1", str(voice))
-    _publish(runtime, wf, ids["voice"], voice)
+    film = _assemble(client, wf)["film"]
+    # The clip's own sound does not replace the planned voice.
+    assert film["sound"]["shots_with_sound"] == [1] and film["state"] == "incomplete"
+    assert _severity(film, "voice_missing") == ["blocking"]
+    _publish(runtime, wf, ids["voice"], _tone(settings, tmp_path))
     film = _assemble(client, wf)["film"]
     assert film["sound"]["music_node_id"] == ids["voice"]
-    assert film["sound"]["music_on_timeline"]
+    assert film["sound"]["music_on_timeline"] and film["state"] == "ready_to_export"
 
-    items.insert(
-        2,
-        {
-            "item_key": "music",
-            "purpose": "music",
-            "title": "Music",
-            "prompt": "Score",
-            "seconds": 1,
-        },
+    ids = _one_shot(client, wf, voice="voice", music="music")
+    film = _assemble(client, wf)["film"]
+    assert film["sound"]["music_node_id"] == ids["music"]
+    assert _severity(film, "music_missing") == ["blocking"]
+    assert _severity(film, "voice_missing") == ["blocking"]
+    _publish(runtime, wf, ids["music"], _tone(settings, tmp_path))
+    film = _assemble(client, wf)["film"]
+    # A file that is newer than the voice may contain it. AdCraft cannot hear that.
+    assert _severity(film, "voice_missing") == ["notice"] and film["state"] == "ready_to_export"
+
+    _publish(runtime, wf, ids["voice"], _tone(settings, tmp_path))
+    film = _get(client, wf)
+    assert _severity(film, "voice_missing") == ["blocking"] and film["state"] == "incomplete"
+    assert any(ids["music"] in problem["message"] for problem in film["problems"])
+    _publish(runtime, wf, ids["music"], _tone(settings, tmp_path))
+    _assemble(client, wf)
+    _export(client, runtime, wf, ids["film"])
+    film = _get(client, wf)
+    assert film["state"] == "final" and _severity(film, "voice_missing") == ["notice"]
+
+
+def test_several_voices_are_mixed_into_one_of_them(project, tmp_path):
+    client, runtime, wf, settings = project
+    ids = _one_shot(client, wf, line1="voice", line2="voice")
+    _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1.1))
+    _publish(runtime, wf, ids["line1"], _tone(settings, tmp_path))
+    film = _assemble(client, wf)["film"]
+    assert film["sound"]["music_on_timeline"]
+    assert _severity(film, "voice_missing") == ["blocking"]
+    _publish(runtime, wf, ids["line2"], _tone(settings, tmp_path))
+    film = _assemble(client, wf)["film"]
+    assert film["sound"]["music_node_id"] == ids["line1"]
+    assert _severity(film, "voice_missing") == ["blocking"]
+    _publish(runtime, wf, ids["line1"], _tone(settings, tmp_path))
+    film = _assemble(client, wf)["film"]
+    assert _severity(film, "voice_missing") == ["notice"] and film["state"] == "ready_to_export"
+
+
+def test_assembly_keeps_manual_settings_and_only_disables_other_clips(project, tmp_path):
+    client, runtime, wf, settings = project
+    ids = _plan(client, wf, [1, 1], music=True)
+    for key in ("clip-1", "clip-2"):
+        _publish(runtime, wf, ids[key], _clip(settings, tmp_path, 1.6, audio=True))
+    _publish(runtime, wf, ids["music"], _tone(settings, tmp_path, 3))
+    assert _assemble(client, wf)["film"]["state"] == "ready_to_export"
+    path = f"/api/v2/workflows/{wf}"
+    uploaded = client.post(
+        f"{path}/assets/upload",
+        headers={"Idempotency-Key": "extra"},
+        files={"file": ("a.mp4", _clip(settings, tmp_path, 1).read_bytes(), "video/mp4")},
+        data={"metadata": json.dumps({"media_type": "video", "title": "Extra"})},
     )
-    items[3]["inputs"] = [{"item_key": "clip"}, {"item_key": "voice"}, {"item_key": "music"}]
-    ids2 = apply_plan(client, wf, items, target_seconds=1)
-    _publish(runtime, wf, ids2["music"], voice)
-    conflict = _assemble(client, wf)["film"]
-    assert any(
-        p["code"] == "music_missing" and "mixed into one file" in p["message"]
-        for p in conflict["problems"]
+    assert uploaded.status_code == 201, uploaded.text
+
+    editor = f"{path}/nodes/{ids['film']}"
+    manifest = client.get(editor).json()["structured_content"]["manifest"]
+    first, second = manifest["video_entries"]
+    first.update(volume=0.3, trim_start_seconds=0.4, trim_end_seconds=1.4)
+    first["timeline_start_seconds"] = 1.0
+    second.update(enabled=False, volume=0.6)
+    extra = {**second, "binding_id": None, "asset_id": uploaded.json()["asset"]["asset_id"]}
+    extra.update(enabled=True, timeline_start_seconds=0.0, trim_end_seconds=1.0)
+    manifest["video_entries"] = [second, extra, first]
+    music = manifest["bgm"]
+    music.update(enabled=False, volume=0.5, fade_out_seconds=0.5, trim_end_seconds=2.0)
+    changed = client.patch(
+        editor,
+        json={"structured_content": {"manifest": manifest}},
+        headers={"If-Match": client.get(path).headers["etag"]},
     )
+    assert changed.is_success, changed.text
+    assert {"clip_not_on_timeline", "timeline_length_wrong", "music_missing"} <= _problems(
+        _get(client, wf)
+    )
+
+    result = _assemble(client, wf)
+    assert result["changed"] and result["film"]["state"] == "ready_to_export"
+    placed = client.get(editor).json()["structured_content"]["manifest"]
+    assert placed["video_entries"] == [
+        {**first, "timeline_start_seconds": 0.0},
+        {**second, "enabled": True, "timeline_start_seconds": 1.0},
+        {**extra, "enabled": False},
+    ]
+    assert placed["bgm"] == {**music, "enabled": True}
+    assert not _assemble(client, wf)["changed"]
+
+    # Only a take that no longer reaches the chosen end goes back to its beginning.
+    _publish(runtime, wf, ids["clip-1"], _clip(settings, tmp_path, 1.2, audio=True))
+    _assemble(client, wf)
+    entry = client.get(editor).json()["structured_content"]["manifest"]["video_entries"][0]
+    assert entry["trim_start_seconds"] == 0.0 and entry["trim_end_seconds"] == 1.0
+    assert entry["volume"] == 0.3
 
 
 def test_silent_unrequested_film_can_be_final_with_a_notice(project, tmp_path):
@@ -574,39 +659,4 @@ def test_silent_unrequested_film_can_be_final_with_a_notice(project, tmp_path):
     assert any(
         problem["code"] == "sound_missing" and problem["severity"] == "notice"
         for problem in final["problems"]
-    )
-
-
-def test_missing_voice_blocks_even_when_clips_have_native_audio(project, tmp_path):
-    client, runtime, wf, settings = project
-    items = [
-        {
-            "item_key": "clip",
-            "purpose": "clip",
-            "title": "Shot",
-            "prompt": "Move.",
-            "shot": {"number": 1, "seconds": 1},
-        },
-        {
-            "item_key": "voice",
-            "purpose": "voice",
-            "title": "Voice",
-            "prompt": "Hello",
-            "seconds": 1,
-        },
-        {
-            "item_key": "film",
-            "purpose": "film",
-            "title": "Film",
-            "inputs": [{"item_key": "clip"}, {"item_key": "voice"}],
-        },
-    ]
-    ids = apply_plan(client, wf, items, target_seconds=1)
-    _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1.1, audio=True))
-    film = _assemble(client, wf)["film"]
-    assert film["sound"]["shots_with_sound"] == [1]
-    assert film["state"] == "incomplete"
-    assert any(
-        problem["code"] in {"music_missing", "sound_missing"} and problem["severity"] == "blocking"
-        for problem in film["problems"]
     )

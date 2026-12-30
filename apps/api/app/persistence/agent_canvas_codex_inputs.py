@@ -10,6 +10,7 @@ from urllib.parse import quote
 from sqlalchemy import Connection, select
 
 from app.persistence.agent_canvas_codex_text import latest_text_version
+from app.persistence.agent_canvas_result_origin import media_origin, text_origin
 from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
     AgentCanvasBindingRow,
@@ -21,7 +22,7 @@ from app.persistence.models import (
     AssetVersionRow,
     ProjectRow,
 )
-from app.schemas.agent_canvas_codex import CodexShotV1, CodexTaskInputV1, ResultOriginV1
+from app.schemas.agent_canvas_codex import CodexShotV1, CodexTaskInputV1
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,18 +71,6 @@ def assignment_project(connection: Connection, workflow_id: str, node_id: str) -
         titles=dict(titles.all()),
         instructions=dict(instructions.all()),
     )
-
-
-def _origin(provider: str | None, source: str) -> ResultOriginV1:
-    if provider == "codex":
-        return "codex"
-    if source == "upload":
-        return "user_upload"
-    if source in {"editing_export", "derived", "library"}:
-        return source
-    if source == "recommended":
-        return "library"
-    return "provider" if provider else "unknown"
 
 
 _EXTENSIONS = {
@@ -142,7 +131,7 @@ def media_input(
         asset_id=asset_id,
         version_id=version_id,
         version_no=version["version_no"],
-        origin=_origin(version["provider"], metadata.get("source_type") or version["source_type"]),
+        origin=media_origin(version["provider"], metadata, version["source_type"]),
         sha256=version["sha256"],
         mime_type=version["mime_type"],
         size_bytes=version["size_bytes"],
@@ -183,8 +172,8 @@ def text_input(
         creative_role=creative_role,
         version_id=current["text_version_id"] if current else None,
         version_no=current["version_no"] if current else None,
-        origin=current["origin"]
-        if current and current["origin"] in {"codex", "provider"}
+        origin=text_origin(current["origin"], json.loads(current["detail_json"]))
+        if current
         else "unknown",
         text=content,
         instruction=instruction,

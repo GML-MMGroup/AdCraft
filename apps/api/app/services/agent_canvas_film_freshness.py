@@ -1,4 +1,4 @@
-"""Read the frozen assignments behind the clips visible in the cut."""
+"""Read the assignments behind the clips visible in the cut."""
 
 from __future__ import annotations
 
@@ -10,22 +10,22 @@ from sqlalchemy import func, select
 
 from app.persistence.database import V2Database
 from app.persistence.models import AgentCanvasCodexTaskRow as Task
-from app.schemas.agent_canvas_codex import FilmShotV1
 from app.schemas.v2_asset_library import AssetVersionMetadataV2
 
 
 @dataclass(frozen=True)
 class ClipSubmission:
     method: str | None
-    input_versions: dict[str, str]
+    # The version and checksum that each source node had when the work was claimed.
+    inputs: dict[str, tuple[str, str | None]]
 
-    def outdated(self, shot: FilmShotV1) -> bool:
-        key = shot.keyframe_node_id
-        return (
-            shot.clip_state == "ready"
-            and key in self.input_versions
-            and self.input_versions[key] != shot.keyframe_version_id
-        )
+    def outdated(self, keyframe_id: str | None, keyframe: AssetVersionMetadataV2 | None) -> bool:
+        """Say whether the clip shows another picture than the shot's current keyframe."""
+        # The user's own file was not made from any keyframe.
+        if keyframe is None or keyframe_id not in self.inputs or self.method == "user_file":
+            return False
+        version_id, sha256 = self.inputs[keyframe_id]
+        return version_id != keyframe.version_id and sha256 != keyframe.sha256
 
 
 def clip_submissions(
@@ -57,7 +57,7 @@ def clip_submissions(
     with database.engine.connect() as connection:
         for task_id, version_id, method, encoded in connection.execute(query):
             inputs = {
-                item["source_node_id"]: item["version_id"]
+                item["source_node_id"]: (item["version_id"], item.get("sha256"))
                 for item in json.loads(encoded or "[]")
                 if item.get("source_node_id") and item.get("version_id")
             }

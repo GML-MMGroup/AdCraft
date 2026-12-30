@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 
 from app.persistence.agent_canvas_codex_tasks import change_task, get_row, task_view
 from app.persistence.agent_canvas_codex_text import publish_text, require_current_text
+from app.persistence.agent_canvas_result_origin import is_own_file
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
@@ -99,17 +100,24 @@ def codex_result(
         version_no = connection.scalar(
             select(AssetVersionRow.version_no).where(AssetVersionRow.version_id == version_id)
         )
-        connection.execute(
-            update(AssetVersionRow)
-            .where(AssetVersionRow.version_id == version_id)
-            .values(
-                frame_rate=result.media.frame_rate,
-                has_audio=result.media.has_audio,
-                prompt=task.brief.request,
-                model_id=result.execution.tool
-                or result.execution.model
-                or result.execution.agent.model,
+        execution = result.execution
+        values = {
+            "frame_rate": result.media.frame_rate,
+            "has_audio": result.media.has_audio,
+            "prompt": task.brief.request,
+            "model_id": execution.tool or execution.model or execution.agent.model,
+        }
+        if is_own_file(execution.model_dump()):
+            # Provenance still names the task that brought it here.
+            values.update(
+                provider=None,
+                model_id=None,
+                metadata_json=func.json_set(
+                    AssetVersionRow.metadata_json, "$.source_type", "upload"
+                ),
             )
+        connection.execute(
+            update(AssetVersionRow).where(AssetVersionRow.version_id == version_id).values(values)
         )
         result = result.model_copy(
             update={"asset_id": asset_id, "version_id": version_id, "version_no": version_no}

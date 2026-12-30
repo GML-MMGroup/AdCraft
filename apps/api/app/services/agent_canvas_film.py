@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from datetime import datetime
+from typing import TYPE_CHECKING, Protocol
 
 from app.core.config import Settings
 from app.persistence.errors import V2PersistenceError
@@ -15,6 +16,7 @@ from app.schemas.agent_canvas_codex import (
     FilmCheckV1,
     FilmProblemCodeV1,
     FilmProblemV1,
+    FilmShotV1,
     FilmSoundV1,
 )
 from app.schemas.agent_canvas_editing import (
@@ -22,6 +24,7 @@ from app.schemas.agent_canvas_editing import (
     EditingManifestV2,
     EditingVideoEntryV2,
 )
+from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.services.agent_canvas_codex_plan import apply_plan
 from app.services.agent_canvas_editing import CODEX_CLIP_TOLERANCE
 from app.services.agent_canvas_editing_timeline import TIMELINE_EPSILON
@@ -29,6 +32,17 @@ from app.services.agent_canvas_film_sources import FilmSources
 
 if TYPE_CHECKING:
     from app.api.v2.endpoints.agent_canvas import AgentCanvasRuntime
+
+
+class _Report(Protocol):
+    def __call__(
+        self,
+        code: FilmProblemCodeV1,
+        message: str,
+        number: int | None = None,
+        *,
+        severity: str = "blocking",
+    ) -> None: ...
 
 
 class AgentCanvasFilmService:
@@ -54,7 +68,7 @@ class AgentCanvasFilmService:
             # manual Editing node using the same transactional plan writer.
             # Voice is intentionally kept off the Editing bindings. The one audio
             # track can reference the finished voice asset directly when no music exists.
-            ids = [s.clip_node_id for s in film.shots] + [sources.music_id]
+            ids = [s.clip_node_id for s in film.shots] + [sources.track_id]
             inputs = tuple(CodexPlanInputV1(node_id=k) for k in ids if k in sources.nodes)
             key = "film"
             suffix = 1
@@ -89,44 +103,93 @@ class AgentCanvasFilmService:
         )
 
 
+def _place_clip(
+    sources: FilmSources, shot: FilmShotV1, start: float, tolerance: float
+) -> EditingVideoEntryV2:
+    """Keep what was set on the timeline by hand and change only what the plan decides."""
+    entry = next(
+        (
+            e
+            for e in sources.content.manifest.video_entries
+            if sources.matches(shot.clip_node_id, e)
+        ),
+        None,
+    ) or EditingVideoEntryV2(**sources.reference(shot.clip_node_id))
+    first, last = entry.trim_start_seconds, entry.trim_end_seconds
+    if (
+        last is None
+        or abs(last - first - shot.planned_seconds) > TIMELINE_EPSILON
+        or last > shot.clip_seconds + tolerance
+    ):
+        first, last = 0.0, shot.planned_seconds
+    return entry.model_copy(
+        update={
+            "enabled": True,
+            "timeline_start_seconds": start,
+            "trim_start_seconds": first,
+            "trim_end_seconds": last,
+        }
+    )
+
+
+def _place_sound(sources: FilmSources, sound: FilmSoundV1) -> EditingBgmEntryV2 | None:
+    entry = sources.content.manifest.bgm
+    if entry and not sources.resolves(entry):
+        entry = None
+    if not sound.music_node_id or not sound.music_ready:
+        return entry
+    if not entry or not sources.matches(sound.music_node_id, entry):
+        return EditingBgmEntryV2(**sources.reference(sound.music_node_id))
+    seconds = sources.version(sound.music_node_id).duration_seconds
+    changes = {"enabled": True}
+    if seconds and (
+        entry.trim_start_seconds >= seconds or (entry.trim_end_seconds or 0.0) > seconds
+    ):
+        changes.update(trim_start_seconds=0.0, trim_end_seconds=None)
+    return entry.model_copy(update=changes)
+
+
 def _assemble(sources: FilmSources, film: FilmCheckV1) -> EditingManifestV2:
+    current = sources.content.manifest
     entries = []
     cursor = 0.0
     for shot in film.shots:
         if shot.number not in film.missing_shot_numbers:
-            entries.append(
-                EditingVideoEntryV2(
-                    **sources.reference(shot.clip_node_id),
-                    timeline_start_seconds=cursor,
-                    trim_end_seconds=shot.planned_seconds,
-                )
-            )
+            entries.append(_place_clip(sources, shot, cursor, _tolerance(sources)))
         # Preserve a missing shot's slot in an incomplete cut.
         cursor += shot.planned_seconds or 0.0
-    music = None
-    if film.sound.music_ready and film.sound.music_node_id:
-        music = EditingBgmEntryV2(**sources.reference(film.sound.music_node_id))
-    elif not film.sound.music_node_id:
-        music = sources.content.manifest.bgm
-    current = sources.content.manifest
+    # Other clips leave the cut, but the editor still offers to put them back.
+    placed = {entry.source_key for entry in entries}
+    entries.extend(
+        entry.model_copy(update={"enabled": False})
+        for entry in current.video_entries
+        if entry.source_key not in placed and sources.resolves(entry)
+    )
     output = current.output
     if sources.editor.metadata.get("codex_plan_purpose") == "film" and not output.fps:
         # Never derive the planned cut's cadence from one arbitrary input.
         output = output.model_copy(update={"fps": min(sources.frame_rate or 30.0, 120)})
     return EditingManifestV2(
         video_entries=tuple(entries),
-        bgm=music,
+        bgm=_place_sound(sources, film.sound),
         output=output,
         timeline_duration_seconds=cursor or None,
         manifest_revision=current.manifest_revision,
     )
 
 
+def _tolerance(sources: FilmSources) -> float:
+    """A planned cut holds the last frame of a clip that ends a moment early."""
+    planned = sources.planned and (
+        not sources.editor or sources.editor.metadata.get("codex_plan_purpose") == "film"
+    )
+    return CODEX_CLIP_TOLERANCE if planned else TIMELINE_EPSILON
+
+
 def _music(sources: FilmSources, shots_with_sound: list[int]) -> FilmSoundV1:
     entry = sources.content.manifest.bgm
-    effective_id = sources.music_id or sources.voice_id
-    version = sources.version(effective_id)
-    if not effective_id and entry and entry.asset_id:
+    version = sources.version(sources.track_id)
+    if not sources.track_id and entry and entry.asset_id:
         version = sources.versions.get(entry.asset_id)
     ready = False
     if version and version.mime_type.startswith("audio/"):
@@ -140,7 +203,7 @@ def _music(sources: FilmSources, shots_with_sound: list[int]) -> FilmSoundV1:
         and entry
         and entry.enabled
         and entry.volume > 0
-        and (not effective_id or sources.matches(effective_id, entry))
+        and (not sources.track_id or sources.matches(sources.track_id, entry))
         and sources.audible(version, entry)
         and (
             version.duration_seconds is None
@@ -151,12 +214,46 @@ def _music(sources: FilmSources, shots_with_sound: list[int]) -> FilmSoundV1:
         )
     )
     return FilmSoundV1(
-        music_node_id=effective_id,
+        music_node_id=sources.track_id,
         music_ready=ready,
         music_on_timeline=on_timeline,
         shots_with_sound=tuple(shots_with_sound),
         silent=not shots_with_sound and not on_timeline,
     )
+
+
+def _made_at(version: AssetVersionMetadataV2) -> datetime:
+    return datetime.fromisoformat(version.created_at.replace("Z", "+00:00"))
+
+
+def _check_sound(sources: FilmSources, sound: FilmSoundV1, problem: _Report) -> None:
+    where = "unfinished, muted, silent or absent from the timeline."
+    if sources.track_is_voice:
+        if not sound.music_on_timeline:
+            problem("voice_missing", f"The planned voice is {where}")
+    elif (sources.track_id or sources.audio_mode == "bgm_only") and not sound.music_on_timeline:
+        problem("music_missing", f"The planned music is {where}")
+
+    # A file made before another planned sound was finished cannot contain it.
+    track = sources.version(sources.track_id)
+    for purpose, code in (("voice", "voice_missing"), ("music", "music_missing")):
+        others = [sources.version(k) for k, v in sources.mixed_sounds.items() if v == purpose]
+        if not others:
+            continue
+        if None in others:
+            problem(code, f"A planned {purpose} is unfinished.")
+        elif not track or any(_made_at(other) >= _made_at(track) for other in others):
+            problem(
+                code,
+                "The timeline has one sound track, and its file is older than the planned "
+                f"{purpose}. Mix them into one file and submit it to node {sources.track_id}.",
+            )
+        else:
+            problem(
+                code,
+                f"The timeline has one sound track. Make sure that it contains the {purpose}.",
+                severity="notice",
+            )
 
 
 def _check(sources: FilmSources) -> FilmCheckV1:
@@ -167,10 +264,7 @@ def _check(sources: FilmSources) -> FilmCheckV1:
     cuts = []
     manifest = sources.content.manifest
     entries = [e for e in manifest.video_entries if e.enabled]
-    planned = sources.planned and (
-        not sources.editor or sources.editor.metadata.get("codex_plan_purpose") == "film"
-    )
-    tolerance = CODEX_CLIP_TOLERANCE if planned else TIMELINE_EPSILON
+    tolerance = _tolerance(sources)
 
     def problem(
         code: FilmProblemCodeV1,
@@ -200,16 +294,14 @@ def _check(sources: FilmSources) -> FilmCheckV1:
         if shot.clip_method == "local_composition":
             problem("clip_is_local_composition", f"Shot {number} was composed locally.", number)
         task = sources.submissions.get(shot.clip_version_id)
-        if task and task.outdated(shot):
-            missing.append(number)
+        if task and task.outdated(source.keyframe_id, sources.version(source.keyframe_id)):
             problem(
-                "clip_not_ready",
+                "clip_outdated",
                 f"Shot {number} is outdated. Redo the clip with its current keyframe.",
                 number,
             )
         if shot.clip_seconds + tolerance < shot.planned_seconds:
-            if number not in missing:
-                missing.append(number)
+            missing.append(number)
             problem("clip_too_short", f"Shot {number} is shorter than planned.", number)
         if not entry or shot.timeline_start_seconds is None or not shot.timeline_seconds:
             problem("clip_not_on_timeline", f"Shot {number} is absent from the cut.", number)
@@ -250,25 +342,7 @@ def _check(sources: FilmSources) -> FilmCheckV1:
     ):
         problem("timeline_length_wrong", "The cut does not cover the required film length.")
     sound = _music(sources, audible)
-    if sources.music_id and sources.voice_id:
-        problem(
-            "music_missing",
-            "Voice and music must be mixed into one file, submitted to the music node, and the voice node removed from the canvas.",
-        )
-    elif sources.multiple_tracks:
-        problem(
-            "sound_missing",
-            "The timeline has one sound track. Mix the planned tracks into one file, submit it to one audio node and remove the others.",
-        )
-    elif sources.voice_id and not sound.music_on_timeline:
-        problem(
-            "sound_missing",
-            "The planned voice is unfinished, muted, silent or absent from the timeline.",
-        )
-    elif (sources.music_id or sources.audio_mode == "bgm_only") and not sound.music_on_timeline:
-        problem(
-            "music_missing", "The planned music is unfinished, muted or absent from the timeline."
-        )
+    _check_sound(sources, sound, problem)
     if sound.silent and not any(p.code == "sound_missing" for p in problems):
         problem(
             "sound_missing",

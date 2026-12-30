@@ -3303,6 +3303,7 @@
       "clip_missing",
       "clip_not_ready",
       "clip_too_short",
+      "clip_outdated",
       "clip_not_on_timeline",
       "clip_length_wrong",
       "clip_order_wrong",

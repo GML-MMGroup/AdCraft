@@ -68,9 +68,10 @@ in the `items` array might look like this.
 Use real node IDs or pin an input with both `asset_id` and `version_id`.
 Add finished `text` for a script or note, the planned sound and one `film`
 item linked to the clips and that sound. AdCraft's timeline has one sound
-track. Plan `music` or `voice`. If the film needs both, mix them into one
-file for the `music` item and leave `voice` out. Planning runs nothing.
-Leave `replace_finished` off without explicit consent for those results.
+track. If the film needs a voice and music, plan both, finish `voice` first
+and then submit one mix of the two to `music`. A newer voice needs a new mix.
+Planning runs nothing. Leave `replace_finished` off without explicit consent
+for those results.
 
 Start only the intended draft nodes with `adcraft_run`. For one picture or
 clip, `adcraft_draw` also creates tasks. Check node overrides before running.

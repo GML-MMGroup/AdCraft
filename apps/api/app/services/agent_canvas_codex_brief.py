@@ -15,9 +15,9 @@ from app.persistence.agent_canvas_codex_plan import active_plan_items, plan_sett
 from app.persistence.agent_canvas_codex_text import latest_text_versions
 from app.persistence.agent_canvas_conversation_repository import guidance_session_from_row
 from app.persistence.agent_canvas_requirement_repository import AgentCanvasRequirementRepository
+from app.persistence.agent_canvas_result_origin import media_origin
 from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
-    AgentCanvasCodexTaskRow as Task,
     AgentCanvasExecutionSettingsRow as Settings,
     AgentCanvasGuidanceSessionRow as Guidance,
     AgentCanvasNodeExecutorRow as Choice,
@@ -36,7 +36,7 @@ from app.schemas.agent_canvas_codex import (
 from app.schemas.agent_canvas_execution_settings import GenerationExecutorV1
 from app.schemas.agent_canvas_guided_interactions import GuidedInteractionV1
 from app.schemas.agent_canvas_requirements import RequirementLedgerV1
-from app.services.agent_canvas_node_versions import current_text, media_origin
+from app.services.agent_canvas_node_versions import current_text
 
 if TYPE_CHECKING:
     from app.api.v2.endpoints.agent_canvas import AgentCanvasRuntime
@@ -204,16 +204,12 @@ def _materials(
         )
         .group_by(Version.asset_id)
     )
-    codex_versions = select(Task.version_id).where(
-        Task.workflow_id == workflow.workflow_id, Task.result_json.is_not(None)
-    )
     rows = connection.execute(
         select(
             Version,
             AssetRow.media_type,
             AssetRow.source_type,
             AssetRow.display_name,
-            Version.version_id.in_(codex_versions).label("codex_result"),
         )
         .join(AssetRow, Version.asset_id == AssetRow.asset_id)
         .where(
@@ -234,18 +230,13 @@ def _materials(
         metadata = json.loads(row["metadata_json"])
         node = outputs.get(asset_id)
         facts = metadata.get("published_media_facts") or metadata.get("measured_media_facts") or {}
-        origin = (
-            "codex"
-            if row["codex_result"]
-            else media_origin(row["provider"], metadata, row["source_type"])
-        )
         material = BriefMaterialV1(
             asset_id=asset_id,
             version_id=version_id,
             version_no=row["version_no"],
             title=(node.title if node else row["display_name"])[:400],
             media_type=row["media_type"],
-            origin=origin,
+            origin=media_origin(row["provider"], metadata, row["source_type"]),
             node_id=node.node_id if node else None,
             creative_role=node.creative_role if node else metadata.get("source_semantic_role"),
             width=row["width"] or facts.get("width"),

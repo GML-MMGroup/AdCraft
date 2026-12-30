@@ -83,6 +83,17 @@ describe("Editing in a Codex project", () => {
     expect(said("notice", false)).toContain("mixed into it");
   });
 
+  it("names an outdated clip and explains silence only once", () => {
+    const silence = { code: "sound_missing", severity: "blocking", shot_number: null, message: "Silent." } as const;
+    const said = (...problems: Parameters<typeof filmProblems>[0]["problems"]) =>
+      filmProblems({ ...completed, problems }, true);
+    expect(said({ code: "clip_outdated", severity: "blocking", shot_number: 3, message: "Old." }))
+      .toEqual(["第 3 镜 · 这段视频是用旧的关键帧做的，请重做。"]);
+    expect(said({ ...silence, code: "music_missing" }, silence)).toHaveLength(1);
+    expect(said({ ...silence, code: "voice_missing" }, { ...silence, shot_number: 2 })).toHaveLength(2);
+    expect(said(silence)).toEqual(["缺少声音，请补上音轨。"]);
+  });
+
   it("rechecks a replaced clip even if only the node has advanced, ignoring layout changes", async () => {
     const get = vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValueOnce(completed)
       .mockResolvedValue(normalizeFilmCheckV1(incomplete));

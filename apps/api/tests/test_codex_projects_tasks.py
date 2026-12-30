@@ -45,20 +45,18 @@ def _claim(canvas, node):
     return canvas.claim(task)
 
 
-def _submit(canvas, claim, path):
-    result = ok(
-        canvas.submit(
-            claim,
-            path.read_bytes(),
-            execution={
-                "agent": AGENT,
-                "method": "native_tool",
-                "tool": "FFmpeg",
-                "model": "offline fixture",
-            },
-            review_note="Checked the numbered shot.",
-        )
-    )
+def _submit(canvas, claim, path=None, **fields):
+    submission = {
+        "execution": {
+            "agent": AGENT,
+            "method": "native_tool",
+            "tool": "FFmpeg",
+            "model": "offline fixture",
+        },
+        "review_note": "Checked the numbered shot.",
+        **fields,
+    }
+    result = ok(canvas.submit(claim, path.read_bytes() if path else None, **submission))
     assert result["task"]["status"] == "succeeded", result
     return result["task"]["result"]
 
@@ -83,8 +81,8 @@ def _export(canvas, editor):
     return film
 
 
-def _keyframe(number):
-    return item(f"frame{number}", "keyframe", "script", shot={"number": number, "seconds": 1})
+def _keyframe(number, source="script"):
+    return item(f"frame{number}", "keyframe", source, shot={"number": number, "seconds": 1})
 
 
 def test_project_routes_publish_models_and_map_bad_plans(canvas):
@@ -163,8 +161,11 @@ def test_real_assignments_track_only_the_replaced_keyframe_and_clip(canvas, tmp_
     stale = _get(canvas, "/film")
     assert stale["state"] == "preview"
     (problem,) = stale["problems"]
-    assert problem["severity"] == "blocking" and problem["shot_number"] == 2
-    assert "outdated" in problem["message"]
+    assert problem["code"] == "clip_outdated" and problem["severity"] == "blocking"
+    assert problem["shot_number"] == 2
+    # The old clip still plays, so its slot does not become empty.
+    assert stale["missing_shot_numbers"] == []
+    assert not ok(canvas.client.post(canvas.url + "/film/assemble", json={}))["changed"]
     assert stale["shots"][0] == first["shots"][0]
     _run(canvas, ids["clip2"])
     claim = _claim(canvas, ids["clip2"])
@@ -205,6 +206,72 @@ def test_real_assignments_track_only_the_replaced_keyframe_and_clip(canvas, tmp_
         == history[0]["version_id"]
     )
     assert _get(canvas, "/outside-calls")["sent_count"] == 0
+
+
+def test_own_files_belong_to_the_user_and_the_same_picture_is_not_outdated(canvas, tmp_path):
+    own = {"execution": {"agent": AGENT, "method": "user_file"}}
+    script = canvas.add("script")
+    _run(canvas, script)
+    _submit(canvas, _claim(canvas, script), text="The words of the user.", **own)
+    assert [v["origin"] for v in _versions(canvas, script)] == ["user_upload"]
+    ids = _ids(
+        _plan(
+            canvas,
+            _keyframe(1, {"node_id": script}),
+            _keyframe(2, {"node_id": script}),
+            clip(1, 1, "frame1"),
+            clip(2, 1, "frame2"),
+            item("film", "film", "clip1", "clip2"),
+        )
+    )
+    _run(canvas, *(ids[key] for key in ("frame1", "frame2", "clip1", "clip2")))
+    frames = {}
+    for n in (1, 2):
+        claim = _claim(canvas, ids[f"frame{n}"])
+        assert claim["task"]["brief"]["inputs"][0]["origin"] == "user_upload"
+        frames[n] = _submit(canvas, claim, make(tmp_path / f"{n}.png", n))
+    # Codex passes on a video that the user made. It did not generate it.
+    _submit(canvas, _claim(canvas, ids["clip1"]), make(tmp_path / "1.mp4", 1, seconds=1), **own)
+    _submit(canvas, _claim(canvas, ids["clip2"]), make(tmp_path / "2.mp4", 2, seconds=1))
+
+    (version,) = _versions(canvas, ids["clip1"])
+    assert version["origin"] == "user_upload" and version["task_id"]
+    assert version["execution"]["method"] == "user_file"
+    assert version["provider"] is version["model_id"] is None
+    assert _versions(canvas, ids["clip2"])[0]["origin"] == "codex"
+    brief = _get(canvas, "/codex/brief")
+    origins = {node["node_id"]: node["origin"] for node in brief["nodes"]}
+    assert origins[script] == origins[ids["clip1"]] == "user_upload"
+    assert origins[ids["clip2"]] == "codex"
+    materials = {row["version_id"]: row["origin"] for row in brief["materials"]}
+    assert materials[version["version_id"]] == "user_upload"
+    asset = next(a for a in _get(canvas)["assets"] if a["version_id"] == version["version_id"])
+    assert asset["source_type"] == "upload" and asset["provider"] is None
+
+    film = ok(canvas.client.post(canvas.url + "/film/assemble", json={}))["film"]
+    assert [shot["clip_origin"] for shot in film["shots"]] == ["user_upload", "codex"]
+    assert [shot["clip_method"] for shot in film["shots"]] == ["user_file", "native_tool"]
+    _export(canvas, ids["film"])
+    # New keyframes concern the generated clip, not the file of the user.
+    new = {}
+    for n in (1, 2):
+        _run(canvas, ids[f"frame{n}"])
+        picture = make(tmp_path / f"new{n}.png", n, variant=1)
+        new[n] = _submit(canvas, _claim(canvas, ids[f"frame{n}"]), picture)
+    problems = _get(canvas, "/film")["problems"]
+    blocking = [(p["code"], p["shot_number"]) for p in problems if p["severity"] == "blocking"]
+    assert blocking == [("clip_outdated", 2)]
+    # Restoring gives the same picture a new version. The clip was made from it.
+    back = f"{canvas.url}/nodes/{ids['frame2']}/versions/{frames[2]['version_id']}/restore"
+    ok(canvas.client.post(back, json={"expected_current_version_id": new[2]["version_id"]}))
+    assert _get(canvas, "/film")["state"] == "final"
+
+    copy = f"{canvas.url}/nodes/{ids['clip1']}/versions/{version['version_id']}/restore"
+    _run(canvas, ids["clip1"])
+    redo = _submit(canvas, _claim(canvas, ids["clip1"]), make(tmp_path / "redo.mp4", 1, seconds=1))
+    ok(canvas.client.post(copy, json={"expected_current_version_id": redo["version_id"]}))
+    history = _versions(canvas, ids["clip1"])
+    assert [v["origin"] for v in history] == ["user_upload", "codex", "user_upload"]
 
 
 def test_edited_plan_refreshes_waiting_assignment_but_keeps_claim_frozen(canvas, tmp_path):

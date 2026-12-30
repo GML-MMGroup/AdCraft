@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.persistence.agent_canvas_codex_text import pending_text_version
 from app.persistence.agent_canvas_node_versions import get_node, restore_version
 from app.persistence.agent_canvas_repository import node_output_versions
+from app.persistence.agent_canvas_result_origin import is_own_file, media_origin, text_origin
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -38,38 +39,6 @@ from app.schemas.agent_canvas_codex import (
 from app.services.v2_storage_adapter import StorageAdapter
 
 
-def media_origin(
-    provider: str | None, metadata: Mapping[str, object], source_type: str | None = None
-) -> ResultOriginV1:
-    source = metadata.get("source_type") or source_type
-    provenance = metadata.get("generated_asset_provenance") or {}
-    maker = (
-        provider
-        or metadata.get("provider")
-        or (provenance.get("provider") if isinstance(provenance, Mapping) else None)
-    )
-    if maker == "codex" or source == "codex" or metadata.get("codex_task_id"):
-        return "codex"
-    if source == "editing_export":
-        return "editing_export"
-    if source == "derived":
-        return "derived"
-    if source in ("recommended", "library"):
-        return "library"
-    if maker and maker != "unknown":
-        return "provider"
-    if source in ("upload", "user_upload"):
-        return "user_upload"
-    return "provider" if source == "generated" else "unknown"
-
-
-def text_origin(origin: str) -> ResultOriginV1:
-    # Match task inputs. The wire enum has no value for a manual text edit.
-    if origin in ("codex", "provider"):
-        return origin
-    return "unknown"
-
-
 def current_text(
     node_id: str, content: Mapping[str, object], latest: RowMapping | None
 ) -> tuple[str, ResultOriginV1] | None:
@@ -77,9 +46,10 @@ def current_text(
         return None
     pending = pending_text_version(node_id, content, latest)
     if pending:
-        return str(pending["text_version_id"]), text_origin("user")
+        return str(pending["text_version_id"]), text_origin("user", {})
     assert latest is not None
-    return latest["text_version_id"], text_origin(latest["origin"])
+    origin = text_origin(latest["origin"], json.loads(latest["detail_json"]))
+    return latest["text_version_id"], origin
 
 
 def _error(code: str, message: str) -> V2PersistenceError:
@@ -151,7 +121,7 @@ def _text_versions(
                 version_no=pending["version_no"],
                 kind="text",
                 is_current=True,
-                origin=text_origin("user"),
+                origin=text_origin("user", {}),
                 text=content.get("content", "")[:CODEX_MAX_TEXT_CHARACTERS],
                 created_at=node["updated_at"],
             )
@@ -168,7 +138,7 @@ def _text_versions(
                 version_no=row["version_no"],
                 kind="text",
                 is_current=bool(str(content.get("content") or "").strip()) and not versions,
-                origin=text_origin(row["origin"]),
+                origin=text_origin(row["origin"], detail),
                 created_at=row["created_at"],
                 text=json.loads(row["content_json"]).get("content", "")[:CODEX_MAX_TEXT_CHARACTERS],
                 provider=detail.get("provider"),
@@ -190,7 +160,9 @@ def _media_version(
     provenance = detail.get("generated_asset_provenance") or {}
     provider = row["provider"] or detail.get("provider") or provenance.get("provider")
     model_id = row["model_id"] or detail.get("model_id") or provenance.get("model_id")
-    origin = "codex" if task else media_origin(provider, detail, row["source_type"])
+    if is_own_file(authorship["execution"]):
+        provider = model_id = None
+    origin = media_origin(provider, detail, row["source_type"])
     facts = detail.get("published_media_facts") or detail.get("measured_media_facts") or {}
     if task:
         facts = json.loads(task["result_json"]).get("media") or facts
