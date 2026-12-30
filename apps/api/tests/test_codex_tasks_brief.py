@@ -232,6 +232,27 @@ def test_text_versions_preserve_initial_text_and_feed_updated_document_to_downst
     assert json.loads(document)["content"] == "Second revision"
 
 
+def test_chinese_script_is_kept_unchanged_and_reaches_the_next_task(canvas):
+    script = canvas.add("script", prompt="写一段 30 秒的宜宾燃面广告脚本")
+    frame = canvas.add("image", prompt="第 1 镜：热气升起", inputs=(script,), shot=(1, 4))
+    canvas.run(script, frame)
+    claim = canvas.claim(_task(canvas, script))
+    assert claim["task"]["brief"]["request"] == "写一段 30 秒的宜宾燃面广告脚本"
+    document = {
+        "content": "第 1 镜：热气升起……\n“面要劲道，油要红亮。”🍜",
+        "total_duration_seconds": 30,
+    }
+    result = _publish(canvas, claim, structured_content=document)
+    node = canvas.runtime.workflows.get_node(canvas.workflow_id, script)
+    assert node.structured_content == document
+    assert canvas.submit(claim, structured_content=document).json()["replayed"]
+    brief = _task(canvas, frame)["brief"]
+    (text,) = brief["inputs"]
+    assert document["content"] in text["text"]
+    assert text["version_id"] == result["text_version_id"]
+    assert brief["request"] == "第 1 镜：热气升起" and brief["shot"]["number"] == 1
+
+
 def test_text_edited_after_claim_cannot_be_overwritten_by_a_late_result(canvas):
     node = canvas.add("text", content={"content": "First draft"})
     canvas.run(node)

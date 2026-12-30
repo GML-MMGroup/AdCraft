@@ -101,6 +101,7 @@ def main():
         copy_data(Path(sys.argv[3]), Path(os.environ["MEDIA_DATA_DIR"]))
     sys.path.insert(0, str(Path.cwd()))
     import uvicorn
+    from starlette.exceptions import HTTPException
     from starlette.staticfiles import StaticFiles
 
     from app.api import dependencies
@@ -115,9 +116,21 @@ def main():
         raise RuntimeError("Real media and Agent modes required")
     if any(value for field, value in vars(settings).items() if "key" in field):
         raise RuntimeError("Refusing to run with provider keys")
+
+    class Page(StaticFiles):
+        async def get_response(self, path, scope):
+            try:
+                return await super().get_response(path, scope)
+            except HTTPException as error:
+                # The page has its own routes, so a canvas link must open the same document.
+                route = Path(path)
+                if error.status_code != 404 or route.suffix or route.parts[:1] == ("api",):
+                    raise
+                return await super().get_response("index.html", scope)
+
     if len(sockets) == 2:
         # Both listeners serve the app so the built page can use same-origin API paths.
-        app.mount("/", StaticFiles(directory=dist, html=True))
+        app.mount("/", Page(directory=dist, html=True))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=ports[0], loop="asyncio"))
     server.run(sockets=sockets)
 
