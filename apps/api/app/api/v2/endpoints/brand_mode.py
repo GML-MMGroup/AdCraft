@@ -8,7 +8,8 @@ import json
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 
-from app.core.config import get_settings
+from app.api.v2.endpoints.codex_boundary import require_director
+from app.core.config import Settings, get_settings
 from app.persistence.database import V2Database, create_v2_database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.brand_decision_repository import BrandDecisionRepository
@@ -32,6 +33,7 @@ from app.schemas.brand_professional_mode import (
     BrandCreativeMethodCatalogV1,
     BrandSkillSelectionRequestV1,
 )
+from app.services.agent_canvas_outside_calls import CodexExecutorActive
 from app.services.brand_capability_invocation import (
     BrandCapabilityInvocationService,
 )
@@ -48,8 +50,8 @@ from app.services.v2_structured_generation_runtime import StructuredGenerationRu
 router = APIRouter()
 
 
-def _brand_database() -> Iterator[V2Database]:
-    database = create_v2_database(get_settings().media_data_dir)
+def _brand_database(settings: Settings = Depends(get_settings)) -> Iterator[V2Database]:
+    database = create_v2_database(settings.media_data_dir)
     try:
         yield database
     finally:
@@ -88,11 +90,18 @@ _STATUS_BY_CODE = {
 }
 
 
-def _brand_runtime(database: V2Database) -> BrandCapabilityInvocationService:
-    return BrandCapabilityInvocationService(database)
+def _brand_runtime(
+    database: V2Database = Depends(_brand_database), settings: Settings = Depends(get_settings)
+) -> BrandCapabilityInvocationService:
+    return BrandCapabilityInvocationService(database, settings=settings)
 
 
 def _map_brand_error(error: V2PersistenceError) -> HTTPException:
+    if isinstance(error, CodexExecutorActive):
+        return HTTPException(
+            status_code=409,
+            detail={"code": error.code, "message": str(error), "details": error.details},
+        )
     return HTTPException(
         status_code=_STATUS_BY_CODE.get(error.code, 422),
         detail={"code": error.code, "message": str(error)},
@@ -143,10 +152,10 @@ def _raise_not_found() -> None:
 
 @router.get("/brand/creative-method-skills", response_model=BrandCreativeMethodCatalogV1)
 def get_creative_method_skills(
-    database: V2Database = Depends(_brand_database),
+    service: BrandCapabilityInvocationService = Depends(_brand_runtime),
 ) -> BrandCreativeMethodCatalogV1:
     """Reuse /video-skills separately for the existing audiovisual selector."""
-    return _brand_runtime(database).creative_method_catalog()
+    return service.creative_method_catalog()
 
 
 @router.post("/brand/decisions/{workflow_id}/select-skills", response_model=BrandDecisionPanelV1)
@@ -154,10 +163,12 @@ def post_skill_selection(
     workflow_id: str,
     request: BrandSkillSelectionRequestV1,
     database: V2Database = Depends(_brand_database),
+    service: BrandCapabilityInvocationService = Depends(_brand_runtime),
 ) -> BrandDecisionPanelV1:
+    if request.confirm:
+        require_director(database, workflow_id, "brand_select_skills")
     try:
         brand_id = _brand_id_for_workflow(database, workflow_id)
-        service = _brand_runtime(database)
         service.select_skills(brand_id, request)
     except V2PersistenceError as error:
         raise _map_brand_error(error) from error
@@ -182,8 +193,10 @@ def post_next_question(
     workflow_id: str,
     database: V2Database = Depends(_brand_database),
     request: BrandContinuationRequestV1 | None = None,
+    settings: Settings = Depends(get_settings),
 ) -> BrandOptionCardV1 | BrandFormV1 | Response:
     # Reject unadmitted requests before publishing durable background work.
+    require_director(database, workflow_id, "brand_next_question")
     try:
         _brand_id_for_workflow(database, workflow_id)
     except V2PersistenceError:
@@ -200,7 +213,7 @@ def post_next_question(
         return BrandContinuationWorker(
             database,
             publish=lambda identity: _prepare_next_question(
-                identity, database, admission_checked=True
+                identity, database, admission_checked=True, settings=settings
             ),
         ).run_workflow(
             workflow_id, retry_failed=bool(request and request.retry_failed), join_running=True
@@ -214,13 +227,17 @@ def post_next_question(
 
 
 def _prepare_next_question(
-    workflow_id: str, database: V2Database, *, admission_checked: bool = False
+    workflow_id: str,
+    database: V2Database,
+    *,
+    admission_checked: bool = False,
+    settings: Settings | None = None,
 ) -> BrandOptionCardV1 | BrandFormV1 | Response:
     try:
         brand_id = _brand_id_for_workflow(database, workflow_id)
     except V2PersistenceError:
         _raise_not_found()
-    service = _brand_runtime(database)
+    service = BrandCapabilityInvocationService(database, settings=settings)
     journey = service._repository.get_journey(brand_id)
     if journey is not None and journey.stage == "production":
         from app.services.brand_script_route import BrandScriptRouteService
@@ -400,6 +417,8 @@ def _prepare_next_question(
         return card
     except StructuredGenerationRuntimeError as error:
         raise _map_brand_runtime_error(error) from error
+    except CodexExecutorActive:
+        raise
     except V2PersistenceError as error:
         raise _map_brand_error(error) from error
 
@@ -412,12 +431,13 @@ def post_slot_selection(
     workflow_id: str,
     request: BrandSlotActionRequestV1,
     database: V2Database = Depends(_brand_database),
+    service: BrandCapabilityInvocationService = Depends(_brand_runtime),
 ) -> BrandJourneyStateV1:
+    require_director(database, workflow_id, "brand_select_slot")
     try:
         brand_id = _brand_id_for_workflow(database, workflow_id)
     except V2PersistenceError:
         _raise_not_found()
-    service = _brand_runtime(database)
     try:
         service.apply_slot_selection(
             brand_id,
@@ -442,12 +462,13 @@ def post_hypothesis_selection(
     workflow_id: str,
     request: BrandHypothesisActionRequestV1,
     database: V2Database = Depends(_brand_database),
+    service: BrandCapabilityInvocationService = Depends(_brand_runtime),
 ) -> BrandJourneyStateV1:
+    require_director(database, workflow_id, "brand_select_hypothesis")
     try:
         brand_id = _brand_id_for_workflow(database, workflow_id)
     except V2PersistenceError:
         _raise_not_found()
-    service = _brand_runtime(database)
     try:
         service.apply_hypothesis_selection(brand_id, request.hypothesis_id)
     except V2PersistenceError as error:
@@ -466,12 +487,13 @@ def post_treatment_selection(
     workflow_id: str,
     request: BrandTreatmentActionRequestV1,
     database: V2Database = Depends(_brand_database),
+    service: BrandCapabilityInvocationService = Depends(_brand_runtime),
 ) -> BrandJourneyStateV1:
+    require_director(database, workflow_id, "brand_select_treatment")
     try:
         brand_id = _brand_id_for_workflow(database, workflow_id)
     except V2PersistenceError:
         _raise_not_found()
-    service = _brand_runtime(database)
     try:
         service.apply_treatment_selection(
             brand_id,
@@ -497,7 +519,9 @@ def post_lock_treatment(
     workflow_id: str,
     request: BrandLockActionRequestV1,
     database: V2Database = Depends(_brand_database),
+    service: BrandCapabilityInvocationService = Depends(_brand_runtime),
 ) -> BrandJourneyStateV1:
+    require_director(database, workflow_id, "brand_lock_treatment")
     if not request.confirm:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -507,7 +531,6 @@ def post_lock_treatment(
         brand_id = _brand_id_for_workflow(database, workflow_id)
     except V2PersistenceError:
         _raise_not_found()
-    service = _brand_runtime(database)
     try:
         locked = service.lock_treatment(brand_id, content_digest=request.content_digest)
     except V2PersistenceError as error:
@@ -673,12 +696,13 @@ def inspect_decision_log(
 def inspect_traces(
     workflow_id: str = Query(min_length=1),
     database: V2Database = Depends(_brand_database),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
     try:
         _brand_id_for_workflow(database, workflow_id)
     except V2PersistenceError:
         _raise_not_found()
-    trace_path = get_settings().media_data_dir / "v2" / "runs" / workflow_id / "trace.json"
+    trace_path = settings.media_data_dir / "v2" / "runs" / workflow_id / "trace.json"
     if not trace_path.exists():
         return {"workflow_id": workflow_id, "traces": []}
     try:

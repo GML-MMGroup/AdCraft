@@ -58,7 +58,19 @@ class ModelSelectionService:
         self._catalog = catalog
         self._automatic_routing = automatic_routing or AutomaticModelRoutingService()
 
-    def validate_authoring(self, node: CanvasNodeV2) -> SelectedModelV1 | None:
+    def validate_authoring(
+        self,
+        node: CanvasNodeV2,
+        *,
+        provider_required: bool = True,
+        previous_model_ref: str | None = None,
+    ) -> SelectedModelV1 | None:
+        if not provider_required and node.node_type != "editing":
+            # Keep a provider preference for later. A new mock selection still needs
+            # mock mode, while an old one must not prevent editing the creative brief.
+            if node.model_ref != previous_model_ref and (node.model_ref or "").startswith("fake:"):
+                self._record(node.model_ref)
+            return None
         # A ready media reference already has its output. Resolving a model here
         # would require an unrelated generator just to attach an uploaded file.
         # Run admission independently calls validate_selection, even for Ready nodes.

@@ -12,7 +12,7 @@ from app.services.provider_credentials import (
     ProviderConnectionService,
     ProviderCredentialRegistry,
 )
-from app.services.provider_model_catalog import ProviderModelCatalogService
+from app.services.provider_model_catalog import ProviderModelCatalogService, fake_models_allowed
 
 
 _BOOTSTRAP_LOCK = Lock()
@@ -36,7 +36,9 @@ class ProviderModelBootstrapService:
             return self._bootstrap(now=now)
 
     def _bootstrap(self, *, now: str) -> ProviderModelBootstrapResult:
-        catalog = ProviderModelCatalogService(self._repository)
+        catalog = ProviderModelCatalogService(
+            self._repository, allow_fake=fake_models_allowed(self._settings)
+        )
         catalog.ensure_no_retired_defaults()
         registry = ProviderCredentialRegistry()
         connection_service = ProviderConnectionService(
@@ -74,6 +76,9 @@ class ProviderModelBootstrapService:
             if not had_models:
                 seeded_providers.append(provider_id)
 
+        # Preserve configured installation identities when importing legacy defaults.
+        # Their current availability is checked again by model selection at run time.
+        catalog = ProviderModelCatalogService(self._repository, allow_fake=True)
         existing = catalog.get_default_records()
         candidates = {
             key: model_ref

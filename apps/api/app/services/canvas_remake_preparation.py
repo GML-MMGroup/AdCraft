@@ -19,6 +19,7 @@ from app.schemas.agent_canvas import (
 from app.services.agent_canvas_assets import AgentCanvasAssetService
 from app.services.agent_canvas_bindings import AgentCanvasBindingService
 from app.services.agent_canvas_nodes import AgentCanvasNodeService
+from app.services.agent_canvas_outside_calls import OutsideCallGuard
 from app.services.agent_trace import V2AgentTraceWriter
 from app.services.canvas_remake import (
     MatchPlan,
@@ -60,12 +61,14 @@ class RemakePreparation:
         bindings: AgentCanvasBindingService,
         nodes: AgentCanvasNodeService,
         catalog: ProviderModelCatalogService,
+        outside_calls: OutsideCallGuard,
     ):
         self.settings = settings
         self.assets = assets
         self.bindings = bindings
         self.nodes = nodes
         self.catalog = catalog
+        self.outside_calls = outside_calls
 
     def references(self, node: CanvasNodeV2) -> list[ResolvedMediaInputSnapshotV2]:
         inputs, missing = self.bindings.resolve_media_input_snapshots(
@@ -208,7 +211,7 @@ class RemakePreparation:
         error_code = "remake_analysis_failed"
         output = None
         try:
-            duration, aspect, times, plan = self.analyze(items, node.summary_prompt or "", locale)
+            duration, aspect, times, plan = self.analyze(items, node, locale)
             validate_observations(plan, images=len(items) - 1, frames=len(times), duration=duration)
             output = {"frame_times": times, "plan": plan.model_dump(mode="json")}
             error_code = None
@@ -240,7 +243,7 @@ class RemakePreparation:
             )
 
     def analyze(
-        self, items: list[ResolvedMediaInputSnapshotV2], direction: str, locale: str
+        self, items: list[ResolvedMediaInputSnapshotV2], node: CanvasNodeV2, locale: str
     ) -> tuple[float, str, list[float], MatchPlan]:
         settings = self.settings
         model = self.catalog.get_model(VISION_MODEL)
@@ -282,6 +285,15 @@ class RemakePreparation:
                     image_preview(path, settings),
                 )
             )
+        self.outside_calls.check(
+            node.workflow_id,
+            node_id=node.node_id,
+            require_node=True,
+            kind="analysis",
+            operation="remake_vision",
+            provider=model.provider_id,
+            model_id=VISION_MODEL,
+        )
         try:
             response = httpx.post(
                 settings.agent_runtime_base_url.rstrip("/") + "/internal/v1/remake-vision",
@@ -292,7 +304,7 @@ class RemakePreparation:
                     "apiKey": api_key,
                     "observations": observations,
                     "locale": locale,
-                    "direction": direction,
+                    "direction": node.summary_prompt or "",
                 },
                 timeout=120,
                 trust_env=False,

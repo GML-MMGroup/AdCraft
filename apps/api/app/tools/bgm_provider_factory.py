@@ -25,7 +25,13 @@ CallbackBaseUrlResolver = Callable[[], str]
 
 
 class BgmProviderAdapter(Protocol):
-    def generate_bgm_audio(self, bgm_plan: dict[str, Any], workflow_id: str) -> dict[str, Any]: ...
+    def generate_bgm_audio(
+        self,
+        bgm_plan: dict[str, Any],
+        workflow_id: str,
+        *,
+        before_submit: Callable[[], None] | None = None,
+    ) -> dict[str, Any]: ...
 
     def retrieve_bgm_audio_task(
         self,

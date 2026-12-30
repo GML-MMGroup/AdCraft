@@ -26,6 +26,7 @@ from app.services.provider_credentials import (
 from app.services.provider_model_catalog import (
     OpenRouterCatalogAdapter,
     ProviderModelCatalogService,
+    fake_models_allowed,
 )
 from app.services.video_editing import VideoEditingService
 from app.services.workflow_graph import WorkflowGraphService
@@ -230,7 +231,10 @@ def get_provider_model_catalog_service(
         else None
     )
     service = ProviderModelCatalogService(
-        repository, openrouter_adapter=openrouter_adapter, siliconflow_adapter=siliconflow_adapter
+        repository,
+        openrouter_adapter=openrouter_adapter,
+        siliconflow_adapter=siliconflow_adapter,
+        allow_fake=fake_models_allowed(settings),
     )
     try:
         yield service

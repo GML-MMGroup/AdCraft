@@ -59,6 +59,7 @@ from app.schemas.agent_working_documents import (
 )
 from app.schemas.v2_persistence import V2EventInsert
 from app.services.agent_canvas_conversation import VideoAgentGateway
+from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.agent_canvas_storyboard_sequences import (
     StoryboardSequenceAuthoringService,
 )
@@ -1459,7 +1460,9 @@ class ProgressiveStoryboardReadyService:
         node: CanvasNodeV2,
         bindings: tuple[CanvasBindingV2, ...],
     ) -> None:
-        if self._binding_capability_validator is None:
+        if self._binding_capability_validator is None or not provider_enabled(
+            self._workflows.database, node.workflow_id, node.node_id
+        ):
             return
         references = tuple(
             binding

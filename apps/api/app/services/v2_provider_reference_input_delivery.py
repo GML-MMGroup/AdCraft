@@ -23,6 +23,7 @@ from app.schemas.agent_canvas_runtime import (
     ResolvedModelExecutionV1,
 )
 from app.schemas.seedance_inputs import StoryboardGridGroundingPlanV1
+from app.services.agent_canvas_outside_calls import OutsideCallGuard
 from app.services.agent_canvas_reference_semantics import (
     compile_provider_reference_instruction,
 )
@@ -399,7 +400,9 @@ class V2ProviderReferenceInputDeliveryService:
         self._data_dir = data_dir
         self._settings = settings or get_settings()
         self._asset_store = V2AssetStoreService(data_dir)
-        self._asset_library = V2AssetLibraryRepository(create_v2_database(data_dir))
+        database = create_v2_database(data_dir)
+        self._asset_library = V2AssetLibraryRepository(database)
+        self._outside_calls = OutsideCallGuard(database)
         self._library_preview = V2LibraryReferencePreviewResolver(data_dir)
         self._renditions = V2AssetRenditionService(data_dir)
         self._converter = MediaInputConverter(
@@ -476,6 +479,8 @@ class V2ProviderReferenceInputDeliveryService:
     def deliver_canvas_inputs(
         self,
         *,
+        workflow_id: str | None = None,
+        target_node_id: str | None = None,
         model_resolution: ResolvedModelExecutionV1,
         inputs: tuple[ResolvedMediaInputSnapshotV2, ...],
         grounding_plan: StoryboardGridGroundingPlanV1 | None = None,
@@ -584,6 +589,8 @@ class V2ProviderReferenceInputDeliveryService:
                     input_snapshot,
                     version,
                     delivery_modes,
+                    workflow_id=workflow_id,
+                    target_node_id=target_node_id,
                     upload_local_video=(
                         context.provider_protocol == "ark_video"
                         and self._settings.media_mode.strip().lower() == "real"
@@ -814,6 +821,8 @@ class V2ProviderReferenceInputDeliveryService:
         version: AssetVersionMetadataV2,
         delivery_modes: frozenset[str],
         *,
+        workflow_id: str | None = None,
+        target_node_id: str | None = None,
         blur_storyboard_grid: bool = False,
         thumbnail_prop_reference: bool = False,
         upload_local_video: bool = False,
@@ -977,6 +986,14 @@ class V2ProviderReferenceInputDeliveryService:
                     self._settings,
                     storage.resolve_local_path(version.storage_key),
                     version.mime_type,
+                    before_upload=lambda: self._outside_calls.check(
+                        workflow_id,
+                        node_id=target_node_id,
+                        require_node=True,
+                        kind="video",
+                        operation="upload_reference",
+                        provider="volcengine_ark",
+                    ),
                 )
             except ArkReferenceUploadError as error:
                 return _canvas_delivery_failure(input_snapshot, str(error))

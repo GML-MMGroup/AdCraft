@@ -18,6 +18,7 @@ from app.persistence.agent_canvas_storyboard_journey_recovery import (
     recovery_conflict,
     release_suppressed_reservation_in_transaction,
 )
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.agent_canvas_auto_run_repository import (
@@ -3138,6 +3139,7 @@ class AgentCanvasConversationRepository:
                 select(turn.turn_id)
                 .join(event, func.json_extract(event.payload_json, "$.turn_id") == turn.turn_id)
                 .where(
+                    provider_workflow(turn.workflow_id),
                     turn.workflow_id == workflow_id,
                     turn.turn_kind == "message",
                     turn.status == "queued",
@@ -3175,8 +3177,9 @@ class AgentCanvasConversationRepository:
                         operation_stage="provider_waiting",
                         retry_snapshot_json=_dump(
                             {
-                                **json.loads(str(turn["retry_snapshot_json"])),
+                                # A retry has no new user entry. Preserve its original cursor.
                                 "source_message_id": self._message_id_for_turn(connection, turn_id),
+                                **json.loads(str(turn["retry_snapshot_json"])),
                                 "frozen_agent_request_digest": frozen_agent_request_digest,
                                 "response_locale": response_locale,
                             }
@@ -4495,9 +4498,10 @@ class AgentCanvasConversationRepository:
                     "capability_command",
                 }
                 if not is_typed_continuation_snapshot:
-                    retry_snapshot["source_message_id"] = self._message_id_for_turn(
-                        connection, turn_id
-                    )
+                    if not retry_snapshot.get("source_message_id"):
+                        retry_snapshot["source_message_id"] = self._message_id_for_turn(
+                            connection, turn_id
+                        )
                     if frozen_agent_request_digest is not None:
                         retry_snapshot["frozen_agent_request_digest"] = frozen_agent_request_digest
                     else:
@@ -5693,6 +5697,7 @@ class AgentCanvasConversationRepository:
                     for value in connection.execute(
                         select(turn.turn_id)
                         .where(
+                            provider_workflow(turn.workflow_id),
                             turn.status.in_(("queued", "running")),
                             # Guided actions attach their turn just after creating it.
                             turn.turn_kind.in_(("message", "proposal_action", "command_action"))

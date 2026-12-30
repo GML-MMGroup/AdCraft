@@ -25,6 +25,7 @@ from app.services.agent_canvas_continuation_lease import (
     wait_for_heartbeat,
 )
 from app.services.agent_canvas_explicit_retry import explicit_turn_retryable
+from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.pi_agent_runtime_client import PiAgentRuntimeError
 from app.services.v2_agent_contract_registry import (
     AgentStructuredContractRegistryError,
@@ -137,7 +138,19 @@ class AgentCanvasContinuationWorker:
             lease_lost=lease_lost,
         )
 
+    def _pause(self, delivery: ContinuationDeliveryV2) -> str:
+        self._outbox.pause_for_executor(
+            delivery.continuation_id,
+            worker_id=self._worker_id,
+            lease_generation=delivery.lease_generation,
+            now=self._clock(),
+        )
+        return "deferred"
+
     def _process_one(self, delivery: ContinuationDeliveryV2) -> str:
+        # Another delivery in this batch may have spent minutes in the Agent.
+        if not provider_enabled(self._outbox.database, delivery.workflow_id):
+            return self._pause(delivery)
         lease_scope = ContinuationLeaseScope(
             self._outbox,
             continuation_id=delivery.continuation_id,
@@ -239,6 +252,8 @@ class AgentCanvasContinuationWorker:
                         return "lease_lost"
                     raise
             error_code, retryable, turn_retryable = _structured_failure(error)
+            if error_code == "codex_executor_active":
+                return self._pause(delivery)
             try:
                 if recoverable_runtime_outage(error):
                     wait = runtime_recovery_wait(

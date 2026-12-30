@@ -44,6 +44,7 @@ from app.services.agent_canvas_authoring_validation import (
     validate_node_binding,
 )
 from app.services.agent_canvas_connection_policy import AgentCanvasConnectionPolicyService
+from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.agent_canvas_reference_semantics import AgentCanvasReferenceSemanticPolicy
 
 
@@ -229,11 +230,11 @@ class AgentCanvasBindingService:
                     "A storyboard grid cannot have more than one sequence visual anchor.",
                     stage="agent_canvas_binding_service",
                 )
-        if self._binding_capability_validator is not None and target.node_type in {
-            "image",
-            "video",
-            "audio",
-        }:
+        if (
+            self._binding_capability_validator is not None
+            and target.node_type in {"image", "video", "audio"}
+            and provider_enabled(self._workflows.database, workflow_id, target.node_id)
+        ):
             input_types = {
                 _binding_input_type(binding.input_role)
                 for binding in incoming

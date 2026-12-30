@@ -61,6 +61,7 @@ from app.api.v2.etag import (
 from app.persistence.agent_canvas_requirement_repository import (
     AgentCanvasRequirementRepository,
 )
+from app.api.v2.endpoints.codex_boundary import require_director
 from app.core.config import Settings, get_settings
 from app.persistence.agent_canvas_repository import (
     AgentCanvasDocumentRepository,
@@ -295,6 +296,7 @@ from app.services.agent_canvas_bindings import AgentCanvasBindingService
 from app.services.agent_canvas_connected_authoring import AgentCanvasConnectedAuthoringService
 from app.services.agent_canvas_connection_policy import AgentCanvasConnectionPolicyService
 from app.services.agent_canvas_nodes import AgentCanvasNodeService
+from app.services.agent_canvas_outside_calls import OutsideCallGuard, provider_enabled
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
     build_default_node_dispatcher,
@@ -458,9 +460,10 @@ from app.services.model_selection import ModelSelectionService, missing_default_
 from app.services.model_resolution import ModelResolutionService
 from app.services.provider_adapter_registry import build_trusted_provider_adapter_registry
 from app.services.provider_model_bootstrap import ProviderModelBootstrapService
-from app.services.provider_model_catalog import ProviderModelCatalogService
+from app.services.provider_model_catalog import ProviderModelCatalogService, fake_models_allowed
 from app.services.agent_model_trace_sessions import isolated_agent_model_replay_enabled
 from app.services.durable_pi_run import DurablePiRunService
+from app.services.v2_structured_generation_runtime import StructuredGenerationRuntime
 from app.services.brand_production_handoff import (
     BrandProductionHandoffService,
     check_locked_elements,
@@ -750,6 +753,7 @@ def create_agent_canvas_runtime(
     )
     model_catalog = ProviderModelCatalogService(
         model_repository,
+        allow_fake=fake_models_allowed(settings),
         capability_available=(
             lambda provider_id, capability: capability == "text" and provider_id in replay_providers
         )
@@ -764,7 +768,7 @@ def create_agent_canvas_runtime(
     model_resolution = ModelResolutionService(
         model_selection,
         model_repository,
-        allow_fake=(settings.agent_runtime_mode == "fake" or settings.media_mode == "mock"),
+        allow_fake=fake_models_allowed(settings),
         acceptance_replay_model_ref=replay_model_ref if replay_enabled else None,
         adapter_registry=adapter_registry,
     )
@@ -1285,7 +1289,7 @@ def create_agent_canvas_runtime(
             gateway=(
                 DeterministicVideoParameterIntentGateway()
                 if settings.agent_runtime_mode == "fake"
-                else PiVideoParameterIntentGateway()
+                else PiVideoParameterIntentGateway(StructuredGenerationRuntime(settings=settings))
             ),
             authoring_repository=workflow_repository,
             runtime_repository=runtime_repository,
@@ -1669,12 +1673,31 @@ def create_agent_canvas_runtime(
         """Publish the first Brand interaction after the production gate."""
 
         del response_locale
-        from app.api.v2.endpoints.brand_mode import post_next_question
+        from app.api.v2.endpoints.brand_mode import _has_guided_production_turn, post_next_question
+        from app.persistence.brand_continuation_repository import BrandContinuationRepository
         from app.schemas.brand_professional_mode import BrandContinuationRequestV1
 
+        def defer_accepted_question() -> None:
+            # The completed chat will not run again. Preserve its initial question
+            # even when the switch happened before the worker could claim it.
+            if _has_guided_production_turn(database, workflow_id):
+                BrandContinuationRepository(database).ensure_current(workflow_id)
+
+        if not provider_enabled(database, workflow_id):
+            defer_accepted_question()
+            return
         try:
-            post_next_question(workflow_id, database, BrandContinuationRequestV1(retry_failed=True))
-        except Exception:  # noqa: BLE001 - the gate remains durable and retryable.
+            post_next_question(
+                workflow_id, database, BrandContinuationRequestV1(retry_failed=True), settings
+            )
+        except Exception as error:  # noqa: BLE001 - the gate remains durable and retryable.
+            if (
+                isinstance(error, HTTPException)
+                and isinstance(error.detail, dict)
+                and error.detail.get("code") == "codex_executor_active"
+            ):
+                defer_accepted_question()
+                return
             logger.exception(
                 "Brand guided interaction projection failed.",
                 extra={"workflow_id": workflow_id},
@@ -1844,7 +1867,7 @@ def create_agent_canvas_runtime(
     guided_interactions.set_product_submitter(guided_product_inputs.submit_interaction)
     guided_interactions.set_reference_submitter(guided_reference_sources.submit_interaction)
     brand_bridge = BrandGuidedInteractionBridge(database)
-    brand_service = BrandCapabilityInvocationService(database)
+    brand_service = BrandCapabilityInvocationService(database, settings=settings)
     brand_submitter = BrandGuidedInteractionSubmitter(database, brand_service, brand_bridge)
     guided_interactions.set_brand_submitter(brand_submitter.submit_interaction)
 
@@ -2424,6 +2447,9 @@ def update_agent_execution_settings(
             request,
             expected_revision=expected_revision,
         )
+        # Interrupted commands otherwise recover only on process startup.
+        if request.generation_executor == "provider" and request.confirm_provider_billing:
+            runtime.commands.recover_applying_plans(workflow_id=workflow_id)
     except V2PersistenceError as error:
         raise _persistence_http_error(error) from error
     response.headers["ETag"] = _agent_settings_etag(settings.revision)
@@ -2562,7 +2588,10 @@ def get_remake_preparation(
         runtime.assets,
         runtime.bindings,
         runtime.nodes,
-        ProviderModelCatalogService(ProviderModelRepository(runtime.database)),
+        ProviderModelCatalogService(
+            ProviderModelRepository(runtime.database), allow_fake=fake_models_allowed(settings)
+        ),
+        OutsideCallGuard(runtime.database),
     )
 
 
@@ -2575,6 +2604,10 @@ def prepare_remake(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     preparation: Annotated[RemakePreparation, Depends(get_remake_preparation)],
 ) -> CanvasNodeV2:
+    if request.choice is None:
+        require_director(
+            runtime.database, workflow_id, "remake_vision", kind="analysis", node_id=node_id
+        )
     try:
         node = preparation.prepare(runtime.workflows.get_node(workflow_id, node_id), request)
         response.headers["ETag"] = workflow_etag(
@@ -2972,11 +3005,23 @@ def _remake_source_plan(
         if asset.media_type != "video" or asset.status != "ready":
             raise ValueError("invalid_video")
         path = runtime.assets.resolve_asset_version_path(request.asset_id, request.version_id)
-        catalog = ProviderModelRepository(runtime.database)
-        selection = catalog.get_defaults().get("video")
+        catalog = ProviderModelCatalogService(
+            ProviderModelRepository(runtime.database), allow_fake=fake_models_allowed(settings)
+        )
+        selection = catalog.get_default_records().get("video")
         if selection is None:
             raise missing_default_model_error("video")
         model = catalog.get_model(selection.model_ref)
+        if model.provider_id == "fake" and model.availability != "available":
+            raise _http_error(
+                "model_unavailable",
+                409,
+                "The selected video model is currently unavailable.",
+                details={
+                    "model_ref": model.model_ref,
+                    "unavailable_reason": model.unavailable_reason,
+                },
+            )
         return path, plan_remake(*probe_video(path, settings, include_audio_tail=True), model)
     except V2PersistenceError as error:
         raise _persistence_http_error(error) from error
@@ -3105,6 +3150,9 @@ def commit_guided_product_input(
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> GuidedProductInputCommitResponseV1:
+    # Character and scene answers also enqueue a director turn in the commit.
+    if request.source_role != "product":
+        require_director(runtime.database, workflow_id, "guided_asset_source")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -3127,6 +3175,7 @@ def analyze_remake_script(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> RemakeScriptResult:
+    require_director(runtime.database, workflow_id, "remake_script", kind="analysis")
     try:
         runtime.projects.get_workflow(workflow_id)
         return analyze_workflow_clip(workflow_id, runtime.assets, settings, request)
@@ -3347,7 +3396,11 @@ def get_chat_timeline(
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> ChatTimelineListResponseV2:
     try:
-        session = runtime.conversation_repository.get_guidance_session_or_none(workflow_id)
+        session = (
+            runtime.conversation_repository.get_guidance_session_or_none(workflow_id)
+            if provider_enabled(runtime.database, workflow_id)
+            else None
+        )
         if session is not None:
             session = runtime.guidance_orphan_recovery.recover_open_question(session)
         if (
@@ -3393,6 +3446,7 @@ def submit_chat_message(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ChatTurnAcceptedV2:
+    require_director(runtime.database, workflow_id, "director_chat")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -3446,6 +3500,7 @@ def advance_guidance(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ChatTurnAcceptedV2:
+    require_director(runtime.database, workflow_id, "advance_guidance")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -3511,6 +3566,7 @@ def act_on_decision_bundle(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> DecisionBundleActionAcceptedV1:
+    require_director(runtime.database, workflow_id, "decision_bundle")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -3583,6 +3639,7 @@ def retry_chat_turn(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ChatTurnAcceptedV2:
+    require_director(runtime.database, workflow_id, "retry_turn")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -3644,8 +3701,11 @@ def submit_guided_interaction(
     background_tasks: BackgroundTasks,
     response: Response,
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
+    settings: Annotated[Settings, Depends(get_settings)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> GuidedInteractionAcceptedV1:
+    if not (isinstance(request, GuidedMediaReviewSubmitV1) and request.action == "accept"):
+        require_director(runtime.database, workflow_id, "guided_interaction")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -3708,7 +3768,7 @@ def submit_guided_interaction(
                 resource_type=AcceptedBackgroundResourceType.INTERACTION,
                 resource_id=interaction_id,
                 callback=_publish_next_brand_interaction_after_form_submit,
-                args=(runtime, workflow_id),
+                args=(runtime, workflow_id, settings),
             ),
         )
     elif is_brand_concept_selection and not accepted.replayed:
@@ -3724,7 +3784,7 @@ def submit_guided_interaction(
                 resource_type=AcceptedBackgroundResourceType.INTERACTION,
                 resource_id=interaction_id,
                 callback=_publish_next_brand_interaction_after_form_submit,
-                args=(runtime, workflow_id),
+                args=(runtime, workflow_id, settings),
             ),
         )
     elif not accepted.replayed:
@@ -3754,6 +3814,7 @@ def act_on_chat_proposal(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ChatTurnAcceptedV2:
+    require_director(runtime.database, workflow_id, "proposal_action")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -3921,6 +3982,7 @@ def act_on_command_plan(
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ChatTurnAcceptedV2:
+    require_director(runtime.database, workflow_id, "command_plan")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -3961,6 +4023,7 @@ def apply_guided_action(
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> ChatTurnAcceptedV2:
+    require_director(runtime.database, workflow_id, "guided_action")
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
@@ -4078,6 +4141,8 @@ def get_creative_session(
 ) -> GuidedSessionStateV2:
     try:
         session = runtime.conversation_repository.get_guidance_session(workflow_id)
+        if not provider_enabled(runtime.database, workflow_id):
+            return session
         return runtime.guidance_orphan_recovery.recover_open_question(session)
     except V2PersistenceError as error:
         raise _persistence_http_error(error) from error
@@ -4452,6 +4517,8 @@ def _process_agent_turn_and_resume(
     workflow_id: str,
     turn_id: str,
 ) -> None:
+    if not provider_enabled(runtime.database, workflow_id):
+        return
     turn = runtime.conversations.get_turn(turn_id)
     # Recovery can finish between message acceptance and stream creation.
     if turn.status in {"completed", "failed"}:
@@ -4519,16 +4586,16 @@ def _finish_turn_stream(runtime: AgentCanvasRuntime, turn: ChatTurnV2) -> None:
 def _publish_next_brand_interaction_after_form_submit(
     runtime: AgentCanvasRuntime,
     workflow_id: str,
-    submission_id: str | None = None,
+    settings: Settings,
 ) -> None:
     """Wake durable Brand work; duplicate callbacks never retry a failed attempt."""
     from app.services.brand_continuation import BrandContinuationWorker
 
-    del submission_id
     try:
-        BrandContinuationWorker(runtime.database).run_workflow(workflow_id)
+        BrandContinuationWorker(runtime.database, settings=settings).run_workflow(workflow_id)
     except V2PersistenceError as error:
         if error.code not in {
+            "codex_executor_active",
             "brand_form_generation_in_progress",
             "brand_treatment_expansion_retry_required",
             "brand_context_stale",

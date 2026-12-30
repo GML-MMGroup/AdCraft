@@ -80,6 +80,7 @@ from app.services.creative_method_skill_catalog import (
     creative_method_seed_dir,
 )
 from app.services.agent_canvas_video_skills import VideoSkillRegistry
+from app.services.agent_canvas_outside_calls import CodexExecutorActive
 from app.services.v2_structured_generation_runtime import (
     StructuredGenerationRuntime,
     StructuredGenerationRuntimeError,
@@ -897,6 +898,8 @@ class BrandCapabilityInvocationService:
             for item in output.form_answer_intents:
                 if item.question_id in {answer.question_id for answer in custom_answers}:
                     intents[item.question_id] = item.intent
+        except CodexExecutorActive:
+            raise
         except (StructuredGenerationRuntimeError, V2PersistenceError):
             # A classification outage must preserve the established custom
             # answer path; it must not make form confirmation unavailable.
@@ -960,6 +963,8 @@ class BrandCapabilityInvocationService:
             if interpretation is None:
                 return "answer", None
             return interpretation.intent, interpretation.direction
+        except CodexExecutorActive:
+            raise
         except Exception:  # noqa: BLE001 - classifier failure falls back to answer
             return "answer", None
 

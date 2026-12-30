@@ -61,22 +61,28 @@ class AgentCanvasAutoRunDispatcher:
         self._terminal_failure_publisher = terminal_failure_publisher
 
     def run_once(self) -> AutoRunDispatcherCycle:
-        claimed = self._commands.claim_due(
-            worker_id=self._worker_id,
-            now=self._clock(),
-            batch_limit=self._batch_limit,
-            lease_duration=self._lease_duration,
-        )
         submitted = 0
         retried = 0
         failed = 0
-        for claim in claimed:
+        claimed_count = 0
+        # Claim only when ready to start. An earlier job may outlive an executor change.
+        for _ in range(self._batch_limit):
+            claimed = self._commands.claim_due(
+                worker_id=self._worker_id,
+                now=self._clock(),
+                batch_limit=1,
+                lease_duration=self._lease_duration,
+            )
+            if not claimed:
+                break
+            claim = claimed[0]
+            claimed_count += 1
             outcome = self._dispatch_one(claim)
             submitted += outcome == "submitted"
             retried += outcome == "retried"
             failed += outcome == "failed"
         return AutoRunDispatcherCycle(
-            claimed=len(claimed),
+            claimed=claimed_count,
             submitted=submitted,
             retried=retried,
             failed=failed,

@@ -13,6 +13,7 @@ import httpx
 from filelock import FileLock, Timeout
 
 from app.core.config import Settings
+from app.persistence.database import create_v2_database
 from app.persistence.errors import V2PersistenceError
 from app.schemas.remake_script import (
     RemakeScriptRequest,
@@ -21,6 +22,7 @@ from app.schemas.remake_script import (
     RemakeShotList,
 )
 from app.services.agent_canvas_assets import AgentCanvasAssetService
+from app.services.agent_canvas_outside_calls import OutsideCallGuard
 from app.services.agent_trace import V2AgentTraceWriter, utc_now
 from app.services.provider_credentials import ProviderCredentialRegistry
 
@@ -148,7 +150,11 @@ def _read_clip(path: Path, settings: Settings, segment: str) -> tuple[float, flo
 
 
 def _analyze(
-    path: Path, settings: Settings, request: RemakeScriptRequest, images: list[dict[str, str]]
+    path: Path,
+    settings: Settings,
+    request: RemakeScriptRequest,
+    images: list[dict[str, str]],
+    workflow_id: str,
 ) -> RemakeScriptResult:
     origin = urlsplit(settings.llm_base_url or "")
     provider = ProviderCredentialRegistry().get("volcengine_ark")
@@ -163,6 +169,17 @@ def _analyze(
             "Configure the Ark text provider and real Agent runtime for video analysis.",
         )
     start, duration, aspect, video = _read_clip(path, settings, request.segment)
+    database = create_v2_database(settings.media_data_dir)
+    try:
+        OutsideCallGuard(database).check(
+            workflow_id,
+            kind="analysis",
+            operation="remake_script",
+            provider="volcengine_ark",
+            model_id=MODEL,
+        )
+    finally:
+        database.dispose()
     try:
         response = httpx.post(
             settings.agent_runtime_base_url.rstrip("/") + "/internal/v1/remake-script",
@@ -254,7 +271,7 @@ def analyze_workflow_clip(
                         + base64.b64encode(preview.body).decode("ascii"),
                     }
                 )
-            result = _analyze(path, settings, request, images)
+            result = _analyze(path, settings, request, images, workflow_id)
             temporary = result_path.with_suffix(".tmp")
             temporary.write_text(result.model_dump_json(), encoding="utf-8")
             temporary.replace(result_path)

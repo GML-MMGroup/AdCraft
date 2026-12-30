@@ -28,6 +28,7 @@ from app.schemas.agent_runtime import (
     AgentRunRequest,
     AgentRuntimeEvent,
 )
+from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallGuard
 from app.services.pi_agent_runtime_client import (
     PiAgentRuntimeClient,
     PiAgentRuntimeError,
@@ -57,6 +58,7 @@ _SAFE_AUDIT_IDENTITY_FIELDS = {
     "workflow_id",
 }
 _PRE_SUBMISSION_FAILURE_CODES = {
+    "codex_executor_active",
     "agent_context_input_missing",
     "agent_model_capability_mismatch",
     "agent_model_incompatible",
@@ -79,6 +81,7 @@ _STRUCTURED_FAILURE_CODES = {
     "agent_structured_output_invalid",
 }
 _SAFE_FAILURE_MESSAGES = {
+    "codex_executor_active": "This work is carried out by Codex.",
     "agent_contract_validation_failed": "Agent contract validation failed.",
     "agent_context_input_missing": "Agent Prompt input is incomplete.",
     "agent_deadline_exceeded": "Agent run deadline exceeded.",
@@ -399,6 +402,25 @@ class DurablePiRunService:
                         extra={"run_id": request.run_id},
                     )
 
+            node_id = identity_fields.get("node_id")
+            model = request.model_ref or model_ref
+            try:
+                OutsideCallGuard(database).check(
+                    request.context.workflow_id,
+                    operation=request.operation,
+                    node_id=node_id if isinstance(node_id, str) else None,
+                    require_node=request.operation
+                    in {"execute_canvas_text", "execute_canvas_script", "author_role_brief"},
+                    provider=model.partition(":")[0] if model and ":" in model else None,
+                    model_id=model,
+                )
+            except CodexExecutorActive as error:
+                # Finish the owned lease and let the turn/preparation close normally.
+                raise PiAgentRuntimeError(
+                    error.code,
+                    str(error),
+                    retryable="turn_id" in identity_fields,
+                ) from error
             if on_presentation is None:
                 outcome = self._client.run(request, on_event=persist_event)
             else:

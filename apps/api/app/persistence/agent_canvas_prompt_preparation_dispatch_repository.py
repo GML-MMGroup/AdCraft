@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 
 from app.persistence.agent_canvas_node_revision_write import node_revision_values
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -710,6 +711,14 @@ class AgentCanvasPromptPreparationDispatchRepository:
                         and_(
                             AgentCanvasPromptPreparationOutboxRow.status == "leased",
                             AgentCanvasPromptPreparationOutboxRow.lease_expires_at <= now_value,
+                        ),
+                    )
+                    due = and_(
+                        due,
+                        provider_workflow(AgentCanvasPromptPreparationOutboxRow.workflow_id),
+                        provider_workflow(
+                            AgentCanvasPromptPreparationOutboxRow.workflow_id,
+                            AgentCanvasPromptPreparationOutboxRow.node_id,
                         ),
                     )
                     # Select runnable and exhausted rows independently.  An

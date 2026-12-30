@@ -84,9 +84,15 @@ class AgentRunRecord:
 
 
 def _unsubmitted_runtime_failure(failure: Mapping[str, Any]) -> bool:
-    """Require explicit evidence that an unreachable runtime never reached a model."""
+    """Only reopen work with explicit evidence that it never reached a model."""
 
     audit = failure.get("audit")
+    if failure.get("code") == "codex_executor_active":
+        return (
+            isinstance(audit, Mapping)
+            and audit.get("model_submission_count") == 0
+            and audit.get("failure_boundary") == "operation_preparation"
+        )
     return (
         failure.get("code") == "agent_runtime_unavailable"
         and failure.get("retryable") is True

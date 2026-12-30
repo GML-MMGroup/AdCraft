@@ -7,31 +7,42 @@ import logging
 import time
 from typing import Any
 
+from app.core.config import Settings
 from app.persistence.agent_canvas_conversation_repository import AgentCanvasConversationRepository
 from app.persistence.brand_continuation_repository import BrandContinuationRepository
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
+from app.services.agent_canvas_outside_calls import CodexExecutorActive, provider_enabled
 
 logger = logging.getLogger(__name__)
 
 
 class BrandContinuationWorker:
     def __init__(
-        self, database: V2Database, *, publish: Callable[[str], Any] | None = None
+        self,
+        database: V2Database,
+        *,
+        settings: Settings | None = None,
+        publish: Callable[[str], Any] | None = None,
     ) -> None:
         self.database = database
+        self.settings = settings
         self.repository = BrandContinuationRepository(database)
         self.publish = publish or self._publish
 
     def _publish(self, workflow_id: str) -> Any:
         from app.api.v2.endpoints.brand_mode import _prepare_next_question
 
-        return _prepare_next_question(workflow_id, self.database)
+        return _prepare_next_question(workflow_id, self.database, settings=self.settings)
 
     def run_workflow(
         self, workflow_id: str, *, retry_failed: bool = False, join_running: bool = False
     ) -> Any:
+        if not provider_enabled(self.database, workflow_id):
+            if join_running:
+                raise CodexExecutorActive()
+            return None
         work_id = self.repository.ensure_current(workflow_id)
         if work_id is None:
             return self.publish(workflow_id)
@@ -41,8 +52,12 @@ class BrandContinuationWorker:
         row = self.repository.get(work_id)
         if join_running:
             while row["status"] == "running" and row["lease_until"] > int(time.time()):
+                if not provider_enabled(self.database, workflow_id):
+                    raise CodexExecutorActive()
                 time.sleep(0.05)
                 row = self.repository.get(work_id)
+            if row["status"] == "queued" and not provider_enabled(self.database, workflow_id):
+                raise CodexExecutorActive()
         if row["status"] == "completed":
             # The current card was already published; the existing endpoint reuses it.
             return self.publish(workflow_id)
@@ -62,6 +77,8 @@ class BrandContinuationWorker:
                 continue
             try:
                 self._run(claim)
+            except CodexExecutorActive:
+                continue
             except Exception:
                 # Failure is terminal for this attempt; polling never retries it.
                 logger.exception("Brand continuation failed work_id=%s", work_id)
@@ -71,6 +88,11 @@ class BrandContinuationWorker:
     def _run(self, claim: dict[str, Any]) -> Any:
         try:
             result = self.publish(claim["workflow_id"])
+        except CodexExecutorActive:
+            # A switch between model requests leaves accepted choices and
+            # the latest stage checkpoint in place for the next provider run.
+            self.repository.finish(claim, requeue=True)
+            raise
         except Exception as error:
             detail = getattr(error, "detail", None)
             code = (detail.get("code") if isinstance(detail, dict) else None) or getattr(

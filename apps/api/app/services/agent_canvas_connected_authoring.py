@@ -18,6 +18,7 @@ from app.schemas.agent_canvas import (
     CanvasNodeV2,
 )
 from app.services.agent_canvas_connection_policy import AgentCanvasConnectionPolicyService
+from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.agent_canvas_reference_semantics import AgentCanvasReferenceSemanticPolicy
 from app.services.model_selection import ModelSelectionService
 
@@ -88,7 +89,9 @@ class AgentCanvasConnectedAuthoringService:
         )
         source, target = (node, anchor) if request.direction == "upstream" else (anchor, node)
         if self._model_selection is not None:
-            self._model_selection.validate_authoring(node)
+            self._model_selection.validate_authoring(
+                node, provider_required=provider_enabled(self._workflows.database, workflow_id)
+            )
         decision = self._connection_policy.require(
             source_node_type=source.node_type,
             target_node_type=target.node_type,
@@ -97,7 +100,9 @@ class AgentCanvasConnectedAuthoringService:
         incoming = tuple(
             binding for binding in workflow.bindings if binding.target_node_id == target.node_id
         )
-        if self._binding_capability_validator is not None:
+        if self._binding_capability_validator is not None and provider_enabled(
+            self._workflows.database, workflow_id, target.node_id
+        ):
             input_types = {_input_type(binding.binding_kind) for binding in incoming}
             input_types.add(decision.input_type or "text")
             reference_count = sum(

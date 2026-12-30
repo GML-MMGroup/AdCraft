@@ -23,6 +23,7 @@ from app.schemas.agent_operation_recovery import AgentOperationPolicyV2
 from app.schemas.agent_operation_contexts import PlanningAgentContext
 from app.schemas.agent_runtime import AgentName, AgentRunContext, AgentRunPolicy, AgentRunRequest
 from app.schemas.v2_structured_llm import V2StructuredLLMCallMetadata
+from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallGuard
 from app.services.llm_context_sanitizer import sanitize_context_for_llm_text
 from app.services.v2_high_risk_prompt_renderer import (
     V2HighRiskPromptRenderError,
@@ -37,6 +38,7 @@ from app.services.pi_agent_runtime_client import (
     PiAgentRuntimeError,
 )
 from app.services.provider_model_bootstrap import ProviderModelBootstrapService
+from app.services.provider_model_catalog import fake_models_allowed
 from app.services.agent_run_context_registry import validate_video_agent_operation_context
 from app.services.agent_operation_policy import (
     AgentRunRequestFactory,
@@ -252,6 +254,19 @@ class StructuredGenerationRuntime:
                             error,
                         )
 
+            # Legacy structured workflows use this runtime too. These operations
+            # belong to the canvas, including requests without a presentation.
+            compiling = request.operation == "compile_video_parameters"
+            if compiling or request.operation.startswith("brand_"):
+                model = request.model_ref
+                OutsideCallGuard(database).check(
+                    request.context.workflow_id,
+                    node_id=spec.trace_metadata.get("node_id") if compiling else None,
+                    require_node=compiling,
+                    operation=request.operation,
+                    provider=model.partition(":")[0] if model and ":" in model else None,
+                    model_id=model,
+                )
             if on_presentation is None:
                 outcome = self._agent_runtime_client.run(request, on_event=persist_event)
             else:
@@ -347,6 +362,8 @@ class StructuredGenerationRuntime:
                 lease_generation,
                 error,
             )
+            if isinstance(error, CodexExecutorActive):
+                raise
             quality_code = getattr(error, "code", None)
             if not isinstance(quality_code, str):
                 raise
@@ -740,6 +757,11 @@ def _freeze_agent_model(
         raise StructuredGenerationRuntimeError(
             "agent_model_unavailable",
             "The installation Agent model default is not configured.",
+        )
+    if default.model_ref.startswith("fake:") and not fake_models_allowed(settings):
+        raise StructuredGenerationRuntimeError(
+            "agent_model_unavailable",
+            "The selected Agent model requires mock mode.",
         )
     request = request.model_copy(
         update={

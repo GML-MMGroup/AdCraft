@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.persistence.agent_canvas_storyboard_journey_recovery import (
     recover_failed_materialization_stage_in_transaction,
 )
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -403,6 +404,7 @@ class AgentCanvasContinuationOutboxRepository:
                         connection.execute(
                             select(AgentCanvasContinuationOutboxRow)
                             .where(
+                                provider_workflow(AgentCanvasContinuationOutboxRow.workflow_id),
                                 or_(
                                     and_(
                                         AgentCanvasContinuationOutboxRow.status.in_(
@@ -416,7 +418,7 @@ class AgentCanvasContinuationOutboxRepository:
                                         AgentCanvasContinuationOutboxRow.lease_expires_at
                                         <= now_value,
                                     ),
-                                )
+                                ),
                             )
                             .order_by(
                                 AgentCanvasContinuationOutboxRow.next_attempt_at.asc(),
@@ -579,6 +581,22 @@ class AgentCanvasContinuationOutboxRepository:
             increment_attempt=True,
             error_code=error_code,
             error_message=error_message,
+        )
+
+    def pause_for_executor(
+        self,
+        continuation_id: str,
+        *,
+        worker_id: str,
+        lease_generation: int,
+        now: datetime,
+    ) -> ContinuationDeliveryV2:
+        return self._finish_owned(
+            continuation_id,
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+            status="queued",
+            now=now,
         )
 
     def defer_for_runtime(
@@ -971,6 +989,9 @@ class AgentCanvasContinuationOutboxRepository:
                 if result.rowcount != 1:
                     raise _stale_lease_error()
                 updated = {**row, **values}
+                if status == "queued":
+                    # A paused lease is neither a failed attempt nor a scheduled retry.
+                    return _delivery(updated)
                 event_type = {
                     "completed": "continuation_completed",
                     "retry_wait": "continuation_retry_scheduled",

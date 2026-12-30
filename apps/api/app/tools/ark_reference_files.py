@@ -1,7 +1,8 @@
 """Stage a managed reference video in Ark Files for one Seedance generation."""
 
-import time
+from collections.abc import Callable
 from pathlib import Path
+import time
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
@@ -13,7 +14,13 @@ class ArkReferenceUploadError(Exception):
     """A bounded, credential-free delivery failure suitable for the Canvas error."""
 
 
-def upload_reference_video(settings: Settings, path: Path, mime_type: str) -> str:
+def upload_reference_video(
+    settings: Settings,
+    path: Path,
+    mime_type: str,
+    *,
+    before_upload: Callable[[], None],
+) -> str:
     endpoint = urlsplit(settings.video_generation_endpoint or "")
     tasks = "/contents/generations/tasks"
     api_path = endpoint.path.rstrip("/")
@@ -31,6 +38,7 @@ def upload_reference_video(settings: Settings, path: Path, mime_type: str) -> st
             timeout=httpx.Timeout(90, connect=10),
         ) as client:
             with path.open("rb") as video:
+                before_upload()
                 response = client.post(
                     url,
                     data={

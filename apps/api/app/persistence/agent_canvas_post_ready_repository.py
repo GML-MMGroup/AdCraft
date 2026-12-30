@@ -10,6 +10,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -52,6 +53,11 @@ class AgentCanvasPostReadyEffectRepository:
                         connection.execute(
                             select(AgentCanvasPostReadyEffectRow)
                             .where(
+                                provider_workflow(AgentCanvasPostReadyEffectRow.workflow_id),
+                                provider_workflow(
+                                    AgentCanvasPostReadyEffectRow.workflow_id,
+                                    AgentCanvasPostReadyEffectRow.node_id,
+                                ),
                                 or_(
                                     and_(
                                         AgentCanvasPostReadyEffectRow.status == "queued",
@@ -61,7 +67,7 @@ class AgentCanvasPostReadyEffectRepository:
                                         AgentCanvasPostReadyEffectRow.status == "running",
                                         AgentCanvasPostReadyEffectRow.lease_expires_at <= now_value,
                                     ),
-                                )
+                                ),
                             )
                             .order_by(
                                 AgentCanvasPostReadyEffectRow.updated_at.asc(),

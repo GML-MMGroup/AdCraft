@@ -7,6 +7,7 @@ import json
 from typing import Any, Callable, Mapping, Protocol
 from uuid import uuid4
 
+from app.core.config import Settings
 from app.persistence.provider_model_repository import (
     ModelDefaultRecord,
     ProviderModelConformanceRunRecord,
@@ -1292,6 +1293,12 @@ class OpenRouterCatalogAdapter:
         return False
 
 
+def fake_models_allowed(settings: Settings) -> bool:
+    """Match the deterministic executor selected by the Canvas runtime."""
+
+    return settings.agent_runtime_mode == "fake" or settings.media_mode == "mock"
+
+
 class ProviderModelCatalogService:
     """Own trusted model metadata, availability, query filtering, and defaults."""
 
@@ -1303,8 +1310,10 @@ class ProviderModelCatalogService:
         openrouter_adapter: ProviderCatalogAdapter | None = None,
         siliconflow_adapter: ProviderCatalogAdapter | None = None,
         capability_available: Callable[[str, str], bool] | None = None,
+        allow_fake: bool = False,
     ) -> None:
         self._repository = repository
+        self._allow_fake = allow_fake
         configured_adapters = adapters or tuple(
             StaticProviderCatalogAdapter(provider_id)
             for provider_id in (
@@ -1520,6 +1529,7 @@ class ProviderModelCatalogService:
                         manifest.capability,
                     )
                     or manifest.model_ref in _CREDENTIAL_INDEPENDENT_SELECTION_REFS,
+                    unavailable_reason="mock_mode_required" if provider_id == "fake" else None,
                 )
             )
         previously_known = set(existing_built_ins)
@@ -1660,7 +1670,9 @@ class ProviderModelCatalogService:
         return self._repository.get_defaults()
 
     def _capability_is_available(self, provider_id: str, capability: str) -> bool:
-        return provider_id == "fake" or self._capability_available(provider_id, capability)
+        if provider_id == "fake":
+            return self._allow_fake
+        return self._capability_available(provider_id, capability)
 
     def _repository_capability_available(self, provider_id: str, capability: str) -> bool:
         try:
@@ -1675,6 +1687,10 @@ class ProviderModelCatalogService:
         model: ProviderModelRecord,
     ) -> ProviderModelRecord:
         if model.provider_id == "fake":
+            if not self._allow_fake and model.availability == "available":
+                return replace(
+                    model, availability="unavailable", unavailable_reason="mock_mode_required"
+                )
             return model
         credential_managed = model.availability == "available" or (
             model.availability == "unavailable"

@@ -108,6 +108,8 @@ class VolcenginePureMusicAdapter:
         self,
         bgm_plan: dict[str, Any],
         workflow_id: str,
+        *,
+        before_submit: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         prompt = str(bgm_plan.get("provider_prompt") or bgm_plan.get("prompt") or "").strip()
         if not prompt:
@@ -120,6 +122,8 @@ class VolcenginePureMusicAdapter:
             enable_input_rewrite=False,
             version=self._settings.bgm_generation_version,
         ).model_dump(by_alias=True)
+        if before_submit is not None:
+            before_submit()
         envelope, failure = self._post_official(self._settings.bgm_submit_action, body)
         if failure is not None:
             return failure

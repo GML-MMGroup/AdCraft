@@ -73,14 +73,18 @@ class GuidedMediaConfirmationResumeWorker:
         return self._process(claimed[0])
 
     def run_once(self) -> GuidedMediaResumeCycleResult:
-        claimed = self._repository.claim_due(
-            worker_id=self._worker_id,
-            now=self._clock(),
-            batch_limit=self._batch_limit,
-            lease_duration=self._lease_duration,
-        )
         total = GuidedMediaResumeCycleResult()
-        for delivery in claimed:
+        # Claim only when ready to start. An earlier job may outlive an executor change.
+        for _ in range(self._batch_limit):
+            claimed = self._repository.claim_due(
+                worker_id=self._worker_id,
+                now=self._clock(),
+                batch_limit=1,
+                lease_duration=self._lease_duration,
+            )
+            if not claimed:
+                break
+            delivery = claimed[0]
             result = self._process(delivery)
             total = GuidedMediaResumeCycleResult(
                 claimed=total.claimed + result.claimed,

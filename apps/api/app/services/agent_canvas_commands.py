@@ -19,6 +19,7 @@ from app.schemas.agent_runtime import (
     AgentCommandPlanV2,
 )
 from app.services.agent_canvas_command_replan import AgentCommandReplanService
+from app.services.agent_canvas_outside_calls import provider_enabled
 
 
 RunNodes = Callable[[str, tuple[str, ...], str], tuple[str, ...]]
@@ -73,9 +74,15 @@ class AgentCanvasCommandService:
     ) -> AgentActionReceiptV2:
         return self._repository.store_receipt(receipt)
 
-    def recover_applying_plans(self) -> tuple[AgentActionReceiptV2, ...]:
+    def recover_applying_plans(
+        self, *, workflow_id: str | None = None
+    ) -> tuple[AgentActionReceiptV2, ...]:
         receipts: list[AgentActionReceiptV2] = []
         for plan in self._repository.list_plans_by_status("applying"):
+            if workflow_id is not None and plan.workflow_id != workflow_id:
+                continue
+            if not provider_enabled(self._repository.database, plan.workflow_id):
+                continue
             try:
                 receipt = self.apply(
                     plan_id=plan.plan_id,

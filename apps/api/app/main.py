@@ -242,7 +242,7 @@ async def _poll_brand_continuations(
     def recover(current: Settings) -> None:
         database = create_v2_database(current.media_data_dir)
         try:
-            BrandContinuationWorker(database).run_once()
+            BrandContinuationWorker(database, settings=current).run_once()
         finally:
             database.dispose()
 

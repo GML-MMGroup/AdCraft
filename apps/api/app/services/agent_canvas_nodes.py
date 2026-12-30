@@ -30,6 +30,7 @@ from app.schemas.agent_canvas_role_prompt_preparation import EditablePromptProje
 from app.schemas.agent_canvas_video_parameters import CanvasParameterProvenanceV2
 from app.services.agent_canvas_authoring_validation import validate_node_patch
 from app.services.agent_canvas_node_change_authority import creative_node_inputs_changed
+from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.agent_canvas_prompt_projection_lag import (
     projection_consistency,
 )
@@ -106,7 +107,10 @@ class AgentCanvasNodeService:
             )
         bindings: tuple[CanvasBindingV2, ...] = ()
         if self._model_selection is not None:
-            self._model_selection.validate_authoring(node)
+            self._model_selection.validate_authoring(
+                node,
+                provider_required=provider_enabled(self._repository.database, workflow_id),
+            )
             node = node.model_copy(
                 update={"model_summary": self._model_selection.summary_for(node.model_ref)}
             )
@@ -170,8 +174,10 @@ class AgentCanvasNodeService:
             changes["position"] = request.position
         now = datetime.now(timezone.utc)
         creative_change = creative_node_inputs_changed(current, current.model_copy(update=changes))
+        provider_required = provider_enabled(self._repository.database, workflow_id, node_id)
         if (
-            _has_managed_prompt_preparation(current)
+            provider_required
+            and _has_managed_prompt_preparation(current)
             and current.prompt_preparation.status in {"queued", "working"}
             and (
                 creative_change
@@ -299,7 +305,9 @@ class AgentCanvasNodeService:
             }
         )
         if self._model_selection is not None:
-            self._model_selection.validate_authoring(updated)
+            self._model_selection.validate_authoring(
+                updated, provider_required=provider_required, previous_model_ref=current.model_ref
+            )
             updated = updated.model_copy(
                 update={"model_summary": self._model_selection.summary_for(updated.model_ref)}
             )

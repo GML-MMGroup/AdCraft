@@ -208,6 +208,8 @@ class TianpuyuePureMusicAdapter:
         self,
         bgm_plan: dict[str, Any],
         workflow_id: str,
+        *,
+        before_submit: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         prompt = str(bgm_plan.get("provider_prompt") or bgm_plan.get("prompt") or "").strip()
         if not prompt:
@@ -244,6 +246,8 @@ class TianpuyuePureMusicAdapter:
             model=selection.model,
             callback_url=callback_url,
         ).model_dump(exclude_none=True)
+        if before_submit is not None:
+            before_submit()
         response, failure = self._post_json(
             TIANPUYUE_INSTRUMENTAL_SUBMIT_PATH,
             request_body,

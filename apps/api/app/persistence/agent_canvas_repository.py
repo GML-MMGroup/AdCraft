@@ -16,6 +16,7 @@ from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.persistence.database import V2Database
+from app.persistence.agent_canvas_executor_repository import executor_in_transaction
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
     _parse_json_object,
@@ -3854,6 +3855,7 @@ def _agent_is_writing_prompt(
         node.execution_mode != "source_only"
         and _has_managed_prompt_preparation(node)
         and node.prompt_preparation.status in {"queued", "working"}
+        and executor_in_transaction(connection, workflow_id, node_id) == "provider"
     )
 
 
