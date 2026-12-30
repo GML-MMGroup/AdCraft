@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, insert, select, update
 
 from app.main import create_app
+from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
 from app.persistence.models import (
     AgentCanvasCodexPlanItemRow,
     AgentCanvasCodexTaskRow,
@@ -234,6 +235,37 @@ def test_manual_changes_detect_wrong_length_order_and_old_exports(project, tmp_p
     fixed = _assemble(client, wf)["film"]
     assert "export_outdated" in _problems(fixed)
     assert fixed["state"] == "preview" and not fixed["export"]["is_current"]
+
+
+def test_a_film_that_is_finished_during_an_edit_is_kept(project, tmp_path, monkeypatch):
+    client, runtime, wf, settings = project
+    ids = _plan(client, wf, [1])
+    _publish(runtime, wf, ids["clip-1"], _clip(settings, tmp_path, 1.2, audio=True))
+    _assemble(client, wf)
+    path = f"/api/v2/workflows/{wf}"
+    editor = f"{path}/nodes/{ids['film']}"
+    manifest = client.get(editor).json()["structured_content"]["manifest"]
+    manifest["video_entries"][0]["volume"] = 0.5
+    save = AgentCanvasWorkflowRepository.update_node
+    exports = [ids["film"]]
+
+    def save_after_the_export(*args, **kwargs):
+        if exports:
+            _export(client, runtime, wf, exports.pop())
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(AgentCanvasWorkflowRepository, "update_node", save_after_the_export)
+    changed = client.patch(
+        editor,
+        json={"structured_content": {"manifest": manifest}},
+        headers={"If-Match": client.get(path).headers["etag"]},
+    )
+    assert changed.is_success, changed.text
+    node = client.get(editor).json()
+    assert node["structured_content"]["manifest"]["video_entries"][0]["volume"] == 0.5
+    film = _get(client, wf)
+    assert node["output_asset_id"] and node["output_asset_id"] == film["export"]["asset_id"]
+    assert _problems(film) == {"export_outdated"}
 
 
 def test_local_composition_is_never_final_and_silent_film_is_blocked(project, tmp_path):

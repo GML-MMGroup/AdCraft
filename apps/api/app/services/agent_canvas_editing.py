@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
+from app.persistence.agent_canvas_repository import (
+    AgentCanvasWorkflowRepository,
+    repeat_if_overtaken,
+)
 from app.persistence.errors import V2PersistenceError
 from app.persistence.agent_canvas_editing_default_export_repository import DEFAULT_EXPORT_INTENT
 from app.schemas.agent_canvas import (
@@ -115,6 +118,25 @@ class EditingNodeService:
         expected_revision: int,
         automatic_default: bool = False,
     ) -> CanvasNodeV2:
+        return repeat_if_overtaken(
+            lambda: self._update_manifest(
+                workflow_id,
+                node_id,
+                manifest,
+                expected_revision=expected_revision,
+                automatic_default=automatic_default,
+            )
+        )
+
+    def _update_manifest(
+        self,
+        workflow_id: str,
+        node_id: str,
+        manifest: EditingManifestV2,
+        *,
+        expected_revision: int,
+        automatic_default: bool,
+    ) -> CanvasNodeV2:
         node = self._require_editing_node(workflow_id, node_id)
         workflow = self._workflows.get_workflow(workflow_id)
         self._validate_manifest_bindings_from_snapshot(workflow, node_id, manifest)
@@ -156,7 +178,11 @@ class EditingNodeService:
                 "updated_at": datetime.now(timezone.utc),
             }
         )
-        self._workflows.update_node(updated, expected_revision=expected_revision)
+        self._workflows.update_node(
+            updated,
+            expected_revision=expected_revision,
+            expected_updated_at=node.updated_at,
+        )
         return updated
 
     def build_preview(

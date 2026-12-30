@@ -11,6 +11,7 @@ from uuid import uuid4
 from app.persistence.agent_canvas_repository import (
     AgentCanvasWorkflowRepository,
     _has_managed_prompt_preparation,
+    repeat_if_overtaken,
 )
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import (
@@ -139,19 +140,15 @@ class AgentCanvasNodeService:
         expected_revision: int,
         expected_node_revision: int | None = None,
     ) -> CanvasNodeV2:
-        for attempt in range(1, 6):
-            try:
-                return self._patch(
-                    workflow_id,
-                    node_id,
-                    request,
-                    expected_revision=expected_revision,
-                    expected_node_revision=expected_node_revision,
-                )
-            except V2PersistenceError as error:
-                # A result arrived in the meantime. Apply the same edit to the new state.
-                if error.code != "node_state_changed" or attempt == 5:
-                    raise
+        return repeat_if_overtaken(
+            lambda: self._patch(
+                workflow_id,
+                node_id,
+                request,
+                expected_revision=expected_revision,
+                expected_node_revision=expected_node_revision,
+            )
+        )
 
     def _patch(
         self,

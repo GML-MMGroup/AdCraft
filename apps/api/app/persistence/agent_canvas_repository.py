@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
-from typing import Literal, cast
+from typing import Literal, TypeVar, cast
 from uuid import uuid4
 
 from pydantic import JsonValue
@@ -96,6 +96,21 @@ from app.services.agent_canvas_node_revision_authority import (
     PromptRevisionIntent,
     reconcile_node_prompt_revision,
 )
+
+
+_Saved = TypeVar("_Saved")
+
+
+def repeat_if_overtaken(save: Callable[[], _Saved]) -> _Saved:
+    """Apply an edit again to the new state when a finished run changed its Node meanwhile."""
+
+    for _ in range(4):
+        try:
+            return save()
+        except V2PersistenceError as error:
+            if error.code != "node_state_changed":
+                raise
+    return save()
 
 
 class AgentCanvasWorkflowRepository:
