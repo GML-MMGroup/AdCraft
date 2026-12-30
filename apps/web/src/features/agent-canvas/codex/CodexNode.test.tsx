@@ -95,10 +95,12 @@ describe("Codex task badges", () => {
   });
 
   it("distinguishes a blocked redo from failure and explains which version is shown", () => {
-    const value = badge(blocked, "clip-older", "zh-CN").textContent;
-    for (const detail of ["重做受阻", "第 3 镜", "当前会话没有视频生成工具。", "仍显示上一个版本。", "clip-older"]) {
-      expect(value).toContain(detail);
+    const element = badge(blocked, "clip-older", "zh-CN");
+    for (const detail of ["重做受阻", "第 3 镜", "当前会话没有视频生成工具。", "仍显示上一个版本。"]) {
+      expect(element.textContent).toContain(detail);
     }
+    expect(element.title).toContain("clip-older");
+    expect(element.textContent).not.toContain("clip-older");
   });
 
   it("retains the prior canvas picture when the redo is blocked even if runtime still says working", async () => {
@@ -132,9 +134,9 @@ describe("Codex task badges", () => {
   });
 
   it("does not credit the latest task's agent for an older restored result", () => {
-    const value = badge(completed, "restored-version").textContent;
-    expect(value).toContain("restored-version");
-    expect(value).not.toContain("image_gen.imagegen");
+    const element = badge(completed, "restored-version");
+    expect(element.title).toContain("restored-version");
+    expect(element.textContent).not.toContain("image_gen.imagegen");
   });
 
   it("explains a dependency skip with no task instead of treating it as completion", () => {

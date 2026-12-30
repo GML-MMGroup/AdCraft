@@ -43,9 +43,7 @@ export function CodexNodeBadge({ node, asset, expanded = false }: BadgeProps) {
   const result = task?.result;
   const priorResult = result?.version_id && output && output !== result.version_id;
   const agent = priorResult ? null : result?.execution.agent ?? task?.claim?.agent;
-  const version = result?.version_no && !priorResult
-    ? `v${result.version_no}`
-    : output;
+  const version = result?.version_no && !priorResult ? `v${result.version_no}` : null;
   const maker = priorResult ? asset?.model_id : result?.execution.tool || result?.execution.model || agent?.model;
   const error = task?.error ?? (!task && !queued && status !== "succeeded" && (attempt?.error ?? node.error));
   const waitingOn = queued?.waiting_for_node_ids.map(id => nodeTitles.get(id)
@@ -66,7 +64,7 @@ export function CodexNodeBadge({ node, asset, expanded = false }: BadgeProps) {
     redo && copy.keepResult,
     !queued && (!task || priorResult) && asset && copy.origin[assetOrigin(asset)],
   ].filter(Boolean).join(" · ");
-  const title = [label, version, line].filter(Boolean).join(" · ");
+  const title = [label, version ?? output, line].filter(Boolean).join(" · ");
   return (
     <div className={`codex-node-badge${expanded ? " is-expanded" : ""}`}
       data-task-status={status} role="status" title={title}>

@@ -20,8 +20,10 @@ function Inputs({ heading, inputs }: { heading: string; inputs: DisplayInput[] }
           <li key={index}>
             <span>{input.title}</span>
             <span title={input.version_id ?? undefined}>
-              {input.version_no ? `v${input.version_no}` : input.version_id || copy.unavailable}
-              {" · "}{copy.origin[input.origin]}
+              {[
+                input.version_no ? `v${input.version_no}` : !input.version_id && copy.unavailable,
+                copy.origin[input.origin],
+              ].filter(Boolean).join(" · ")}
             </span>
           </li>
         ))}

@@ -35,12 +35,8 @@
 
 .codex-node-badge__version {
   flex: none;
-  max-width: 28%;
   font-variant-numeric: tabular-nums;
 }
-
-/* Preserve the distinguishing suffix when only an opaque version ID is available. */
-.codex-node-badge:not(.is-expanded) .codex-node-badge__version { direction: rtl; }
 
 .codex-node-badge:not(.is-expanded) span {
   overflow: hidden;
@@ -54,7 +50,6 @@
 }
 
 .codex-node-badge.is-expanded .codex-node-badge__line { flex-basis: 100%; }
-.codex-node-badge.is-expanded .codex-node-badge__version { max-width: 100%; }
 
 button.codex-node-details-trigger {
   display: inline-flex;
