@@ -3,7 +3,10 @@ import { Check, Copy, Info } from "lucide-react";
 
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import { ExecutionDialog } from "../settings/ExecutionDialog.tsx";
+import { setNodeExecutor } from "./api.ts";
 import { useCodexCanvas } from "./context.ts";
+import { codexErrorMessage } from "./errors.ts";
+import { useNodeLanguage } from "./nodeCopy.ts";
 import type { CodexProjectStateV1 } from "./wire.ts";
 import "./codex-status.css";
 
@@ -11,7 +14,8 @@ export function CodexInstruction({ compact = false }: { compact?: boolean }) {
   const { state, projectName, projectId } = useCodexCanvas();
   const t = useTranslation();
   const instruction = t("$adcraft Continue the AdCraft project “{name}” ({id})", {
-    name: state?.project_name ?? projectName,
+    name: Array.from((state?.project_name ?? projectName)
+      .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim()).slice(0, 80).join(""),
     id: state?.project_id ?? projectId,
   });
   const [copy, setCopy] = useState<"copied" | "manual" | null>(null);
@@ -105,13 +109,71 @@ function SessionReport({ connection }: { connection: CodexProjectStateV1["connec
   );
 }
 
+export function ExecutorReadNotice({ id }: { id?: string }) {
+  const { executorStatus, refresh } = useCodexCanvas();
+  const t = useTranslation();
+  return (
+    <div className="codex-read-notice">
+      <span id={id} role="status">{t(executorStatus === "checking"
+        ? "Checking who will run each node." : "Could not verify who will run each node.")}</span>
+      <button type="button" onClick={refresh}>{t("Retry")}</button>
+    </div>
+  );
+}
+
+function ProviderNodes({ state, ids }: { state: CodexProjectStateV1; ids: string[] }) {
+  const { nodeTitles, onExecutorChanged, refresh } = useCodexCanvas();
+  const t = useTranslation();
+  const language = useNodeLanguage();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  async function inherit(id: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      onExecutorChanged(await setNodeExecutor(state.workflow_id, id, "inherit"));
+    } catch (cause) {
+      setError(cause);
+      refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="codex-provider-nodes">
+      <strong>{t("Nodes using paid providers")}</strong>
+      {ids.map(id => {
+        const title = nodeTitles.get(id) || state.nodes.find(node => node.node_id === id)?.task?.title || id;
+        return <div key={id}>
+          <span>{title}</span>
+          <button type="button" aria-label={t("Use project setting for {title}", { title })}
+            disabled={busy} onClick={() => void inherit(id)}>{t("Use project setting")}</button>
+        </div>;
+      })}
+      {error != null && <p role="alert">{codexErrorMessage(error, language)}</p>}
+    </section>
+  );
+}
+
 export function CodexStatusStrip() {
-  const { state, isCodex } = useCodexCanvas();
+  const { state, isCodex, executorStatus } = useCodexCanvas();
   const t = useTranslation();
   const [open, setOpen] = useState(false);
-  if (!isCodex || !state) return null;
+  if (!isCodex) return null;
+  if (executorStatus !== "ready") return (
+    <section className="codex-status-strip" aria-label={t("Codex status")}>
+      <ExecutorReadNotice id="codex-executor-status" />
+      <CodexInstruction compact />
+    </section>
+  );
+  if (!state) return null;
 
   const { connection, counts, queued_count } = state;
+  const providers = [...new Set([
+    ...state.provider_node_ids ?? [],
+    ...state.nodes.filter(node => node.executor_source === "node" && node.executor === "provider")
+      .map(node => node.node_id),
+  ])];
   const unclaimed = counts.waiting ?? state.nodes.filter(node => node.task?.status === "waiting").length;
   const waiting = !connection.connected || unclaimed > 0;
   return (
@@ -126,12 +188,17 @@ export function CodexStatusStrip() {
           {!!counts.failed && <span className="is-failed">{t("Failed {count}", { count: counts.failed })}</span>}
         </div>
       </div>
+      {providers.length > 0 && <button type="button" className="codex-provider-count"
+        aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        {t("Paid provider · {count}", { count: providers.length })}
+      </button>}
       <CodexInstruction compact />
       <button type="button" aria-haspopup="dialog" aria-label={t("Capabilities")} title={t("Capabilities")}
         onClick={() => setOpen(true)}>
         <Info size={15} aria-hidden="true" /><span>{t("Capabilities")}</span>
       </button>
       {open && <ExecutionDialog title={t("Codex session details")} onDismiss={() => setOpen(false)}>
+        {providers.length > 0 && <ProviderNodes state={state} ids={providers} />}
         <SessionReport connection={connection} />
         <CodexInstruction />
       </ExecutionDialog>}

@@ -5,6 +5,7 @@ import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from "react
 import type { RouteName } from "../types";
 import { AssetsIcon, FolderIcon, HomeIcon, TrashIcon, TutorialIcon } from "../icons";
 import { useHealth } from "../app/useHealth";
+import { WorkflowExecutorContext } from "../app/WorkflowExecutorContext.ts";
 import {
   v2AuthoringConflictStore,
   type V2AuthoringConflict,
@@ -40,6 +41,7 @@ export function Layout({ children, workflowControls }: LayoutProps) {
   const location = useLocation();
   const navigate = useNavigate();
   const isWorkflowRoute = useMatch("/workflow/*") !== null;
+  const [codexProject, setCodexProject] = useState(false);
   const showTutorial = useMatch("/api-space") !== null;
   const usesClearGlassRail = ["/", "/projects", "/assets", "/trash"].includes(location.pathname)
     || location.pathname.startsWith("/workflow");
@@ -56,7 +58,10 @@ export function Layout({ children, workflowControls }: LayoutProps) {
           : apiConfig.configured.length > 0
             ? "partial"
             : "unconfigured";
-  const badgeLabel = badgeState === "offline"
+  const noKeyNeeded = isWorkflowRoute && codexProject && badgeState === "unconfigured";
+  const badgeLabel = noKeyNeeded
+    ? (locale === "zh-CN" ? "使用 Codex · 无需 API 密钥" : "Codex · no API key needed")
+    : badgeState === "offline"
     ? (locale === "zh-CN" ? "演示模式" : "Demo mode")
     : badgeState === "checking"
       ? (locale === "zh-CN" ? "检查中" : "Checking")
@@ -65,7 +70,7 @@ export function Layout({ children, workflowControls }: LayoutProps) {
         : badgeState === "partial"
           ? `${locale === "zh-CN" ? "API 配置" : "API config"} ${apiConfig?.configured.length ?? 0}/${(apiConfig?.configured.length ?? 0) + (apiConfig?.coreMissing.length ?? 0)}`
           : (locale === "zh-CN" ? "API 未配置" : "API not configured");
-  const badgeTitle = apiOnline === false || apiConfig === null
+  const badgeTitle = noKeyNeeded ? badgeLabel : apiOnline === false || apiConfig === null
     ? apiMessage
     : [
         apiMessage,
@@ -118,7 +123,7 @@ export function Layout({ children, workflowControls }: LayoutProps) {
             </picture>
           </Link>
           {isWorkflowRoute && <WorkflowProjectTitle />}
-          <div className={`api-chip ${badgeState === "online" ? "is-online" : badgeState === "offline" || badgeState === "unconfigured" ? "is-offline" : badgeState === "partial" ? "is-partial" : ""}`} title={badgeTitle}>
+          <div className={`api-chip ${noKeyNeeded ? "is-online is-codex" : badgeState === "online" ? "is-online" : badgeState === "offline" || badgeState === "unconfigured" ? "is-offline" : badgeState === "partial" ? "is-partial" : ""}`} title={badgeTitle}>
             {badgeLabel}
           </div>
           {storageWarning ? (
@@ -164,7 +169,9 @@ export function Layout({ children, workflowControls }: LayoutProps) {
         </header>
 
         <main className="main-view" id="view" aria-live="polite" data-route={location.pathname}>
-          {children}
+          <WorkflowExecutorContext.Provider value={setCodexProject}>
+            {children}
+          </WorkflowExecutorContext.Provider>
         </main>
       </div>
     </>

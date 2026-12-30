@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocaleProvider } from "../../../i18n/locale.tsx";
 import { CodexCanvasContext, emptyCodexCanvas } from "./context.ts";
 import { CodexStatusStrip } from "./CodexStatusStrip.tsx";
+import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 import { normalizeCodexProjectStateV1, type CodexProjectStateV1 } from "./wire.ts";
 import project from "./fixtures/project-state.json";
 import waiting from "./fixtures/project-state.waiting.json";
@@ -19,9 +20,47 @@ function strip(state: CodexProjectStateV1 | null, isCodex = true) {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("Codex status", () => {
+  it("shows a reason and a retry when executors could not be established", () => {
+    const refresh = vi.fn();
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true,
+      executorStatus: "unavailable", refresh }}><CodexStatusStrip /></CodexCanvasContext.Provider>);
+    expect(screen.getByText(/Could not verify/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("names retained providers and lets an individual node follow the project again", async () => {
+    const entry = { ...active.nodes[0], executor: "provider" as const, executor_source: "node" as const };
+    const state = { ...active, nodes: [entry], provider_node_ids: [entry.node_id] };
+    const result = { workflow_id: state.workflow_id, node_id: entry.node_id, choice: "inherit", executor: "codex" } as const;
+    const set = vi.spyOn(agentCanvasApi, "setNodeExecutor").mockResolvedValue(result);
+    const onExecutorChanged = vi.fn();
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, state, onExecutorChanged,
+      nodeTitles: new Map([[entry.node_id, "Snowy path"]]) }}><CodexStatusStrip /></CodexCanvasContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: /Paid provider · 1/ }));
+    expect(screen.getByText("Snowy path")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Use project setting.*Snowy path/ }));
+    await waitFor(() => expect(onExecutorChanged).toHaveBeenCalledWith(result));
+    expect(set).toHaveBeenCalledWith(state.workflow_id, entry.node_id, "inherit");
+  });
+
+  it.each(["zh-CN", "en-US"] as const)("copies a single visible line with an 80-character title in %s", async locale => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const name = "A\r\n\u0000B\u2028\u202e" + "🌊".repeat(100);
+    render(<LocaleProvider initialLocale={locale}>{strip({ ...idle, project_name: name })}</LocaleProvider>);
+    fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? "复制指令" : "Copy instruction" }));
+    const line = writeText.mock.calls[0][0] as string;
+    expect(line).toContain("A B " + "🌊".repeat(76));
+    expect(line).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+    expect(line).not.toContain("🌊".repeat(77));
+    expect(line).toContain(idle.project_id);
+  });
+
   it("leaves the canvas alone for provider workflows and unavailable state", () => {
     const page = render(strip(null));
     expect(page.container.childElementCount).toBe(0);

@@ -6,7 +6,7 @@ const contractCodes = [
   "codex_ability_missing", "codex_task_claimed", "codex_claim_lost", "codex_task_closed",
   "codex_task_already_finished", "codex_input_version_mismatch", "codex_result_invalid",
   "codex_executor_active", "provider_billing_confirmation_required", "film_shots_missing",
-  "node_version_not_found", "node_version_changed", "codex_plan_invalid",
+  "node_version_not_found", "node_version_changed", "node_executor_changed", "codex_plan_invalid",
   "codex_permission_denied", "codex_quota_exhausted", "codex_model_unavailable",
   "codex_content_refused", "codex_input_unusable", "codex_tool_error", "codex_other",
   "image_size_differs", "video_size_differs", "file_already_used",
@@ -50,6 +50,9 @@ describe("Codex error messages", () => {
       .toBe("回传结果未通过检查：画面比例不对、画面没有动。请让 Codex 修正后重新提交。");
     expect(codexErrorMessage(refused("aspect_ratio_mismatch", "video_frozen"), "en"))
       .toBe("The result failed validation: wrong aspect ratio, no motion. Ask Codex to fix it and submit again.");
+    const mix = refused("method_not_allowed", "contained_version_unknown");
+    expect(codexErrorMessage(mix, "zh")).toMatch(/生成方式.*混音.*声音版本/);
+    expect(codexErrorMessage(mix, "en")).toMatch(/generation method.*sound version.*mix/);
     // Codes from a newer server or malformed entries fall back to the general sentence.
     expect(codexErrorMessage(refused("future_check", null, "constructor"), "zh"))
       .toMatch(/^回传结果未通过检查，请让 Codex 修正后重新提交。/);

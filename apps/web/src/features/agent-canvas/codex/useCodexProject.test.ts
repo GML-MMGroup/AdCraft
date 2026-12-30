@@ -25,6 +25,48 @@ afterEach(() => {
 });
 
 describe("Codex project read model", () => {
+  it("fails closed through cold start, an unsuccessful read and missing executors, then retries", async () => {
+    const pending = Promise.withResolvers<typeof state>();
+    const provider = { ...state.nodes[0], executor: "provider" as const, executor_source: "node" as const };
+    const read = vi.spyOn(agentCanvasApi, "getCodexProject")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ...state, nodes: state.nodes.slice(1) })
+      .mockResolvedValueOnce({ ...state, nodes: [provider, ...state.nodes.slice(1)] })
+      .mockRejectedValue({ status: 503 });
+    const { result } = renderHook(() => useCodexProject(workflow, "codex", null));
+    expect(result.current.usesCodex(provider.node_id)).toBe(false);
+    expect(result.current.executorStatus).toBe("checking");
+    await act(async () => pending.reject({ status: 503 }));
+    expect(result.current.executorStatus).toBe("unavailable");
+    await act(async () => result.current.refresh());
+    expect(result.current.executorStatus).toBe("unavailable");
+    expect(result.current.usesCodex(provider.node_id)).toBe(false);
+    await act(async () => result.current.refresh());
+    expect(result.current.executorStatus).toBe("ready");
+    expect(result.current.usesCodex(provider.node_id)).toBe(false);
+    expect(result.current.usesCodex(state.nodes[1].node_id)).toBe(true);
+    await act(async () => result.current.refresh());
+    expect(result.current.executorStatus).toBe("unavailable");
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
+  it("withdraws approval until a changed executor or an admission conflict has been checked", async () => {
+    const changed = event("codex_state_updated", "provider");
+    const pending = Promise.withResolvers<typeof state>();
+    vi.spyOn(agentCanvasApi, "getCodexProject").mockResolvedValueOnce(state)
+      .mockReturnValueOnce(pending.promise).mockRejectedValue({ status: 503 });
+    const view = renderHook(({ update, revision }) => useCodexProject(workflow, "codex", update, revision),
+      { initialProps: { update: null as CanvasRuntimeEventV2 | null, revision: 0 } });
+    await waitFor(() => expect(view.result.current.executorStatus).toBe("ready"));
+    view.rerender({ update: changed, revision: 0 });
+    expect(view.result.current.executorStatus).toBe("checking");
+    await act(async () => pending.resolve(state));
+    expect(view.result.current.executorStatus).toBe("ready");
+    view.rerender({ update: changed, revision: 1 });
+    expect(view.result.current.executorStatus).toBe("checking");
+    await waitFor(() => expect(view.result.current.executorStatus).toBe("unavailable"));
+  });
+
   it("keeps one live read per update, retries silently and pauses in background tabs", async () => {
     vi.useFakeTimers();
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -99,6 +141,6 @@ describe("Codex project read model", () => {
     view.rerender({ ...workflow, workflow_id: "different" });
     await act(async () => pending.resolve(state));
     expect(view.result.current.state).toBeNull();
-    expect(view.result.current.usesCodex("node_clip_3")).toBe(true);
+    expect(view.result.current.usesCodex("node_clip_3")).toBe(false);
   });
 });

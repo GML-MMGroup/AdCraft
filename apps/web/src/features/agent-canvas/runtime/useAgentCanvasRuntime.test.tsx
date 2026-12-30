@@ -145,6 +145,7 @@ describe("useAgentCanvasRuntime", () => {
     const { result } = renderHook(() => useAgentCanvasRuntime(workflow, callbacks));
     await waitFor(() => expect(api.openAgentCanvasEventStream).toHaveBeenCalledOnce());
     await result.current.actions.runAll();
+    expect(api.runAgentCanvas.mock.calls[0][1].require_executor).toBe("provider");
     await waitFor(() => expect(result.current.state.runAdmissionNotice).toBe(
       "Global Run skipped nodes with model or parameter issues: video-2.",
     ));
@@ -164,9 +165,37 @@ describe("useAgentCanvasRuntime", () => {
     await result.current.actions.runAll(id => id !== "paid", true);
     expect(api.runAgentCanvas).toHaveBeenCalledWith(workflow.workflow_id, {
       scope: "selected_nodes", node_ids: ["codex"], expected_node_revisions: { codex: 2 },
-      retry_failed: false, source_action: "global_run",
+      retry_failed: false, source_action: "global_run", require_executor: "codex",
     }, expect.any(String));
     expect(patch).not.toHaveBeenCalled();
+  });
+
+  it("does not submit a known Codex override under a provider guard", async () => {
+    const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
+    const draft = { node_id: "paid", revision: 2, node_type: "image", status: "draft",
+      prompt_preparation: { status: "ready", prompt_digest: "abc" },
+      generation_prompt: "An island", workflow_id: workflow.workflow_id } as CanvasNodeV2;
+    const mixed = { ...workflow, nodes: [draft, { ...draft, node_id: "codex" }] };
+    const { result } = renderHook(() => useAgentCanvasRuntime(mixed, callbacks));
+    await result.current.actions.runAll(id => id === "codex", false);
+    expect(api.runAgentCanvas).toHaveBeenCalledWith(workflow.workflow_id, expect.objectContaining({
+      scope: "selected_nodes", node_ids: ["paid"], require_executor: "provider",
+    }), expect.any(String));
+  });
+
+  it("reloads executor state and explains a 409 without retrying or leaving a pending run", async () => {
+    const node = { workflow_id: workflow.workflow_id, node_id: "n", status: "draft", node_type: "video",
+      revision: 1, generation_prompt: "A river" } as CanvasNodeV2;
+    const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
+    const mixed = { ...workflow, nodes: [node] };
+    const { result } = renderHook(() => useAgentCanvasRuntime(mixed, callbacks));
+    api.runAgentCanvas.mockRejectedValueOnce({ status: 409, code: "node_executor_changed" });
+    await result.current.actions.runNode(node, { requireExecutor: "codex" });
+    await waitFor(() => expect(result.current.state.runAdmissionNotice).toMatch(/Nothing started/));
+    expect(result.current.state.settingsRevision).toBe(1);
+    expect(result.current.state.runPending).toBe(false);
+    expect(api.runAgentCanvas).toHaveBeenCalledOnce();
+    expect(api.runAgentCanvas.mock.calls[0][1].require_executor).toBe("codex");
   });
 
   it("queues only the segment drafts and keeps the same operation on admission retry", async () => {
@@ -181,6 +210,7 @@ describe("useAgentCanvasRuntime", () => {
     api.runAgentCanvas.mockResolvedValueOnce({ accepted_node_ids: ["v1"], joined_node_ids: ["v2"], execution_id: "ex1" });
     await result.current.actions.runRemakeBatch(videos, "op1");
     expect(api.runAgentCanvas.mock.calls[0]).toEqual(["workflow-1", {
+      require_executor: "provider",
       scope: "selected_nodes", source_action: "node_run", node_ids: ["v1", "v2"], retry_failed: false,
       expected_node_revisions: { v1: 1, v2: 2 },
     }, "op1"]);

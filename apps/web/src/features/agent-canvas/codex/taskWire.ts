@@ -10,7 +10,7 @@ import {
 } from "../model/normalizers.ts";
 import {
   checked, choice, defaulted, flag, identifier, list, mediaUrl, nonNegative,
-  nullable, oneOf, optionalId, positive, record, text, timestamp, title,
+  nullable, oneOf, optional, optionalId, positive, record, text, timestamp, title,
 } from "./fields.ts";
 
 export const sessionId = checked(
@@ -117,6 +117,7 @@ const claim = record("claim", {
   expires_at: timestamp,
   expired: expectBoolean,
   count: expectPositiveInteger,
+  own_file: optional(expectBoolean),
 });
 
 export const media = record("media", {
@@ -145,6 +146,7 @@ const result = record("result", {
   version_no: nullable(expectPositiveInteger),
   text_version_id: optionalId,
   media: nullable(media),
+  contains_version_ids: optional(checked(list(identifier), ids => ids.length <= 8, "expected at most 8 sound versions")),
   notices: list(taskError),
   submitted_at: timestamp,
 });

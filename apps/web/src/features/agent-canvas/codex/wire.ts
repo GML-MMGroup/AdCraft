@@ -7,7 +7,7 @@ import {
 } from "../model/normalizers.ts";
 import {
   checked, choice, defaulted, flag, identifier, list, mediaUrl, nonNegative,
-  nullable, oneOf, optionalId, positive, record, text, timestamp, title,
+  nullable, oneOf, optional, optionalId, positive, record, text, timestamp, title,
 } from "./fields.ts";
 import {
   execution, media, method, normalizeCodexTaskV1, origin, queued, sessionId,
@@ -41,6 +41,7 @@ const agentModel = record("agentModel", {
 
 export const normalizeCodexSessionV1 = record("codexSession", {
   session_id: sessionId,
+  workflow_id: optional(nullable(identifier)),
   label: nullable(text(120)),
   client_version: nullable(text(80)),
   abilities: record("abilities", {
@@ -80,6 +81,7 @@ export const normalizeCodexProjectStateV1 = record("codexProject", {
   workflow_id: identifier,
   project_name: title,
   generation_executor: executor,
+  provider_node_ids: optional(list(identifier)),
   connection: record("connection", {
     connected: expectBoolean,
     session: nullable(normalizeCodexSessionV1),
@@ -115,6 +117,7 @@ const nodeVersion = record("version", {
   execution: nullable(execution),
   review_note: nullable(text(600)),
   inputs: list(record("versionInput", { asset_id: optionalId, version_id: optionalId, title })),
+  contains_version_ids: optional(list(identifier)),
   task_id: optionalId,
   restored_from_version_id: optionalId,
 });
@@ -178,6 +181,7 @@ export const normalizeFilmCheckV1 = record("film", {
     silent: expectBoolean,
   }),
   problems: list(filmProblem),
+  exporting: optional(expectBoolean),
   export: nullable(record("export", {
     export_id: optionalId,
     node_id: optionalId,

@@ -10,6 +10,7 @@ import {
 import {
   memo,
   useCallback,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -25,6 +26,7 @@ import { CodexNodeBadge } from "../codex/CodexNodeBadge.tsx";
 import { CodexTaskSummary } from "../codex/CodexTaskSummary.tsx";
 import { CodexNodeToolbar } from "./CodexNodeToolbar.tsx";
 import { FilmExportLabel } from "../editing/FilmStatus.tsx";
+import { FilmChecksContext } from "../editing/useFilmChecks.ts";
 import type {
   CanvasNodeStatusV2,
   CanvasNodeTypeV2,
@@ -244,8 +246,9 @@ export function AgentCanvasNodeCard({
   const t = useTranslation();
   const activity = nodeRunActivity(node);
   const { isCodex } = useCodexCanvas();
+  const { exportSource } = useContext(FilmChecksContext);
   const editingExport = isCodex && node.node_type === "video"
-    && Boolean(node.metadata.source_export_id || asset?.source_type === "editing_export");
+    && Boolean(node.metadata.source_export_id || asset?.source_type === "editing_export" || exportSource(node.node_id));
   const { entry, usesCodex, active } = useCodexNode(node.node_id);
   const codexStatus = entry?.queued ? "waiting" : entry?.task?.status;
   const tracked = Boolean(codexStatus && (usesCodex || active));
@@ -259,8 +262,9 @@ export function AgentCanvasNodeCard({
     outputAssetId: node.output_asset_id, outputVersionId: node.output_asset_version_id,
   });
   const [generationRevealNodeId, setGenerationRevealNodeId] = useState<string | null>(null);
-  const taskTitle = editingExport ? t("Exported video") : usesCodex || active ? entry?.queued?.title || entry?.task?.title
-    || (node.title !== NODE_TYPE_LABELS[node.node_type] ? node.title : undefined) : undefined;
+  const taskTitle = editingExport ? t("Editing export")
+    : (usesCodex || active) && (entry?.queued?.title || entry?.task?.title)
+      || ((isCodex || usesCodex || active) && node.title !== NODE_TYPE_LABELS[node.node_type] ? node.title : undefined);
   const label = taskTitle || canvasNodeDisplayName(node, t);
   const resolvedMediaDimensions = mediaDimensions
     ?? (validAgentCanvasMediaDimensions(asset)

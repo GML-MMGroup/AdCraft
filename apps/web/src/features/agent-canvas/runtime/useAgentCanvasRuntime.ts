@@ -3,6 +3,8 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import { agentCanvasApi, isV2ApiError } from "../../../api/agentCanvasApi.ts";
 import { createOperationKey } from "../../../api/operationKey.ts";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { codexErrorMessage } from "../codex/errors.ts";
+import { useNodeLanguage } from "../codex/nodeCopy.ts";
 import type {
   AgentCanvasWorkflowV2,
   CanvasNodeV2,
@@ -10,6 +12,8 @@ import type {
   CanvasRuntimeEventV2,
   CanvasRuntimeModelResolutionV2,
   CanvasRuntimeSnapshotV2,
+  CanvasRunRequestV2,
+  GenerationExecutorV1,
   ProviderInputManifestAuditV2,
   ProjectAssetSummaryV2,
   UpstreamInputReadinessIssueV2,
@@ -67,6 +71,7 @@ export function useAgentCanvasRuntime(
   patchNode?: RuntimeNodePatcher,
 ) {
   const t = useTranslation();
+  const language = useNodeLanguage();
   const patchNodeRef = useRef(patchNode);
   patchNodeRef.current = patchNode;
   const [runtime, setRuntime] = useState<CanvasRuntimeSnapshotV2 | null>(null);
@@ -581,16 +586,33 @@ export function useAgentCanvasRuntime(
     };
   }, [clearScheduledRuntimeRefresh, processEvent, refreshRuntime, refreshWorkflow, workflowId]);
 
-  const runAll = useCallback(async (usesCodex?: (nodeId: string) => boolean, codexOnly = false) => {
-    if (!workflowId || !workflow) return;
-    // "Hand to Codex" must never enqueue a paid provider override.
-    const selection = codexOnly ? workflow.nodes.filter(node =>
-      usesCodex?.(node.node_id) && isRunnableDraft(node, true)) : null;
-    if (selection && !selection.length) return;
-    setRunPending(true);
+  const admitRun = useCallback(async (request: CanvasRunRequestV2, key: string) => {
+    if (!workflowId) return null;
     setRunAdmissionNotice(null);
     try {
-      const migrations = selection ? [] : runnableDraftParameterMigrations(workflow)
+      return await agentCanvasApi.runAgentCanvas(workflowId, request, key);
+    } catch (error) {
+      if (!isV2ApiError(error) || error.status !== 409 || error.code !== "node_executor_changed") throw error;
+      // An executor change can leave the workflow ETag unchanged. Never replay
+      // the user's intent with a different executor.
+      if (activeWorkflowIdRef.current === workflowId) {
+        setSettingsRevision(current => current + 1);
+        setRunAdmissionNotice(codexErrorMessage(error, language));
+      }
+      return null;
+    }
+  }, [language, workflowId]);
+
+  const runAll = useCallback(async (usesCodex?: (nodeId: string) => boolean, codexOnly = false) => {
+    if (!workflowId || !workflow) return;
+    // One admission transaction can require only one executor.
+    const selectNodes = codexOnly || workflow.nodes.some(node => usesCodex?.(node.node_id));
+    const selection = selectNodes ? workflow.nodes.filter(node =>
+      usesCodex?.(node.node_id) === codexOnly && isRunnableDraft(node, codexOnly)) : null;
+    if (selection && !selection.length) return;
+    setRunPending(true);
+    try {
+      const migrations = codexOnly ? [] : runnableDraftParameterMigrations(workflow)
         .filter(({ node_id }) => !usesCodex?.(node_id));
       const patchNode = patchNodeRef.current;
       if (migrations.length && !patchNode) {
@@ -601,18 +623,18 @@ export function useAgentCanvasRuntime(
           parameters: migration.parameters,
         });
       }
-      const accepted = await agentCanvasApi.runAgentCanvas(workflowId, selection ? {
-        scope: "selected_nodes",
-        node_ids: selection.map(node => node.node_id),
-        expected_node_revisions: Object.fromEntries(selection.map(node => [node.node_id, node.revision])),
-        retry_failed: false,
-        source_action: "global_run",
-      } : {
-        scope: "all_drafts",
-        node_ids: [],
+      const accepted = await admitRun({
+        require_executor: codexOnly ? "codex" : "provider",
+        scope: selection ? "selected_nodes" : "all_drafts",
+        node_ids: selection?.map(node => node.node_id) ?? [],
+        // Provider parameter migration may have advanced the selected nodes.
+        ...(selection && !migrations.length && {
+          expected_node_revisions: Object.fromEntries(selection.map(node => [node.node_id, node.revision])),
+        }),
         retry_failed: false,
         source_action: "global_run",
       }, createOperationKey("run-all"));
+      if (accepted === null) return;
       const rejected = (accepted?.skipped ?? []).filter(({ reason }) => (
         reason.startsWith("model_") || reason.startsWith("provider_credentials_")
         || reason === "invalid_role_content" || reason === "node_parameter_unsupported"
@@ -628,7 +650,7 @@ export function useAgentCanvasRuntime(
     } finally {
       setRunPending(false);
     }
-  }, [refreshRuntime, t, workflow, workflowId]);
+  }, [admitRun, refreshRuntime, t, workflow, workflowId]);
 
   const runRemakeBatch = useCallback(async (nodes: CanvasNodeV2[], operationId: string) => {
     if (!workflowId || !nodes.length) throw new Error("No active Agent Canvas workflow.");
@@ -636,11 +658,16 @@ export function useAgentCanvasRuntime(
     const queueError = "The node could not be queued. Refresh the workflow and try again.";
     try {
       if (feedback.some(item => !item)) throw new Error(queueError);
-      const accepted = await agentCanvasApi.runAgentCanvas(workflowId, {
+      const accepted = await admitRun({
+        require_executor: "provider",
         scope: "selected_nodes", source_action: "node_run", retry_failed: false,
         node_ids: nodes.map(node => node.node_id),
         expected_node_revisions: Object.fromEntries(nodes.map(node => [node.node_id, node.revision])),
       }, operationId);
+      if (accepted === null) {
+        feedback.forEach(item => item?.finish());
+        return;
+      }
       const queued = new Set([...accepted.accepted_node_ids, ...accepted.joined_node_ids]);
       if (!nodes.every(node => queued.has(node.node_id))) throw new Error(queueError);
       feedback.forEach(item => item?.accept(accepted.execution_id));
@@ -650,11 +677,11 @@ export function useAgentCanvasRuntime(
     }
     // An accepted batch must not be resubmitted because a read failed.
     await Promise.allSettled([refreshRuntime(), refreshWorkflow()]);
-  }, [beginRun, refreshRuntime, refreshWorkflow, workflowId]);
+  }, [admitRun, beginRun, refreshRuntime, refreshWorkflow, workflowId]);
 
   const runNode = useCallback(async (
     node: CanvasNodeV2,
-    options: { retryFailed?: boolean } = {},
+    options: { retryFailed?: boolean; requireExecutor?: GenerationExecutorV1 } = {},
   ) => {
     if (!workflowId) return;
     if (!["text", "script", "image", "video", "audio"].includes(node.node_type)) return;
@@ -663,12 +690,15 @@ export function useAgentCanvasRuntime(
     const feedback = beginRun(node);
     if (!feedback) return;
     try {
-      const request = nodeRunRequest(node, options.retryFailed);
-      const accepted = await agentCanvasApi.runAgentCanvas(
-        workflowId,
+      const request = nodeRunRequest(node, options.retryFailed, options.requireExecutor);
+      const accepted = await admitRun(
         request,
         createOperationKey(request.retry_failed ? "retry-node" : "run-node"),
       );
+      if (accepted === null) {
+        feedback.finish();
+        return;
+      }
       if (!feedback.isCurrent()) return;
       if (!accepted.accepted_node_ids.includes(node.node_id) && !accepted.joined_node_ids.includes(node.node_id)) {
         throw new Error("The node could not be queued. Refresh the workflow and try again.");
@@ -688,7 +718,7 @@ export function useAgentCanvasRuntime(
       }
       throw error;
     }
-  }, [beginRun, refreshRuntime, refreshWorkflow, workflowId]);
+  }, [admitRun, beginRun, refreshRuntime, refreshWorkflow, workflowId]);
 
   const cancelRun = useCallback(async () => {
     if (!workflowId || !runtime?.active_execution_id) return;

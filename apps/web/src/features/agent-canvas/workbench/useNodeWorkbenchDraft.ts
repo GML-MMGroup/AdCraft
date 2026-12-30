@@ -16,7 +16,7 @@ import type { AgentCanvasInlineWorkbenchProps } from "./workbenchTypes.ts";
 import { useNodePromptAutosave } from "./useNodePromptAutosave.ts";
 import { nodeDraftExpectedRevision } from "./nodeDraftRevision.ts";
 import { useUiLocale } from "../../../i18n/locale.tsx";
-import { useCodexNode } from "../codex/context.ts";
+import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
 import { codexErrorMessage } from "../codex/errors.ts";
 
 function defaultLibraryCategory(node: CanvasNodeV2): AgentCanvasImageLibraryCategoryV2 {
@@ -76,6 +76,8 @@ export function useNodeWorkbenchDraft({
   | "onWorkflowRefresh"
 >) {
   const { usesCodex, active } = useCodexNode(node.node_id);
+  const { isCodex, executorStatus, settingsPending } = useCodexCanvas();
+  const [billingNodeId, setBillingNodeId] = useState<string | null>(null);
   const language = useUiLocale().startsWith("zh") ? "zh" : "en";
   const [title, setTitle] = useState(node.title);
   const savedPrompt = usesCodex && !node.generation_prompt?.trim()
@@ -283,8 +285,14 @@ export function useNodeWorkbenchDraft({
     return saved;
   };
 
-  const run = async () => {
-    if (runInFlightRef.current || runPending || acceptedRunActive) return;
+  const needsBilling = isCodex && usesProvider;
+  const confirmingRun = needsBilling && billingNodeId === node.node_id;
+  const run = async (confirmed = false) => {
+    if (settingsPending || executorStatus !== "ready" || runInFlightRef.current || runPending || acceptedRunActive) return;
+    if (needsBilling && !confirmed) {
+      setBillingNodeId(node.node_id);
+      return;
+    }
     if (canAutosavePrompt && !prompt.trim()) {
       setError("Enter a prompt before running this node.");
       return;
@@ -303,7 +311,7 @@ export function useNodeWorkbenchDraft({
       const runNode = editsGenerationPrompt
         ? { ...draftBaseRef.current, generation_prompt: prompt.trim() || null }
         : draftBaseRef.current;
-      await perform(() => onRun(runNode));
+      await perform(() => onRun(runNode, usesCodex ? "codex" : "provider"));
     } finally {
       releasePreparation?.();
       runInFlightRef.current = false;
@@ -385,7 +393,13 @@ export function useNodeWorkbenchDraft({
     acceptedRunActive,
     perform,
     save,
-    run,
+    run: () => run(),
+    confirmingRun,
+    cancelRunConfirmation: () => setBillingNodeId(null),
+    confirmRun: () => {
+      setBillingNodeId(null);
+      if (confirmingRun) void run(true);
+    },
     saveImageToLibrary,
   };
 }

@@ -333,6 +333,7 @@ describe("Agent Canvas client", () => {
       video_skill_run_id: null,
     }, "chat-key");
     const runAccepted = await v2Api.runAgentCanvas("workflow-1", {
+      require_executor: "provider",
       scope: "selected_nodes",
       node_ids: ["node-image-1"],
       retry_failed: false,
@@ -406,6 +407,7 @@ describe("Agent Canvas client", () => {
       generation_prompt: "A warmer studio portrait.",
     });
     await v2Api.runAgentCanvas("workflow-1", {
+      require_executor: "provider",
       scope: "selected_nodes",
       node_ids: [readyNode.node_id],
       retry_failed: false,
@@ -437,6 +439,7 @@ describe("Agent Canvas client", () => {
         .mockResolvedValueOnce(jsonResponse(accepted, { status: 202 }));
       vi.stubGlobal("fetch", fetchMock);
       const request = {
+        require_executor: "codex" as const,
         scope: "selected_nodes" as const,
         node_ids: [draftNode.node_id],
         retry_failed: true,
@@ -476,6 +479,8 @@ describe("Agent Canvas client", () => {
       vi.stubGlobal("fetch", fetchMock);
 
       const result = v2Api.runAgentCanvas("workflow-1", {
+        require_executor: "provider",
+        node_ids: [], retry_failed: false,
         scope: "all_drafts",
         source_action: "global_run",
       }, "run-key");
@@ -498,6 +503,8 @@ describe("Agent Canvas client", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const result = v2Api.runAgentCanvas("workflow-1", {
+      require_executor: "provider",
+      node_ids: [], retry_failed: false,
       scope: "all_drafts",
       source_action: "global_run",
     }, "run-key");
@@ -552,6 +559,7 @@ describe("Agent Canvas client", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(v2Api.runAgentCanvas("workflow-1", {
+      require_executor: "codex",
       scope: "selected_nodes",
       node_ids: [draftNode.node_id],
       retry_failed: true,

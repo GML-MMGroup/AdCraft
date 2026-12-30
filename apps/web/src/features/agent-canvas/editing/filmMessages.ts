@@ -30,10 +30,11 @@ function knownProblem(code: string): code is FilmProblemCodeV1 {
 export function filmProblems(film: FilmCheckV1, zh: boolean): string[] {
   const shot = (n: number) => zh ? `第 ${n} 镜` : `Shot ${n}`;
   const plannedSound = film.problems.some(item => ["music_missing", "voice_missing"].includes(item.code));
-  const messages = film.problems.filter(item =>
+  const messages = film.problems.filter(item => {
+    if (film.exporting && (item.code === "export_missing" || item.code === "export_outdated")) return false;
     // The line about the planned music or voice already explains the silence.
-    item.code !== "sound_missing" || item.shot_number || !plannedSound,
-  ).map(({ code, severity, shot_number, message }) => {
+    return item.code !== "sound_missing" || item.shot_number || !plannedSound;
+  }).map(({ code, severity, shot_number, message }) => {
     const prefix = shot_number ? shot(shot_number) + " · " : "";
     if (code === "music_missing" && !film.sound.music_ready) {
       return prefix + (zh ? "计划中的音乐还没完成。" : "The planned music is not ready yet.");

@@ -1,14 +1,15 @@
-import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 import { LocaleProvider } from "../../../i18n/locale.tsx";
-import type { AgentCanvasWorkflowV2, CanvasNodeV2 } from "../../../types-v2.ts";
+import type { AgentCanvasWorkflowV2, CanvasBindingV2, CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../types-v2.ts";
 import { CodexCanvasContext, emptyCodexCanvas } from "../codex/context.ts";
 import { normalizeFilmCheckV1 } from "../codex/wire.ts";
 import final from "../codex/fixtures/film.final.json";
 import incomplete from "../codex/fixtures/film.incomplete.json";
 import { EditingNodeSurface } from "../canvas/EditingNodeSurface.tsx";
+import { AgentCanvasNodeCard } from "../canvas/AgentCanvasNode.tsx";
 import { FilmExportLabel } from "./FilmStatus.tsx";
 import { FilmChecksContext, useFilmChecks } from "./useFilmChecks.ts";
 import { filmProblems, isFinalFilm } from "./filmMessages.ts";
@@ -38,6 +39,58 @@ afterEach(() => {
 });
 
 describe("Editing in a Codex project", () => {
+  it.each([["zh-CN", "正在导出"], ["en-US", "Exporting"]] as const)(
+    "shows an active export in %s without flagging the missing or superseded export", async (locale, label) => {
+      const running = {
+        ...completed, exporting: true, state: "ready_to_export" as const,
+        export: { ...final.export, is_current: false },
+        problems: ["export_missing", "export_outdated", "clip_outdated"].map(code => ({
+          code, severity: "notice" as const, shot_number: code === "clip_outdated" ? 3 : null, message: "Check.",
+        })),
+      };
+      vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValue(running);
+      render(<Canvas zh={locale === "zh-CN"} />);
+      const check = await screen.findByText(/Shot 3|第 3 镜/);
+      const section = check.closest("section")!;
+      expect(section.textContent).toContain(label);
+      expect(section.textContent).not.toMatch(/还没有导出|重新导出|可以导出|not been exported|Export again|Ready to export|Finished film|成片$/);
+    });
+
+  it.each([["zh-CN", "剪辑导出", "预览，未完成", "成片"], ["en-US", "Editing export", "Preview, unfinished", "Finished film"]] as const)(
+    "uses the editing binding and only its exact checked version in %s", async (locale, origin, preview, finished) => {
+      const exported = { ...node, node_type: "video" as const, node_id: "cut", execution_mode: "source_only" as const,
+        creative_role: "general_video" as const, title: "Video", status: "ready" as const, structured_content: {},
+        output_asset_id: final.export.asset_id, output_asset_version_id: null, metadata: { source_version_id: final.export.version_id } };
+      const binding = { source: { kind: "node_output", source_node_id: node.node_id }, target_node_id: "cut",
+        enabled: true, metadata: { origin: "editing_export", asset_id: final.export.asset_id, version_id: final.export.version_id } } as CanvasBindingV2;
+      const asset = { source_type: "upload", asset_id: final.export.asset_id, version_id: final.export.version_id,
+        media_type: "video", status: "ready", display_name: "Cut" } as ProjectAssetSummaryV2;
+      const data = { ...workflow, nodes: [{ ...node, node_id: "other" }, node, exported], bindings: [binding] };
+      const get = vi.spyOn(agentCanvasApi, "getFilm").mockImplementation(async (_wf, id) =>
+        id === "other" ? { ...completed, editing_node_id: "other" } : { ...completed, state: "preview" });
+      function Card({ revision }: { revision: number }) {
+        const films = useFilmChecks({ ...data, revision }, true);
+        return <LocaleProvider initialLocale={locale}>
+          <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>
+            <FilmChecksContext.Provider value={films}>
+              <AgentCanvasNodeCard node={exported} asset={asset} />
+            </FilmChecksContext.Provider>
+          </CodexCanvasContext.Provider>
+        </LocaleProvider>;
+      }
+      const page = render(<Card revision={1} />);
+      await act(async () => {});
+      expect(screen.getByText(origin)).toBeTruthy();
+      expect(screen.queryByText(/用户上传|User upload/)).toBeNull();
+      expect(await screen.findByText(preview)).toBeTruthy();
+      get.mockResolvedValue({ ...completed, export: { ...final.export, version_id: "newer" } });
+      await act(async () => page.rerender(<Card revision={2} />));
+      expect(screen.getByText(preview)).toBeTruthy();
+      get.mockResolvedValue(completed);
+      page.rerender(<Card revision={3} />);
+      expect(await screen.findByText(finished)).toBeTruthy();
+    });
+
   it("names missing shots and sound, places available clips and refreshes the editing node", async () => {
     const get = vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValue(normalizeFilmCheckV1(incomplete));
     const assemble = vi.spyOn(agentCanvasApi, "assembleFilm").mockResolvedValue({

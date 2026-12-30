@@ -1,5 +1,11 @@
 import { snapshotKey, type CutiaSnapshot } from "./project.ts";
 
+// Removing a just-assembled clip may restore the previous picture exactly.
+// Still save the new manifest so the next open respects that deletion.
+function saveKey(snapshot: CutiaSnapshot) {
+  return snapshotKey(snapshot) + JSON.stringify(snapshot.manifest);
+}
+
 /** Serialize backend writes, coalescing drag updates without losing the latest edit. */
 export class CutiaSaveQueue {
   private pending: CutiaSnapshot | null = null;
@@ -8,11 +14,11 @@ export class CutiaSaveQueue {
   private savedKey: string;
   private failure: Error | null = null;
   constructor(initial: CutiaSnapshot, private save: (snapshot: CutiaSnapshot) => Promise<void>, private notify: (state: "saving" | "saved" | "error", error?: Error) => void) {
-    this.savedKey = snapshotKey(initial);
+    this.savedKey = saveKey(initial);
   }
   get dirty() { return Boolean(this.pending || this.running); }
   enqueue(snapshot: CutiaSnapshot) {
-    if (!this.running && snapshotKey(snapshot) === this.savedKey) { this.pending = null; return; }
+    if (!this.running && saveKey(snapshot) === this.savedKey) { this.pending = null; return; }
     this.pending = snapshot;
     if (this.timer) clearTimeout(this.timer);
     this.notify("saving");
@@ -28,7 +34,7 @@ export class CutiaSaveQueue {
         const snapshot = this.pending;
         this.pending = null;
         this.notify("saving");
-        try { await this.save(snapshot); this.savedKey = snapshotKey(snapshot); }
+        try { await this.save(snapshot); this.savedKey = saveKey(snapshot); }
         catch (cause) {
           this.pending ??= snapshot;
           this.failure = cause instanceof Error ? cause : new Error("Unable to save editing changes.");

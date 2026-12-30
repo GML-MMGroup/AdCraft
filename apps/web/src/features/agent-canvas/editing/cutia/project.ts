@@ -6,11 +6,13 @@ import { canvasNodeDisplayName } from "../../canvas/canvasNodeDisplayName.ts";
 import { normalizeEditingNodeContentV2 } from "../../model/normalizers.ts";
 import { buildEditingInputs } from "../editingModel.ts";
 import { buildPlayableEditingSequence } from "../editingPlayableSequence.ts";
+import { mergeTimeline } from "./mergeTimeline.ts";
 
 export type CutiaProject = TProject;
 export interface CutiaMedia {
   id: string;
   assetId: string;
+  versionId?: string;
   name: string;
   type: "video" | "audio" | "image";
   url: string;
@@ -25,6 +27,11 @@ export interface CutiaSnapshot {
   schemaVersion: 1;
   project: CutiaProject;
   media: CutiaMedia[];
+  // References placed by assembly, including clips later removed by hand.
+  manifest?: {
+    revision: number;
+    clips: { referenceId: string; assetId: string; versionId?: string }[];
+  };
 }
 
 export interface CutiaSavedState {
@@ -44,7 +51,7 @@ export function cutiaMediaFromAsset(asset: ProjectAssetSummaryV2, options: Cutia
   const node = options.nodes?.find(candidate => candidate.node_id === asset.source_node_id)
     ?? options.nodes?.find(candidate => candidate.output_asset_id === asset.asset_id);
   return {
-    id: options.id ?? asset.asset_id, assetId: asset.asset_id,
+    id: options.id ?? asset.asset_id, assetId: asset.asset_id, versionId: asset.version_id ?? undefined,
     name: node ? canvasNodeDisplayName(node, options.translate) : asset.display_name, type: asset.media_type,
     url: asset.version_id ? mediaAssetContentPath(asset) : `/api/v2/assets/${encodeURIComponent(asset.asset_id)}/content`, mimeType: asset.mime_type,
     duration: asset.duration_seconds ?? undefined,
@@ -60,7 +67,7 @@ export function snapshotKey(snapshot: CutiaSnapshot): string {
     scenes: snapshot.project.scenes.map(({ id, tracks }) => ({ id, tracks })),
     currentSceneId: snapshot.project.currentSceneId,
     settings: snapshot.project.settings,
-    media: snapshot.media.map(({ id, assetId }) => ({ id, assetId })),
+    media: snapshot.media.map(({ id, assetId, versionId }) => ({ id, assetId, versionId })),
   });
 }
 
@@ -88,26 +95,43 @@ export function savedCutiaState(node: CanvasNodeV2): CutiaSavedState | null {
   const value = node.parameters?.[CUTIA_PROJECT_KEY];
   if (value == null) return null;
   const state = value as CutiaSavedState;
-  if (!isCutiaSnapshot(state.snapshot)) throw new Error("The saved editing project could not be read.");
+  const manifest = state.snapshot?.manifest;
+  if (!isCutiaSnapshot(state.snapshot) || (manifest !== undefined && (
+    !Number.isSafeInteger(manifest?.revision) || !Array.isArray(manifest.clips)
+    || !manifest.clips.every(clip => typeof clip?.referenceId === "string" && typeof clip.assetId === "string")
+  ))) throw new Error("The saved editing project could not be read.");
   return state;
 }
 
-export function initialCutiaSnapshot(workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2, translate?: CutiaMediaOptions["translate"]): CutiaSnapshot {
+export function initialCutiaSnapshot(
+  workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2,
+  translate?: CutiaMediaOptions["translate"], onAdd?: (name: string) => void,
+): CutiaSnapshot {
   const mediaOptions = { nodes: workflow.nodes, translate };
-  const saved = savedCutiaState(node);
-  if (saved) {
-    return {
-      ...saved.snapshot,
-      media: saved.snapshot.media.map((media) => {
-        const asset = workflow.assets.find((candidate) => candidate.asset_id === media.assetId);
-        return asset ? cutiaMediaFromAsset(asset, { ...mediaOptions, id: media.id }) : media;
-      }),
-    };
-  }
+  const saved = savedCutiaState(node)?.snapshot;
+  const restored = saved && {
+    ...saved,
+    media: saved.media.map(media => {
+      const asset = workflow.assets.find(candidate => candidate.asset_id === media.assetId);
+      return asset ? cutiaMediaFromAsset(asset, { ...mediaOptions, id: media.id }) : media;
+    }),
+  };
+  if (restored && !node.structured_content?.manifest) return restored;
   if (node.structured_content?.manifest === undefined) throw new Error("This Editing node does not yet contain a composition manifest.");
   const content = normalizeEditingNodeContentV2(node.structured_content);
   const inputs = buildEditingInputs(workflow, node.node_id, content);
   const sequence = buildPlayableEditingSequence(inputs.videos, content.manifest.timeline_duration_seconds);
+  const bgm = inputs.bgm?.entry.enabled && inputs.bgm.asset?.status === "ready" && inputs.bgm.asset.media_url
+    ? inputs.bgm : null;
+  const manifest = {
+    revision: content.manifest.manifest_revision,
+    clips: [...sequence.videos, bgm]
+      .flatMap(input => input?.asset ? [{ referenceId: input.referenceId,
+        assetId: input.asset.asset_id, versionId: input.asset.version_id ?? undefined }] : []),
+  };
+  // With no previous manifest there is no way to distinguish a manual removal
+  // from a new placement. Adopt a baseline without changing the legacy cut.
+  if (restored && !restored.manifest) return { ...restored, manifest };
   const sourceIds = new Set([...inputs.videos.map((input) => input.asset?.asset_id), inputs.bgm?.asset?.asset_id]);
   const media = workflow.assets.filter((asset) => sourceIds.has(asset.asset_id) && asset.status === "ready" && asset.media_url).map((asset) => cutiaMediaFromAsset(asset, mediaOptions));
   const first = sequence.videos[0]?.asset;
@@ -143,8 +167,7 @@ export function initialCutiaSnapshot(workflow: AgentCanvasWorkflowV2, node: Canv
     });
   });
   if (nativeAudio.length) tracks.push({ id: "native-audio", name: "Original audio", type: "audio", muted: false, elements: nativeAudio });
-  const bgm = inputs.bgm;
-  if (bgm?.entry.enabled && bgm.asset?.status === "ready" && bgm.asset.media_url) {
+  if (bgm?.asset) {
     const sourceDuration = bgm.asset.duration_seconds || sequence.duration;
     const elements: UploadAudioElement[] = [];
     let time = 0;
@@ -166,9 +189,10 @@ export function initialCutiaSnapshot(workflow: AgentCanvasWorkflowV2, node: Canv
   const lastEnd = Math.max(0, ...tracks.flatMap(track => track.elements.map(element => element.startTime + element.duration)));
   if (sequence.duration > lastEnd + 0.001) tracks.push({ id: "timeline-duration", type: "text", name: "Timeline duration", hidden: true,
     elements: [{ type: "text", fontSize: 15, fontFamily: "Arial", color: "#ffffff", backgroundColor: "transparent", textAlign: "center", fontWeight: "normal", fontStyle: "normal", textDecoration: "none", trimStart: 0, trimEnd: 0, transform: { scale: 1, position: { x: 0, y: 0 }, rotate: 0 }, id: "timeline-tail", name: "Empty tail", content: "", startTime: lastEnd, duration: sequence.duration - lastEnd, opacity: 0 }] });
+  if (restored) return mergeTimeline(restored, manifest, tracks, media, onAdd);
   const now = new Date(node.created_at);
   const scene = { id: "main-scene", name: "Main scene", isMain: true, tracks, bookmarks: [], createdAt: now, updatedAt: now };
-  return { schemaVersion: 1, media, project: {
+  return { schemaVersion: 1, media, manifest, project: {
     metadata: { id: `${workflow.workflow_id}:${node.node_id}`, name: node.title || "Composition", duration: sequence.duration, createdAt: now, updatedAt: now },
     scenes: [scene], currentSceneId: scene.id, version: 3,
     settings: { fps: content.manifest.output.fps || 30, canvasSize: { width, height }, originalCanvasSize: { width, height }, background: { type: "color", color: "#000000" } },

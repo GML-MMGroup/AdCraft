@@ -16,16 +16,24 @@ export function FilmExportLabel({ node, exportAssetId, exportVersionId, editingE
   editingExport?: boolean;
   stale?: boolean;
 }) {
-  const { checks } = useContext(FilmChecksContext);
+  const { checks, exportSource } = useContext(FilmChecksContext);
   const { isCodex } = useCodexCanvas();
   const t = useTranslation();
   if (!isCodex) return null;
+  const source = exportSource(node.node_id);
   const film = exportAssetId ? checks.get(node.node_id)
+    : source ? checks.get(source.editingNodeId)
     : [...checks.values()].find(item => item?.export && (item.export.node_id === node.node_id
       || (node.output_asset_id && item.export.asset_id === node.output_asset_id)));
-  if (!exportAssetId && !editingExport && !film) return null;
-  const final = !stale && film && isFinalFilm(film, exportAssetId || node.output_asset_id,
-    exportAssetId ? exportVersionId : node.output_asset_version_id);
+  if (!exportAssetId && !editingExport && !source && !film) return null;
+  const assetId = exportAssetId ?? node.output_asset_id ?? source?.assetId;
+  const pinned = node.metadata?.source_version_id;
+  const versionId = exportAssetId ? exportVersionId : node.output_asset_version_id
+    ?? (typeof pinned === "string" ? pinned : source?.versionId);
+  const matchesSource = !source || (source.editingNodeId === film?.editing_node_id
+    && (!source.assetId || source.assetId === assetId) && (!source.versionId || source.versionId === versionId));
+  const final = !stale && film && matchesSource && (exportAssetId || (assetId && versionId))
+    && isFinalFilm(film, assetId, versionId);
   return <span className="film-export-label" data-final={Boolean(final)}>
     {t(final ? "Finished film" : "Preview, unfinished")}
   </span>;
@@ -61,8 +69,8 @@ export function FilmStatus({ node, onOpen }: { node: CanvasNodeV2; onOpen?: () =
   return (
     <section className="film-status nodrag nopan nowheel" aria-label={t("Film check")}>
       <header>
-        <strong>{t(film?.state === "ready_to_export" ? "Ready to export" : "Film check")}</strong>
-        {film?.export && <span className="film-export-label" data-final={isFinalFilm(film)}>
+        <strong role="status">{t(film?.exporting ? "Exporting" : film?.state === "ready_to_export" ? "Ready to export" : "Film check")}</strong>
+        {film?.export && !film.exporting && <span className="film-export-label" data-final={isFinalFilm(film)}>
           {t(isFinalFilm(film) ? "Finished film" : "Preview, unfinished")}
         </span>}
       </header>

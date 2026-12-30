@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { useTranslation } from "../../../i18n/useTranslation.ts";
 
 import { EditingWorkbench } from "./EditingWorkbench.tsx";
 import { MediaPromptWorkbench } from "./MediaPromptWorkbench.tsx";
@@ -13,6 +14,8 @@ import type { AgentCanvasInlineWorkbenchProps } from "./workbenchTypes.ts";
 import { promptPreparationForNode } from "../model/promptPreparation.ts";
 import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
 import { CodexNodeDetails } from "../codex/CodexNodeDetails.tsx";
+import { ExecutorReadNotice } from "../codex/CodexStatusStrip.tsx";
+import { ProviderBillingDialog } from "../settings/ProviderBillingDialog.tsx";
 import { CodexWorkbench } from "./CodexWorkbench.tsx";
 import "./agent-canvas-inline-workbench.css";
 
@@ -38,6 +41,7 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
     onOpenEditing,
   } = props;
   const draft = useNodeWorkbenchDraft(props);
+  const t = useTranslation();
   const canvas = useCodexCanvas();
   const { entry, active } = useCodexNode(node.node_id);
   const rejectedBindingId = useRejectedReference(workflow, node, runtime, props.inputManifest ?? null, draft.running);
@@ -52,7 +56,22 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
 
-  const showDetails = canvas.isCodex || draft.usesCodex || active || entry?.executor_source === "node";
+  if (canvas.settingsPending) return null;
+  if (canvas.executorStatus !== "ready" && node.node_type !== "editing" && !draft.isWorldSetting) {
+    if (node.execution_mode === "source_only") return null;
+    return (
+      <NodeWorkbenchShell nodeType={node.node_type}>
+        <div className="agent-node-workbench__body codex-workbench">
+          <ExecutorReadNotice />
+          <footer className="agent-node-workbench__footer codex-workbench__actions">
+            <button type="button" disabled>{t("Hand to Codex")}</button>
+          </footer>
+        </div>
+      </NodeWorkbenchShell>
+    );
+  }
+  const showDetails = canvas.executorStatus === "ready" &&
+    (canvas.isCodex || draft.usesCodex || active || entry?.executor_source === "node");
   const details = showDetails ? (
     <CodexNodeDetails node={node} workflow={workflow}
       onUpload={() => canvas.openClipPicker(node)}
@@ -105,6 +124,8 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
     >
       {details}
       {references}
+      <ProviderBillingDialog scope="run" open={draft.confirmingRun} disabled={draft.pending}
+        onCancel={draft.cancelRunConfirmation} onConfirm={draft.confirmRun} />
       {promptPreparing && node.node_type !== "image" && node.node_type !== "text" ? (
         <NodePromptPreparationState
           node={node}

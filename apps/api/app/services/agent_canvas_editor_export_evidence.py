@@ -22,6 +22,14 @@ class SavedEditorExport:
         return "editor_export_" + sha256(identity.encode()).hexdigest()[:32]
 
 
+def _media(item: dict[str, object], *, versioned: bool) -> dict[str, object]:
+    # Renders made before clips were pinned name only the asset. They stay comparable.
+    keys = (
+        ("id", "assetId", "versionId") if versioned and "versionId" in item else ("id", "assetId")
+    )
+    return {key: item[key] for key in keys}
+
+
 def saved_editor_export(node: CanvasNodeV2) -> SavedEditorExport | None:
     """A saved export is a historical delivery, even after later timeline edits."""
     if node.node_type != "editing":
@@ -39,6 +47,7 @@ def saved_editor_export(node: CanvasNodeV2) -> SavedEditorExport | None:
             return None
         rendered = json.loads(exported["snapshotKey"])
         media = {item["id"]: item["assetId"] for item in rendered["media"]}
+        versioned = {item["id"] for item in rendered["media"] if "versionId" in item}
         scene = next(
             item for item in rendered["scenes"] if item["id"] == rendered["currentSceneId"]
         )
@@ -56,7 +65,9 @@ def saved_editor_export(node: CanvasNodeV2) -> SavedEditorExport | None:
             "scenes": [{"id": item["id"], "tracks": item["tracks"]} for item in project["scenes"]],
             "currentSceneId": project["currentSceneId"],
             "settings": project["settings"],
-            "media": [{"id": item["id"], "assetId": item["assetId"]} for item in snapshot["media"]],
+            "media": [
+                _media(item, versioned=item["id"] in versioned) for item in snapshot["media"]
+            ],
         }
         digest = sha256(
             json.dumps(rendered, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()

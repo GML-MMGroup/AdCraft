@@ -1,18 +1,22 @@
 import { createContext, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import type { AgentCanvasWorkflowV2 } from "../../../types-v2.ts";
 import { getFilm } from "../codex/api.ts";
+import { editingExportSource } from "../codex/nodeInputs.ts";
 import type { FilmCheckV1 } from "../codex/wire.ts";
 
 type Checks = ReadonlyMap<string, FilmCheckV1 | null>;
 
 interface FilmContext {
   checks: Checks;
+  exportSource: (nodeId: string) => ReturnType<typeof editingExportSource>;
   retry: () => void;
   update: (nodeId: string, film: FilmCheckV1) => void;
 }
 
 const noChecks: Checks = new Map();
-export const FilmChecksContext = createContext<FilmContext>({ checks: noChecks, retry: () => {}, update: () => {} });
+export const FilmChecksContext = createContext<FilmContext>({
+  checks: noChecks, exportSource: () => null, retry: () => {}, update: () => {},
+});
 
 export function useFilmChecks(workflow: AgentCanvasWorkflowV2 | null, enabled: boolean) {
   const workflowId = enabled ? workflow?.workflow_id : undefined;
@@ -50,5 +54,7 @@ export function useFilmChecks(workflow: AgentCanvasWorkflowV2 | null, enabled: b
     return () => controller.abort();
   }, [workflowId, update]);
 
-  return useMemo(() => ({ checks, retry, update }), [checks, retry, update]);
+  const exportSource = useCallback((nodeId: string) =>
+    editingExportSource(workflow?.bindings ?? [], nodeId), [workflow?.bindings]);
+  return useMemo(() => ({ checks, exportSource, retry, update }), [checks, exportSource, retry, update]);
 }

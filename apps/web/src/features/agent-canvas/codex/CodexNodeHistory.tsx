@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 
 import type { AgentCanvasWorkflowV2, CanvasNodeV2 } from "../../../types-v2.ts";
 import { mediaAssetContentPath, mediaAssetPreviewRenditionPath } from "../../../workflow/mediaPreview.ts";
-import { getCodexTask, getNodeVersions, restoreNodeVersion } from "./api.ts";
+import { getCodexTask, restoreNodeVersion } from "./api.ts";
 import { useCodexCanvas, useCodexNode } from "./context.ts";
 import { codexErrorMessage } from "./errors.ts";
 import { nodeCopy, useNodeLanguage } from "./nodeCopy.ts";
-import { connectedInputs, versionInputs, type DisplayInput } from "./nodeInputs.ts";
+import { connectedInputs, editingExportSource, taskInput, versionInputs, type DisplayInput } from "./nodeInputs.ts";
+import type { useNodeVersions } from "./useNodeVersions.ts";
 import type { CodexTaskV1, NodeVersionV1 } from "./wire.ts";
 
 function Inputs({ heading, inputs }: { heading: string; inputs: DisplayInput[] }) {
@@ -57,9 +58,9 @@ function VersionCard({ version, inputs, restoredFrom }: {
   const agent = execution?.agent;
   const maker = new Set([
     copy.origin[version.origin],
-    execution?.method === "local_composition" && copy.composed,
+    execution?.method === "local_composition" && (version.kind === "audio" ? copy.mix : copy.composed),
     // Whoever hands in the user's own file did not make it.
-    ...execution?.method === "user_file" ? [] : [
+    ...execution?.method === "user_file" || version.origin === "editing_export" ? [] : [
       agent ? copy.role[agent.role] : version.provider === "codex" ? null : version.provider,
       agent?.label, execution?.tool, execution?.model, agent?.model, version.model_id,
     ],
@@ -78,9 +79,10 @@ function VersionCard({ version, inputs, restoredFrom }: {
   );
 }
 
-export function CodexNodeHistory({ workflow, node, disabled, onSaving }: {
+export function CodexNodeHistory({ workflow, node, history, disabled, onSaving }: {
   workflow: AgentCanvasWorkflowV2;
   node: CanvasNodeV2;
+  history: ReturnType<typeof useNodeVersions>;
   disabled: boolean;
   onSaving: (saving: boolean) => void;
 }) {
@@ -92,9 +94,7 @@ export function CodexNodeHistory({ workflow, node, disabled, onSaving }: {
   const taskId = task?.task_id;
   const { workflow_id: workflowId, node_id: nodeId } = node;
   const [details, setDetails] = useState<CodexTaskV1 | null>(null);
-  const [versions, setVersions] = useState<NodeVersionV1[] | null>(null);
-  const [loadError, setLoadError] = useState<unknown>(null);
-  const [reload, setReload] = useState(0);
+  const { current, versions, loadError, reload, retry } = history;
   const [restoring, setRestoring] = useState(false);
   const [notice, setNotice] = useState("");
   const [restoreError, setRestoreError] = useState<unknown>(null);
@@ -114,21 +114,11 @@ export function CodexNodeHistory({ workflow, node, disabled, onSaving }: {
     return () => controller.abort();
   }, [workflowId, taskId, task?.input_version, reload]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoadError(null);
-    getNodeVersions(workflowId, nodeId, controller.signal).then(
-      value => { if (!controller.signal.aborted) setVersions(value.versions); },
-      error => { if (!controller.signal.aborted) setLoadError(error); },
-    );
-    return () => controller.abort();
-  }, [workflowId, nodeId, node.revision, node.output_asset_version_id, task?.result?.submitted_at, reload]);
-
-  const current = versions?.find(version => version.is_current);
+  const source = editingExportSource(workflow.bindings, nodeId);
   const earlier = versions?.filter(version => !version.is_current) ?? [];
   const brief = task?.brief ?? (details?.task_id === taskId && details?.input_version === task?.input_version
     ? details?.brief : null);
-  const inputs = brief?.inputs ?? connectedInputs(workflow, nodeId);
+  const inputs = brief?.inputs.map(input => taskInput(workflow, input)) ?? connectedInputs(workflow, nodeId);
 
   async function restore(version: NodeVersionV1) {
     if (!current || disabled || restoring) return;
@@ -138,15 +128,14 @@ export function CodexNodeHistory({ workflow, node, disabled, onSaving }: {
     setNotice("");
     try {
       const result = await restoreNodeVersion(workflowId, nodeId, version.version_id, current.version_id);
-      setVersions(result.versions.versions);
+      history.replace(result.versions.versions);
       setNotice(result.changed ? copy.restored : copy.unchanged);
       refresh();
       reloadWorkflow();
     } catch (error) {
       setRestoreError(error);
       if (error && typeof error === "object" && "code" in error && error.code === "node_version_changed") {
-        setVersions(null);
-        setReload(value => value + 1);
+        retry();
         reloadWorkflow();
         refresh();
       }
@@ -158,7 +147,8 @@ export function CodexNodeHistory({ workflow, node, disabled, onSaving }: {
 
   const card = (version: NodeVersionV1) => (
     <VersionCard
-      version={version}
+      version={source && version.kind === "video" && (source.versionId ? version.version_id === source.versionId : version.is_current)
+        ? { ...version, origin: "editing_export" } : version}
       inputs={versionInputs(version, workflow, brief?.inputs)}
       restoredFrom={versions?.find(item => item.version_id === version.restored_from_version_id)}
     />
@@ -173,7 +163,7 @@ export function CodexNodeHistory({ workflow, node, disabled, onSaving }: {
         {loadError != null ? (
           <div role="alert">
             <p>{codexErrorMessage(loadError, language)}</p>
-            <button type="button" onClick={() => setReload(value => value + 1)}>{copy.retry}</button>
+            <button type="button" onClick={retry}>{copy.retry}</button>
           </div>
         ) : !versions ? <p role="status">{copy.loading}</p> : !versions.length ? <p>{copy.noResults}</p> : (
           <>

@@ -7,8 +7,7 @@ import { CUTIA_PROJECT_KEY, snapshotKey } from "./cutia/project.ts";
 import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
-function setup() {
-  const fixture = editingFixture();
+function setup(fixture = editingFixture()) {
   const patchNode = vi.fn().mockResolvedValue(undefined);
   const onClose = vi.fn();
   const onAddRenderedAssetToCanvas = vi.fn().mockResolvedValue(undefined);
@@ -23,6 +22,43 @@ function setup() {
 }
 
 describe("Cutia editing host", () => {
+  it("shows newly placed clips, then saves the merged baseline when the editor flushes", async () => {
+    const fixture = editingFixture();
+    const { node, workflow, snapshot } = fixture;
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, export: { assetId: "render", snapshotKey: snapshotKey(snapshot) } };
+    const manifest = node.structured_content.manifest as { video_entries: unknown[]; manifest_revision: number };
+    manifest.manifest_revision++;
+    manifest.video_entries.push({ asset_id: "second", timeline_start_seconds: 3, trim_end_seconds: 2 });
+    workflow.assets.push({ ...workflow.assets[0], asset_id: "second", display_name: "Second shot", version_id: "s1" });
+    const { send, patchNode, post } = setup(fixture);
+    expect(screen.getByText("Added Second shot to the timeline.")).toBeTruthy();
+    expect(screen.getByText("Changes not exported")).toBeTruthy();
+    expect(patchNode).not.toHaveBeenCalled();
+    await send("ready");
+    const updated = post.mock.calls[0][0].snapshot;
+    expect(updated.project.scenes[0].tracks[0].elements).toHaveLength(2);
+    await send("flush", { snapshot: { ...updated, manifest: undefined }, requestId: "flush" });
+    expect(patchNode).toHaveBeenCalledOnce();
+    expect(patchNode.mock.calls[0][1].parameters[CUTIA_PROJECT_KEY].snapshot.manifest).toMatchObject({ revision: 3 });
+  });
+
+  it("keeps pre-version editor snapshots and exports current until edited", async () => {
+    const fixture = editingFixture();
+    const { node, workflow, snapshot } = fixture;
+    workflow.assets[0].version_id = "v1";
+    delete snapshot.manifest;
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, export: { assetId: "video-1", snapshotKey: snapshotKey(snapshot) } };
+    const { post, send, patchNode } = setup(fixture);
+    expect(screen.queryByText("Changes not exported")).toBeNull();
+    await send("ready");
+    const updated = post.mock.calls[0][0].snapshot;
+    await send("flush", { snapshot: updated, requestId: "flush" });
+    expect(screen.queryByText("Changes not exported")).toBeNull();
+    expect(patchNode).not.toHaveBeenCalled();
+    updated.project.settings.fps = 25;
+    await send("snapshot", { snapshot: updated });
+    expect(screen.getByText("Changes not exported")).toBeTruthy();
+  });
   it("waits while downloads make progress and clears the inactivity timer once loaded", async () => {
     vi.useFakeTimers();
     const { send } = setup();

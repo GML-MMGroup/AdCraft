@@ -18,6 +18,8 @@ import type {
 } from "../../../types-v2.ts";
 import { AgentCanvasInlineWorkbench } from "./AgentCanvasInlineWorkbench.tsx";
 import { CodexCanvasContext, emptyCodexCanvas } from "../codex/context.ts";
+import { normalizeCodexProjectStateV1 } from "../codex/wire.ts";
+import projectState from "../codex/fixtures/project-state.json";
 import { hasPromptReadyDraft } from "../model/promptPreparation.ts";
 import { useNodeWorkbenchDraft } from "./useNodeWorkbenchDraft.ts";
 import * as presentationStreams from "../runtime/useAgentCanvasPresentationStreams.ts";
@@ -315,13 +317,77 @@ afterEach(() => {
 });
 
 describe("AgentCanvasInlineWorkbench", () => {
+  it.each(["checking", "unavailable"] as const)("blocks single-node handoff when executors are %s", executorStatus => {
+    const node = makeNode("video");
+    const refresh = vi.fn();
+    const onRun = vi.fn();
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, executorStatus, refresh }}>
+      <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node} patchNode={vi.fn()}
+        onRun={onRun} onClose={vi.fn()} />
+    </CodexCanvasContext.Provider>);
+    const run = screen.getByRole("button", { name: "Hand to Codex" }) as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    fireEvent.click(run);
+    expect(onRun).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(screen.queryByLabelText("Choose model")).toBeNull();
+    expect(screen.queryByText("Execution and versions")).toBeNull();
+  });
+
+  it("requires fresh consent every time a paid override runs inside a Codex project", async () => {
+    const node = makeNode("image");
+    const state = normalizeCodexProjectStateV1({ ...projectState, nodes: [
+      { node_id: node.node_id, executor: "provider", executor_source: "node" },
+    ] });
+    const onRun = vi.fn().mockResolvedValue(undefined);
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, state }}>
+      <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
+        patchNode={vi.fn()} onRun={onRun} onClose={vi.fn()} />
+    </CodexCanvasContext.Provider>);
+    const run = screen.getByRole("button", { name: "Run image node" });
+    fireEvent.click(run);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onRun).not.toHaveBeenCalled();
+    for (const count of [1, 2]) {
+      fireEvent.click(run);
+      expect(onRun).toHaveBeenCalledTimes(count - 1);
+      fireEvent.click(screen.getByRole("button", { name: "Allow provider charges" }));
+      await waitFor(() => expect(onRun).toHaveBeenCalledTimes(count));
+      expect(onRun).toHaveBeenLastCalledWith(expect.objectContaining({ node_id: node.node_id }), "provider");
+    }
+  });
+
+  it("keeps the clicked executor when the node changes to paid while saving", async () => {
+    const node = makeNode("image");
+    const onRun = vi.fn().mockResolvedValue(undefined);
+    const saving = Promise.withResolvers<void>();
+    const patchNode = vi.fn(() => saving.promise);
+    const panel = (executor: "provider" | "codex") => {
+      const state = normalizeCodexProjectStateV1({ ...projectState, nodes: [
+        { node_id: node.node_id, executor, executor_source: "node" },
+      ] });
+      return <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, state }}>
+        <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
+          patchNode={patchNode} onRun={onRun} onClose={vi.fn()} />
+      </CodexCanvasContext.Provider>;
+    };
+    const view = render(panel("codex"));
+    fireEvent.change(screen.getByLabelText("Generation prompt"), { target: { value: "A blue sky" } });
+    fireEvent.click(screen.getByRole("button", { name: "Hand to Codex" }));
+    await waitFor(() => expect(patchNode).toHaveBeenCalledOnce());
+    view.rerender(panel("provider"));
+    await act(async () => saving.resolve());
+    expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ generation_prompt: "A blue sky" }), "codex");
+  });
+
   it.each(["image", "video", "audio", "text", "script"] as const)("hands %s to Codex without model or prompt preparation", async type => {
     const node = makeNode(type);
     node.prompt_preparation!.status = "queued";
     node.parameters = { requested_duration_seconds: 4 };
     const onRun = vi.fn().mockResolvedValue(undefined);
     const patchNode = vi.fn();
-    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, usesCodex: () => true }}>
       <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
         patchNode={patchNode} onRun={onRun} onClose={vi.fn()} providerModelsError="Unavailable catalog" />
     </CodexCanvasContext.Provider>);
@@ -340,7 +406,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     const node = { ...makeNode("video", "ready"), generation_prompt: null, summary_prompt: "Pan to the bowl" };
     const onRun = vi.fn().mockResolvedValue(undefined);
     const patchNode = vi.fn();
-    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, usesCodex: () => true }}>
       <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
         patchNode={patchNode} onRun={onRun} onClose={vi.fn()} />
     </CodexCanvasContext.Provider>);
@@ -355,7 +421,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     const workflow = makeReferenceWorkflow(node);
     workflow.nodes[0].output_asset_id = null;
     workflow.nodes[0].output_asset_version_id = null;
-    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, usesCodex: () => true }}>
       <AgentCanvasInlineWorkbench workflow={workflow} node={node} patchNode={vi.fn()} onRun={vi.fn()} onClose={vi.fn()} />
     </CodexCanvasContext.Provider>);
     expect(screen.getByText("Waiting for Character board")).toBeTruthy();
@@ -427,7 +493,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     await act(async () => finishSave());
     expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
       parameters: { duration_seconds: 8, generate_audio: false, generate_subtitles: true },
-    }));
+    }), "provider");
     expect(release).toHaveBeenCalledOnce();
   });
   it.each(["image", "video"] as const)("shows a %s provider failure arriving after a run was accepted without retrying", async (type) => {
@@ -854,7 +920,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     }), expect.any(Object)));
     await waitFor(() => expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
       parameters: { duration_seconds: 8, generate_audio: false, generate_subtitles: false },
-    })));
+    }), "provider"));
   });
 
   it("restores disabled subtitles and persists enabling them independently of audio", async () => {
@@ -912,7 +978,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run video node" }));
     await waitFor(() => expect(props.onRun).toHaveBeenCalledOnce());
     expect(props.patchNode).not.toHaveBeenCalled();
-    expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({ parameters: { duration_seconds: 8 } }));
+    expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({ parameters: { duration_seconds: 8 } }), "provider");
   });
 
   it.each([
@@ -970,7 +1036,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(screen.queryByRole("checkbox", { name: "Generate audio" })).toBeNull();
     expect(screen.queryByText(/Prompt ready/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Run image node" }));
-    await waitFor(() => expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({ parameters: node.parameters })));
+    await waitFor(() => expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({ parameters: node.parameters }), "provider"));
     expect(props.patchNode).not.toHaveBeenCalled();
   });
 
@@ -1572,7 +1638,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
       node_id: node.node_id,
       generation_prompt: "Write a quiet office story before the first meeting.",
-    }));
+    }), "provider");
   });
 
   it("waits for the manual prompt PATCH before running a Draft media node", async () => {
@@ -1597,7 +1663,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     resolvePatch();
     await waitFor(() => expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
       generation_prompt: "A clean studio product shot",
-    })));
+    }), "provider"));
   });
 
   it("saves a ready Script node without running it again", async () => {
@@ -1689,6 +1755,7 @@ describe("AgentCanvasInlineWorkbench", () => {
         node_id: node.node_id,
         status: "failed",
       }),
+      "provider",
     ));
   });
 
@@ -1766,7 +1833,7 @@ describe("AgentCanvasInlineWorkbench", () => {
 
     await waitFor(() => expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
       node_id: node.node_id,
-    })));
+    }), "provider"));
   });
 
   it("prefers exact Execution retry over generic Ready-node regeneration", async () => {
@@ -1798,7 +1865,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     await waitFor(() => expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
       node_id: node.node_id,
       output_asset_id: "asset-previous-video",
-    })));
+    }), "provider"));
   });
 
   it("saves structured text before running a Text node", async () => {
@@ -1818,7 +1885,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
       node_id: node.node_id,
       generation_prompt: "A revised campaign brief",
-    }));
+    }), "provider");
   });
 
   it.each(["draft", "failed"] as const)("uses a save icon but still generates a %s Text node after flushing", async (status) => {
@@ -1940,7 +2007,7 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(props.onRun).toHaveBeenCalledWith(expect.objectContaining({
       node_id: node.node_id,
       generation_prompt: "A cinematic amber fragrance film",
-    }));
+    }), "provider");
   });
 
   it("keeps a ready media node non-runnable while its result is publishing", () => {
@@ -2101,7 +2168,7 @@ describe("AgentCanvasInlineWorkbench", () => {
         parameters: {},
       }), expect.objectContaining({ expectedNodeRevision: expect.any(Number), onSaved: expect.any(Function) }));
     });
-    expect(props.onRun).toHaveBeenCalledWith(node);
+    expect(props.onRun).toHaveBeenCalledWith(node, "provider");
   });
 
   it("preserves requested video durations above the provider limit under the canonical key", async () => {
@@ -2122,7 +2189,7 @@ describe("AgentCanvasInlineWorkbench", () => {
         parameters: { duration_seconds: 20 },
       }), expect.objectContaining({ expectedNodeRevision: expect.any(Number), onSaved: expect.any(Function) }));
     });
-    expect(props.onRun).toHaveBeenCalledWith(node);
+    expect(props.onRun).toHaveBeenCalledWith(node, "provider");
   });
 
   it("preserves a fractional integer parameter for correction and blocks the run", async () => {
@@ -2429,7 +2496,7 @@ it("rebases a local parameter edit over a background status update", async () =>
   rerender({ current: refreshed });
   await act(async () => { await result.current.run(); });
   expect(patchNode).toHaveBeenCalledWith(node.node_id, expect.objectContaining({ parameters: { duration_seconds: 9 } }), expect.objectContaining({ expectedNodeRevision: 2 }));
-  expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 3, parameters: { duration_seconds: 9 }, output_asset_id: "new-output" }));
+  expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 3, parameters: { duration_seconds: 9 }, output_asset_id: "new-output" }), "provider");
 });
 
 it("retains the draft revision when a concurrent same-node update arrives", async () => {
@@ -2455,5 +2522,5 @@ it("runs the revision acknowledged by save before React receives the new node", 
   }));
   act(() => result.current.setParameters({ duration_seconds: 9 }));
   await act(async () => { await result.current.run(); });
-  expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 2, parameters: { duration_seconds: 9 } }));
+  expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 2, parameters: { duration_seconds: 9 } }), "provider");
 });

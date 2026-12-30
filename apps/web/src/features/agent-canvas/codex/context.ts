@@ -7,6 +7,7 @@ export interface CodexCanvas {
   projectId: string;
   projectName: string;
   isCodex: boolean;
+  executorStatus: "checking" | "unavailable" | "ready";
   settingsPending: boolean;
   state: CodexProjectStateV1 | null;
   nodeTitles: ReadonlyMap<string, string>;
@@ -19,7 +20,7 @@ export interface CodexCanvas {
 
 export const emptyCodexCanvas: CodexCanvas = {
   workflowId: "", projectId: "", projectName: "", isCodex: false, settingsPending: false,
-  state: null, nodeTitles: new Map(), usesCodex: () => false,
+  state: null, executorStatus: "ready", nodeTitles: new Map(), usesCodex: () => false,
   onExecutorChanged: () => {}, openClipPicker: () => {}, refresh: () => {}, reloadWorkflow: () => {},
 };
 
@@ -31,7 +32,6 @@ export function useCodexNode(nodeId: string) {
   const entry = canvas.state?.nodes.find(node => node.node_id === nodeId);
   const task = entry?.task;
   const active = Boolean(entry?.queued || (task && ["waiting", "claimed", "publishing"].includes(task.status)));
-  const usesCodex = entry?.executor_source === "node" ? entry.executor === "codex"
-    : canvas.isCodex || canvas.usesCodex(nodeId);
+  const usesCodex = entry ? entry.executor === "codex" : canvas.usesCodex(nodeId);
   return { entry, usesCodex, active };
 }

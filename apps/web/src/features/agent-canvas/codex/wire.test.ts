@@ -27,6 +27,24 @@ import {
 } from "./wire.ts";
 
 describe("Codex canvas response contracts", () => {
+  it("reads optional project, own-file, mix and export fields without weakening validation", () => {
+    const connection = { ...project.connection, session: { ...session, workflow_id: project.workflow_id } };
+    const pinned = { ...project, connection, provider_node_ids: ["node_clip_3"] };
+    expect(normalizeCodexProjectStateV1(pinned)).toEqual(pinned);
+    const own = { ...claim.task, claim: { ...claim.task.claim, own_file: true } };
+    expect(normalizeCodexTaskV1(own)).toEqual(own);
+    const mix = { ...receipt.task, result: { ...receipt.task.result, contains_version_ids: ["v1"] } };
+    expect(normalizeCodexTaskV1(mix)).toEqual(mix);
+    const list = { ...versions, versions: [{ ...versions.versions[0], contains_version_ids: ["v1"] }] };
+    expect(normalizeNodeVersionListV1(list)).toEqual(list);
+    expect(normalizeFilmCheckV1({ ...incomplete, exporting: true }).exporting).toBe(true);
+    expect(() => normalizeFilmCheckV1({ ...incomplete, exporting: 1 })).toThrow(/exporting/);
+    expect(() => normalizeCodexProjectStateV1({ ...pinned, provider_node_ids: [""] })).toThrow(/provider_node_ids/);
+    expect(() => normalizeCodexTaskV1({ ...own, claim: { ...own.claim, own_file: "yes" } })).toThrow(/own_file/);
+    expect(() => normalizeCodexTaskV1({ ...mix, result: { ...mix.result, contains_version_ids: Array(9).fill("v") } }))
+      .toThrow(/contains_version_ids/);
+  });
+
   it("reads both generations of settings and rejects invalid executors", () => {
     const legacy = {
       workflow_id: project.workflow_id, media_execution_mode: "manual", revision: 1,

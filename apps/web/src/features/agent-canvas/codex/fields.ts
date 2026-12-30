@@ -35,6 +35,10 @@ export function nullable<T>(read: ReadField<T>): ReadField<T | null> {
   return (value, path) => value == null ? null : read(value, path);
 }
 
+export function optional<T>(read: ReadField<T>): ReadField<T | undefined> {
+  return (value, path) => value === undefined ? undefined : read(value, path);
+}
+
 export function defaulted<T>(read: ReadField<T>, fallback: T): ReadField<T> {
   return (value, path) => value === undefined ? fallback : read(value, path);
 }

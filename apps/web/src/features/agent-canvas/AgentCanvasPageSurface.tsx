@@ -58,6 +58,7 @@ import type {
   CanvasConnectionPolicyV2,
   CanvasLayoutPositionV2,
   CanvasNodeV2,
+  GenerationExecutorV1,
   CanvasPositionV2,
   CanvasRuntimeEventV2,
   NodeRuntimeV2,
@@ -297,15 +298,17 @@ export function AgentCanvasPage() {
   const live = useAgentCanvasRuntime(workflow, runtimeCallbacks, patchNode);
   const workflowId = workflow?.workflow_id ?? "";
   const execution = useAgentCanvasExecutionSettings(workflowId, live.state.settingsRevision);
-  const settingsPending = execution.loading && !execution.settings;
-  const codex = useCodexProject(workflow, execution.settings?.generation_executor, live.state.codexEvent);
-  const { isCodex, usesCodex, refresh: refreshCodex } = codex;
+  const settingsPending = !execution.settings;
+  const codex = useCodexProject(workflow, execution.settings?.generation_executor,
+    live.state.codexEvent, live.state.settingsRevision);
+  const { isCodex, usesCodex, executorStatus, refresh: refreshCodex } = codex;
+  const executorsReady = !settingsPending && executorStatus === "ready";
   const films = useFilmChecks(workflow, isCodex);
   const selected = session.state.selectedNode;
   const providerModels = useAgentCanvasProviderModels(workflow,
-    !settingsPending && selected && !usesCodex(selected.node_id) ? selected : null);
-  const hasRunnableDraft = workflow && hasPromptReadyDraft(
-    isCodex ? workflow.nodes.filter(node => usesCodex(node.node_id)) : workflow.nodes, usesCodex);
+    executorsReady && selected && !usesCodex(selected.node_id) ? selected : null);
+  const hasRunnableDraft = executorsReady && workflow && hasPromptReadyDraft(
+    workflow.nodes.filter(node => usesCodex(node.node_id) === isCodex), usesCodex);
   const language = locale.startsWith("zh") ? "zh" : "en";
   const {
     cancelRun,
@@ -317,11 +320,12 @@ export function AgentCanvasPage() {
     runNode: submitNode,
     beginNodeRun,
   } = live.actions;
-  const runNode = useCallback(async (...args: Parameters<typeof submitNode>) => {
-    await submitNode(...args);
+  const runNode = useCallback(async (node: CanvasNodeV2, requireExecutor: GenerationExecutorV1) => {
+    if (!executorsReady) return;
+    await submitNode(node, { requireExecutor });
     // A dependency queue has no task event until its inputs become ready.
-    if (usesCodex(args[0].node_id)) refreshCodex();
-  }, [submitNode, usesCodex, refreshCodex]);
+    if (requireExecutor === "codex") refreshCodex();
+  }, [executorsReady, submitNode, refreshCodex]);
   const [nodes, setNodes] = useNodesState<AgentCanvasFlowNode>([]);
   const references = useMemo(() => projectRemakeReferences(workflow), [workflow]);
   const renderedNodes = useMemo(() => references.cards.length
@@ -652,15 +656,6 @@ export function AgentCanvasPage() {
     };
   }, []);
 
-  const runNodeById = useCallback((nodeId: string, retryFailed = false) => {
-    const node = workflow?.nodes.find((candidate) => candidate.node_id === nodeId);
-    if (node) void runNode(node, { retryFailed }).catch((error) => {
-      reportProviderBalanceError(error);
-      setSurfaceError(usesCodex(nodeId) ? codexErrorMessage(error, language)
-        : error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Node run failed."));
-    });
-  }, [language, runNode, t, usesCodex, workflow?.nodes]);
-
   const openEditing = useCallback((nodeId: string) => {
     setEditingNodeId(nodeId);
     setSelectedNodeId(nodeId);
@@ -843,13 +838,11 @@ export function AgentCanvasPage() {
   }, [renderedCanvasWorkflowId]);
   const nodeCallbacks = useMemo<AgentCanvasNodeCallbacks>(() => ({
     onRendered: onCanvasNodeRendered,
-    onRun: (nodeId) => runNodeById(nodeId, false),
-    onRetry: (nodeId) => runNodeById(nodeId, true),
     onExport: openEditing,
     onOpenEditing: openEditing,
     onOpenVideoPreview: openNodeVideoPreview,
     renderWorkbench,
-  }), [onCanvasNodeRendered, openEditing, openNodeVideoPreview, renderWorkbench, runNodeById]);
+  }), [onCanvasNodeRendered, openEditing, openNodeVideoPreview, renderWorkbench]);
 
   const canonicalNodes = useMemo(() => {
     if (!workflow) {
@@ -1612,7 +1605,7 @@ export function AgentCanvasPage() {
                 focusNode(node.node_id);
               }
               if (batch) await live.actions.runRemakeBatch(batch.nodes, batch.operationId);
-              else await runNode(node);
+              else await runNode(node, "provider");
             }} />
         </Suspense>
       )}
@@ -1702,8 +1695,11 @@ export function AgentCanvasPage() {
               type="button"
               className={hasRunnableDraft ? "agent-canvas-toolbar__run" : undefined}
               aria-label={t(isCodex ? "Hand to Codex" : "Run all draft nodes")}
-              title={t(hasRunnableDraft ? isCodex ? "Hand to Codex" : "Run all" : "No prompt-ready drafts")}
-              disabled={settingsPending || live.state.runPending || !hasRunnableDraft}
+              aria-describedby={isCodex && !executorsReady ? "codex-executor-status" : undefined}
+              title={t(executorStatus === "checking" ? "Checking who will run each node."
+                : executorStatus === "unavailable" ? "Could not verify who will run each node."
+                : hasRunnableDraft ? isCodex ? "Hand to Codex" : "Run all" : "No prompt-ready drafts")}
+              disabled={live.state.runPending || !hasRunnableDraft}
               onClick={() => void runAll(usesCodex, isCodex).then(refreshCodex).catch((error) => {
                 reportProviderBalanceError(error);
                 setSurfaceError(isCodex ? codexErrorMessage(error, language)
@@ -1968,11 +1964,12 @@ export function AgentCanvasPage() {
         {live.state.runAdmissionNotice && !canvasMediaUpload.uploading && !submittingRemake ? (
           <button
             type="button"
-            className="agent-canvas-notice agent-canvas-notice--info"
+            className={`agent-canvas-notice agent-canvas-notice--info${isCodex ? " is-codex" : ""}`}
             aria-label={t("Dismiss run notice")}
             onClick={live.actions.clearRunAdmissionNotice}
           >
-            {live.state.runAdmissionNotice}
+            <span role="status">{live.state.runAdmissionNotice}</span>
+            {isCodex && <span aria-hidden="true">×</span>}
           </button>
         ) : null}
 
@@ -2058,7 +2055,7 @@ export function AgentCanvasPage() {
             <AgentCanvasContextMenu
               menuPosition={contextMenu.menuPosition}
               onDeleteNode={() => deleteContextNode(contextMenu.nodeId)}
-              onUseCodex={contextNode && execution.settings && !usesCodex(contextNode.node_id)
+              onUseCodex={contextNode && executorsReady && !usesCodex(contextNode.node_id)
                 && contextNode.execution_mode !== "source_only" && contextNode.node_type !== "editing" ? () => {
                   setContextMenu(null);
                   void setNodeExecutor(workflowId, contextNode.node_id, "codex")

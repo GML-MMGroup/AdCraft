@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LocaleProvider, type AppLocale } from "../../../i18n/locale.tsx";
-import type { AgentCanvasWorkflowV2, CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../types-v2.ts";
+import type { AgentCanvasWorkflowV2, CanvasBindingV2, CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../types-v2.ts";
 import { AgentCanvasNodeCard } from "../canvas/AgentCanvasNode.tsx";
 import { CodexNodeBadge } from "./CodexNodeBadge.tsx";
 import { CodexNodeDetails } from "./CodexNodeDetails.tsx";
@@ -11,7 +11,7 @@ import { CodexCanvasContext, emptyCodexCanvas, type CodexCanvas } from "./contex
 import claim from "./fixtures/claim.json";
 import project from "./fixtures/project-state.json";
 import versions from "./fixtures/versions.json";
-import { versionInputs } from "./nodeInputs.ts";
+import { connectedInputs, versionInputs } from "./nodeInputs.ts";
 import {
   normalizeCodexProjectStateV1, normalizeCodexTaskV1, normalizeNodeVersionListV1,
   type CodexNodeStateV1, type CodexTaskStatusV1,
@@ -146,6 +146,16 @@ describe("Codex task badges", () => {
     await waitFor(() => expect(screen.getByAltText("Existing image").getAttribute("src")).toBe(version.preview_url));
   });
 
+  it("shows the same title as the paid node list even without a Codex task", () => {
+    const entry = { ...waiting, executor: "provider" as const, executor_source: "node" as const, task: null };
+    const node = { ...nodeFor(entry), metadata: {}, creative_role: "general_video" as const,
+      status: "draft" as const, title: "Shot 2 · Sunset" };
+    render(<CodexCanvasContext.Provider value={contextFor(entry)}>
+      <AgentCanvasNodeCard node={node} />
+    </CodexCanvasContext.Provider>);
+    expect(screen.getByText(node.title)).toBeTruthy();
+  });
+
   it("keeps provider nodes without Codex tasks unchanged", () => {
     render(<CodexNodeBadge node={nodeFor(completed, "old")} />);
     expect(screen.queryByRole("status")).toBeNull();
@@ -155,6 +165,69 @@ describe("Codex task badges", () => {
     const element = badge(completed, "restored-version");
     expect(element.title).toContain("restored-version");
     expect(element.textContent).not.toContain("image_gen.imagegen");
+  });
+
+  it("takes the displayed text maker from its version and drops stale credit immediately on manual edits", async () => {
+    const execution = { ...completed.task!.result!.execution, method: "model_text" as const, tool: null };
+    const task = { ...completed.task!, node_type: "script" as const, kind: "text" as const,
+      result: { ...completed.task!.result!, execution, version_id: null, text_version_id: "old" } };
+    const entry = { ...completed, task };
+    const script = { ...nodeFor(entry), status: "ready" as const, updated_at: task.updated_at };
+    const current = {
+      ...history.versions[0], kind: "text" as const, version_id: "current", text: "Restored script",
+      execution: { ...execution, agent: { ...execution.agent, label: "Current writer" } },
+    };
+    vi.mocked(getNodeVersions).mockResolvedValueOnce({ ...history, versions: [current] })
+      .mockResolvedValueOnce({ ...history, versions: [{
+        ...current, version_id: "new", version_no: 3, text: "My edit", origin: "unknown", execution: null, model_id: null,
+      }] });
+    const view = (revision: number, content: string) => (
+      <CodexCanvasContext.Provider value={contextFor(entry)}>
+        <CodexNodeBadge node={{ ...script, revision, structured_content: { content } }} />
+      </CodexCanvasContext.Provider>
+    );
+    const page = render(view(2, "Restored script"));
+    const status = screen.getByRole("status");
+    expect(status.textContent).not.toMatch(/v1|图片子代理/);
+    await waitFor(() => expect(status.textContent).toContain("Current writer"));
+    expect(status.textContent).toContain("v2");
+    page.rerender(view(3, "My edit"));
+    expect(status.textContent).not.toMatch(/v[12]|图片子代理|Current writer/);
+    await waitFor(() => expect(status.textContent).toContain("v3"));
+    expect(status.textContent).not.toMatch(/Current writer|gpt-|图片子代理/);
+    page.rerender(view(4, ""));
+    expect(status.textContent).not.toMatch(/v\d|Current writer|gpt-|图片子代理/);
+  });
+
+  it("credits planned text without a task using the saved execution", async () => {
+    const entry = { ...completed, task: null };
+    const node = { ...nodeFor(entry), node_type: "text" as const, structured_content: { content: "Plan" } };
+    const execution = { ...completed.task!.result!.execution, method: "model_text" as const, tool: null };
+    const version = { ...history.versions[0], kind: "text" as const, text: "Plan", execution };
+    vi.mocked(getNodeVersions).mockResolvedValueOnce({ ...history, versions: [version] });
+    render(<CodexCanvasContext.Provider value={contextFor(entry)}><CodexNodeBadge node={node} /></CodexCanvasContext.Provider>);
+    expect(getNodeVersions).toHaveBeenCalledWith(node.workflow_id, node.node_id, expect.any(AbortSignal));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain(execution.agent.label));
+  });
+
+  it("shows a restored media version's actual maker instead of the latest task's maker", async () => {
+    const version = history.versions[0];
+    const execution = { ...version.execution!, tool: "restored.tool" };
+    vi.mocked(getNodeVersions).mockResolvedValueOnce({ ...history, versions: [{ ...version, execution }] });
+    const status = badge(completed, version.version_id);
+    expect(getNodeVersions).toHaveBeenCalledOnce();
+    await waitFor(() => expect(status.textContent).toContain("restored.tool"));
+    expect(status.textContent).not.toContain("image_gen.imagegen");
+  });
+
+  it.each([["zh-CN", "本地混音"], ["en-US", "Local mix"]] as const)("labels mixed audio on the %s badge", (locale, mix) => {
+    const result = completed.task!.result!;
+    const task = { ...completed.task!, node_type: "audio" as const, kind: "audio" as const, result: {
+      ...result, execution: { ...result.execution, method: "local_composition" as const, tool: "ffmpeg" },
+    } };
+    const status = badge({ ...completed, task }, result.version_id!, locale);
+    expect(status.textContent).toContain(mix + " · ffmpeg");
+    expect(status.textContent).not.toMatch(/preview|预览/i);
   });
 
   it("shows text that was rewritten after a failed attempt as finished", () => {
@@ -218,6 +291,27 @@ describe("Codex node details", () => {
     vi.mocked(getNodeVersions).mockResolvedValue(history);
   });
 
+  it("never shows an unknown executor as inherited in the details", async () => {
+    const { canvas } = openDetails(completed, { state: null, executorStatus: "unavailable" });
+    await screen.findByText("Current version");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Hand to Codex/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(canvas.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes a local mix in the saved history from a composed clip", async () => {
+    const [current, earlier] = history.versions;
+    const execution = { ...current.execution!, method: "local_composition" as const, tool: "ffmpeg" };
+    vi.mocked(getNodeVersions).mockResolvedValue({
+      ...history, versions: [{ ...current, kind: "audio", execution }, { ...earlier, kind: "video", execution }],
+    });
+    openDetails(completed);
+    await screen.findByText("Current version");
+    expect(screen.getByText(/Local mix/)).toBeTruthy();
+    expect(screen.getAllByText(/Composed locally/)).toHaveLength(1);
+  });
+
   it("labels a saved input's provider only when the asset version still matches", () => {
     const version = history.versions[0];
     const input = version.inputs[0];
@@ -230,6 +324,34 @@ describe("Codex node details", () => {
     });
     asset.version_id = "replacement";
     expect(versionInputs(version, workflow)[0].origin).toBe("unknown");
+  });
+
+  it("keeps editor uploads labelled as editing exports in history and downstream inputs", async () => {
+    const version = { ...history.versions[0], kind: "video" as const, origin: "user_upload" as const, execution: null };
+    const entry = { ...completed, task: null };
+    const node = { ...nodeFor(entry, version.version_id), output_asset_id: version.asset_id, execution_mode: "source_only" as const };
+    const asset = { asset_id: version.asset_id, version_id: version.version_id, source_type: "upload" } as ProjectAssetSummaryV2;
+    const binding = {
+      enabled: true, source: { kind: "node_output", source_node_id: "editor" }, target_node_id: node.node_id,
+      metadata: { origin: "editing_export", asset_id: version.asset_id, version_id: version.version_id },
+    } as CanvasBindingV2;
+    const workflow = {
+      workflow_id: state.workflow_id, nodes: [node], assets: [asset], bindings: [binding,
+        { ...binding, source: { kind: "node_output", source_node_id: node.node_id }, target_node_id: "next", metadata: {} }],
+    } as AgentCanvasWorkflowV2;
+    vi.mocked(getNodeVersions).mockResolvedValue({ ...history, versions: [version] });
+    render(<CodexCanvasContext.Provider value={contextFor(entry)}>
+      <CodexNodeDetails node={node} workflow={workflow} />
+    </CodexCanvasContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "Execution and versions" }));
+    await screen.findByText("Current version");
+    expect(screen.getByRole("dialog").textContent).not.toContain("User upload");
+    expect(screen.getByRole("dialog").textContent).toContain("Editing export");
+    expect(connectedInputs(workflow, "next")[0].origin).toBe("editing_export");
+    const input = { title: "Cut", version_id: version.version_id, asset_id: version.asset_id };
+    expect(versionInputs({ ...version, inputs: [input] }, workflow)[0].origin).toBe("editing_export");
+    const pinned = { ...full.brief!.inputs[0], ...input, origin: "user_upload" as const };
+    expect(versionInputs({ ...version, inputs: [input] }, workflow, [pinned])[0].origin).toBe("editing_export");
   });
 
   it("reads the pinned task inputs on demand and cancels just this task", async () => {
