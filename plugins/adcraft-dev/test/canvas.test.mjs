@@ -151,6 +151,45 @@ test("failed, waiting and blocked nodes keep useful diagnostics without credenti
   assert.doesNotMatch(JSON.stringify(result), /synthetic_value|simulated/);
 });
 
+function codexState(...tasks) {
+  return {
+    generation_executor: "codex",
+    nodes: tasks.map(({ node_id, ...task }) => ({ node_id, executor: "codex", task: task.status ? task : null })),
+  };
+}
+
+test("a Codex node shows how its own task ended and a failure before any task", () => {
+  const ended = (id, status, message) => node(id, "failed", {
+    latest_attempt: { execution_id: "new", status, error: message && { message } },
+  });
+  const workflow = { nodes: [
+    ended("clip", "failed", "No video tool."), ended("tool", "failed", "The tool stopped."),
+    ended("start", "failed", "This direction cannot be used here."), { ...ended("off", "cancelled"), status: "draft" },
+  ] };
+  const task = (node_id, status, message, execution_id = "new") =>
+    ({ node_id, task_id: "task_" + node_id, execution_id, status, error: message && { message } });
+  const state = codexState(
+    task("clip", "blocked", "No video tool."), task("tool", "failed", "The tool stopped."),
+    task("start", "blocked", "No picture tool.", "old"), task("off", "cancelled"),
+  );
+  const nodes = summarizeNodes(workflow, {}, { state });
+  assert.deepEqual(nodes.map((n) => n.status), ["blocked", "failed", "failed", "cancelled"]);
+  assert.deepEqual(nodes.slice(0, 3).map((n) => n.error),
+    ["No video tool.", "The tool stopped.", "This direction cannot be used here."]);
+});
+
+test("text written by hand after a failed run is ready", () => {
+  const latest_attempt = { execution_id: "e", status: "failed", updated_at: "2026-01-01T10:00:00Z", error: { message: "Stopped" } };
+  const script = (id, updated_at, status = "ready") =>
+    node(id, status, { node_type: "script", output_asset_id: null, updated_at, latest_attempt });
+  const workflow = { nodes: [
+    script("before", "2026-01-01T09:00:00Z"), script("after", "2026-01-01T11:00:00Z"),
+    script("empty", "2026-01-01T11:00:00Z", "draft"),
+  ] };
+  const nodes = summarizeNodes(workflow, {}, { state: codexState({ node_id: "after" }) });
+  assert.deepEqual(nodes.map((n) => [n.status, n.error]), [["failed", "Stopped"], ["ready", undefined], ["failed", "Stopped"]]);
+});
+
 test("a retry step for a failed video asks for cost approval again before making any changes", async (t) => {
   const error = {
     code: "provider_failed", message: "Provider timed out.", retryable: true,

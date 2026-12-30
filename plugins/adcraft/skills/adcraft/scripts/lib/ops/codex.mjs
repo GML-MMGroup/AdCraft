@@ -204,14 +204,15 @@ export async function report(ctx, { project_id, task_id, stage, note, problem, m
     if (stop && (!problem || !message?.trim())) throw new AdcraftError("invalid_arguments", "Give the problem and a short message.");
     const record = await currentClaim(work, task_id, { allowUnclaimed: stop });
     const claim_id = record?.claim_id;
+    const remark = (note || message)?.trim().slice(0, 300) || undefined;
     const action = stop ? "fail" : stage === "release" ? "release" : "progress";
     if (stop && !claim_id) await checkedSession(work);
     const json = stop ? { session_id: sessionId, claim_id, outcome: stage, problem, message, retryable }
-      : action === "release" ? { claim_id, note } : { claim_id, stage, note };
+      : action === "release" ? { claim_id, note: remark } : { claim_id, stage, note: remark };
     const { data } = await api.post(taskPath(work, task_id) + "/" + action, { json, signal });
     if (record && action !== "progress") await saveClaim(work, { ...record, released: true, pending: null });
     return {
-      summary: `${data.title} — ${stage}. ${message || note || ""}`.trim(),
+      summary: `${data.title} — ${stage}. ${stop ? message : remark ?? ""}`.trim(),
       data: { state: "ready", project, task: compact(data), nodes: [{ id: data.node_id, status: data.status }],
         warnings: [], pending: null, next: next(project, "adcraft_tasks", "Continue the other assignments.") },
     };

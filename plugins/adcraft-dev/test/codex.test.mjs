@@ -441,6 +441,8 @@ test("draw creates work with no payer, report updates it, cancel affects only th
   const { task_id } = await claim(call, tasks[0]);
   success("report", await call("report", { task_id, stage: "generating", note: "正在绘制" }));
   assert.equal(mock.tasks[0].stage_note, "正在绘制");
+  success("report", await call("report", { task_id, stage: "checking", message: "核对面条边缘" }));
+  assert.equal(mock.tasks[0].stage_note, "核对面条边缘");
   success("report", await call("report", { task_id, stage: "release" }));
   assert.equal(mock.tasks[0].status, "waiting");
   success("cancel", await call("cancel", { task_id }));

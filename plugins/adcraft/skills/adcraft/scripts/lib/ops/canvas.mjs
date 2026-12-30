@@ -38,8 +38,16 @@ function checkCancelled(ctx) {
   if (ctx.signal?.aborted) throw new AdcraftError("cancelled", "The operation was cancelled.");
 }
 
+// Text can be written by hand after a run that stopped. Only the record of that run stays failed.
+function rewritten({ node_type, status, updated_at, latest_attempt: attempt }) {
+  return status === "ready" && ["text", "script"].includes(node_type) &&
+    ["failed", "blocked", "skipped_dependency", "cancelled"].includes(attempt?.status) &&
+    Date.parse(updated_at) > Date.parse(attempt.updated_at);
+}
+
 function nodeStatus(node, live) {
   const attempt = node.latest_attempt;
+  if (rewritten(node)) return "ready";
   // The workflow is read after runtime. A newer terminal attempt supersedes its earlier phase.
   if (attempt?.execution_id && attempt.execution_id === live?.execution_id) {
     if (attempt.status === "succeeded" || attempt.status === "cancelled") return node.status;
@@ -138,9 +146,14 @@ export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = fa
         result.shot_number = task.shot_number;
         result.stage = task.stage;
       }
-      if (status === "failed" || task?.status === "blocked") {
-        result.error = cleanMessage(task?.error?.message) || "Check adcraft_tasks and the current Codex abilities.";
+      // A run can also stop before it opens a task. An earlier task then does not explain the state.
+      const ended = task?.execution_id === node.latest_attempt?.execution_id ? task : null;
+      if (status === "failed") {
+        if (ended?.status === "blocked") result.status = "blocked";
+        result.error = cleanMessage((ended?.error ?? attemptError(node, live))?.message) ||
+          "Check adcraft_tasks and the current Codex abilities.";
       }
+      if (status === "draft" && ended?.status === "cancelled") result.status = "cancelled";
     }
     if (node.latest_attempt?.status === "cancelled" && status === "draft") result.error = "Generation was cancelled.";
     if (status === "ready" && node.output_asset_id) {
@@ -178,7 +191,8 @@ function generationSummary(nodes) {
   const type = nodes.every((n) => n.type === nodes[0].type) ? nodes[0].type : null;
   const label = { image: "image", video: "video", audio: "audio clip", script: "script" }[type] ?? "result";
   const failed = nodes.filter((node) => node.status === "failed");
-  const reason = failed[0]?.error?.trim();
+  const blocked = nodes.filter((node) => node.status === "blocked");
+  const reason = (failed[0] ?? blocked[0])?.error?.trim();
   if (failed.length === total) {
     if (reason?.startsWith("Generation failed")) return reason;
     return `Generation failed: ${reason}${/[.!?。！？]$/.test(reason) ? "" : "."}`;
@@ -195,6 +209,8 @@ function generationSummary(nodes) {
   add(nodes.filter(running).length, "still being generated");
   add(nodes.filter((n) => n.status === "waiting").length, "waiting for input");
   add(nodes.filter((n) => n.status === "draft").length, "still in draft");
+  add(blocked.length, "blocked");
+  add(nodes.filter((n) => n.status === "cancelled").length, "cancelled");
   if (failed.length) parts.push(`${failed.length} failed`);
   return parts.join(", ") + "." + (reason ? " " + reason : "");
 }
@@ -472,6 +488,9 @@ function resultState(nodes, { settled, turn }, selected) {
   if (!settled) return "working";
   const failures = nodes.filter((node) => node.status === "failed").length;
   if (failures) return failures === nodes.length ? "failed" : "partial";
+  if (nodes.some((node) => node.status === "blocked")) {
+    return nodes.some((node) => node.status === "ready") ? "partial" : "needs_input";
+  }
   if (turn?.state === "failed" || turn?.state === "partial") return turn.state;
   if (turn?.pending || turn?.state === "needs_input") return "needs_input";
   if (nodes.some((node) => node.status === "waiting" || (selected && node.status === "draft"))) return "needs_input";
