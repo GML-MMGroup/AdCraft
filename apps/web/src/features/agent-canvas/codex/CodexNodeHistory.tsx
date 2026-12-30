@@ -57,8 +57,12 @@ function VersionCard({ version, inputs, restoredFrom }: {
   const agent = execution?.agent;
   const maker = new Set([
     copy.origin[version.origin],
-    agent ? copy.role[agent.role] : version.provider === "codex" ? null : version.provider,
-    agent?.label, execution?.tool, execution?.model, agent?.model, version.model_id,
+    execution?.method === "local_composition" && copy.composed,
+    // Whoever hands in the user's own file did not make it.
+    ...execution?.method === "user_file" ? [] : [
+      agent ? copy.role[agent.role] : version.provider === "codex" ? null : version.provider,
+      agent?.label, execution?.tool, execution?.model, agent?.model, version.model_id,
+    ],
   ].filter(Boolean));
   return (
     <div className="codex-node-version">

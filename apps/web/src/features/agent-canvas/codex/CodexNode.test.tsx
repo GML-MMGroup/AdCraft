@@ -88,6 +88,24 @@ describe("Codex task badges", () => {
     expect(value).not.toContain("gpt-6.3-astra");
   });
 
+  it("credits the user for their own file and names a local composition", () => {
+    const made = (method: "user_file" | "local_composition") => badge({
+      ...completed,
+      task: {
+        ...completed.task!,
+        result: {
+          ...completed.task!.result!,
+          execution: { ...completed.task!.result!.execution, method, tool: method === "user_file" ? null : "ffmpeg" },
+        },
+      },
+    }, "version_product_1", "zh-CN").textContent;
+    const own = made("user_file");
+    expect(own).toContain("用户上传");
+    expect(own).not.toContain("gpt-6.3-astra");
+    cleanup();
+    expect(made("local_composition")).toContain("本地合成 · ffmpeg");
+  });
+
   it("names the queued node's dependency, even if an older task ended", () => {
     const value = badge({ ...queued, task: failed.task }).textContent;
     expect(value).toContain("Waiting for First keyframe");

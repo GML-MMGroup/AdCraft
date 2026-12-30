@@ -42,9 +42,13 @@ export function CodexNodeBadge({ node, asset, expanded = false }: BadgeProps) {
   const shot = task?.shot_number ?? queued?.shot_number;
   const result = task?.result;
   const priorResult = result?.version_id && output && output !== result.version_id;
-  const agent = priorResult ? null : result?.execution.agent ?? task?.claim?.agent;
+  const method = priorResult ? null : result?.execution.method;
+  // Whoever hands in the user's own file did not make it.
+  const ownFile = method === "user_file";
+  const agent = priorResult || ownFile ? null : result?.execution.agent ?? task?.claim?.agent;
   const version = result?.version_no && !priorResult ? `v${result.version_no}` : null;
-  const maker = priorResult ? asset?.model_id : result?.execution.tool || result?.execution.model || agent?.model;
+  const maker = priorResult ? asset?.model_id : ownFile ? copy.origin.user_upload
+    : result?.execution.tool || result?.execution.model || agent?.model;
   const error = task?.error ?? (!task && !queued && status !== "succeeded" && (attempt?.error ?? node.error));
   const waitingOn = queued?.waiting_for_node_ids.map(id => nodeTitles.get(id)
     ?? state?.nodes.find(item => item.node_id === id)?.task?.title
@@ -57,6 +61,7 @@ export function CodexNodeBadge({ node, asset, expanded = false }: BadgeProps) {
     error && codexErrorMessage(error, language),
     task?.stage && copy.stage[task.stage],
     agent && copy.role[agent.role],
+    method === "local_composition" && copy.composed,
     maker,
     agent?.label,
     task?.stage_note,
