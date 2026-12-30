@@ -64,6 +64,12 @@ from app.schemas.agent_canvas_world_setting import (
     WorldSettingResolvedInputV2,
 )
 from app.services.agent_canvas_bindings import AgentCanvasBindingService
+from app.services.agent_canvas_codex_task_brief import (
+    build_brief,
+    codex_capability,
+    codex_resolution,
+)
+from app.services.agent_canvas_codex_dispatch import codex_dependencies
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
     NodeExecutionContext,
@@ -221,8 +227,15 @@ class AgentCanvasRunService:
         accepted: list[str] = []
         skipped: list[CanvasRunSkippedNodeV2] = []
         for node in requested:
-            reason = _skip_reason(node, request)
-            if reason == "node_prompt_empty" and self._blank_prompt_eligibility_validator:
+            codex = self._runtime.uses_codex(workflow_id, node.node_id)
+            reason = _skip_reason(node, request, codex=codex)
+            if codex and reason is None and not (node.generation_prompt or "").strip():
+                reason = "node_prompt_empty"
+            if (
+                not codex
+                and reason == "node_prompt_empty"
+                and self._blank_prompt_eligibility_validator
+            ):
                 try:
                     self._blank_prompt_eligibility_validator(node)
                 except V2PersistenceError as error:
@@ -238,7 +251,7 @@ class AgentCanvasRunService:
                 reason = None
             if reason is None:
                 try:
-                    if self._eligibility_validator is not None:
+                    if not codex and self._eligibility_validator is not None:
                         self._eligibility_validator(node)
                 except V2PersistenceError as error:
                     if request.scope == "selected_nodes":
@@ -391,6 +404,17 @@ class DynamicCanvasScheduler:
         self._total_limit = total_limit
         self._clock = clock
 
+    @property
+    def media_context_preparer(self) -> MediaContextPreparer | None:
+        return self._media_context_preparer
+
+    def _uses_codex(self, member: CanvasExecutionMembershipV2) -> bool:
+        return (
+            member.prompt_metadata.get("generation_executor") == "codex"
+            or member.prompt_metadata.get("dispatch_executor") == "codex"
+            or self._runtime.uses_codex(member.workflow_id, member.node_id)
+        )
+
     def resume(self, execution_id: str) -> None:
         execution = self._runtime.get_execution(execution_id)
         if execution.status not in {"queued", "running", "waiting"}:
@@ -412,12 +436,13 @@ class DynamicCanvasScheduler:
             execution = self._runtime.get_execution(execution_id)
             if execution.status not in {"queued", "running", "waiting"}:
                 return
-        self._runtime.set_execution_status(
-            execution_id,
-            "running",
-            now=self._clock(),
-            event_type="execution_started",
-        )
+        if execution.status == "queued":
+            self._runtime.set_execution_status(
+                execution_id,
+                "running",
+                now=self._clock(),
+                event_type="execution_started",
+            )
         in_place_refresh_waves = 0
         while True:
             current = self._runtime.get_execution(execution_id)
@@ -441,7 +466,11 @@ class DynamicCanvasScheduler:
                             ),
                             None,
                         )
-                        if member is not None and member.run_intent_snapshot is not None:
+                        if (
+                            member is not None
+                            and member.run_intent_snapshot is not None
+                            and not self._uses_codex(member)
+                        ):
                             workflow = self._workflows.get_workflow(current.workflow_id)
                             self._run_snapshots.refresh_member_outputs(
                                 member, workflow, now=self._clock()
@@ -507,6 +536,16 @@ class DynamicCanvasScheduler:
                                 lease.node_id,
                                 context,
                             )
+                            if context.provider_id == "codex":
+                                self._runtime.park_codex_task(
+                                    lease,
+                                    build_brief=lambda connection, context=context: build_brief(
+                                        connection, context
+                                    ),
+                                    now=self._clock(),
+                                )
+                                guards[lease.node_id].close()
+                                continue
                         except Exception as error:
                             try:
                                 if self._is_dependency_barrier(error):
@@ -594,10 +633,52 @@ class DynamicCanvasScheduler:
         nodes = {node.node_id: node for node in workflow.nodes}
         members = self._runtime.list_members(execution_id)
         members_by_node = {member.node_id: member for member in members}
+        codex_ids = {
+            item.node_id
+            for item in members
+            if item.state in {"queued", "waiting"} and self._uses_codex(item)
+        }
+        codex_waiting, unavailable = codex_dependencies(workflow, members_by_node, codex_ids)
         candidates: list[CanvasExecutionMembershipV2] = []
         for member in members:
             if member.state not in {"queued", "waiting"}:
                 continue
+            if member.node_id in codex_ids:
+                waiting = codex_waiting.get(member.node_id, ())
+                blocked = tuple(source for source in waiting if source in unavailable)
+                if waiting:
+                    if (
+                        blocked
+                        or member.state != "waiting"
+                        or member.waiting_for_node_ids != waiting
+                    ):
+                        self._runtime.update_member(
+                            execution_id,
+                            member.node_id,
+                            expected_state=member.state,
+                            state="skipped_dependency" if blocked else "waiting",
+                            phase="blocked_by_upstream" if blocked else "waiting_for_input",
+                            waiting_for_node_ids=waiting,
+                            now=self._clock(),
+                            error=CanvasNodeErrorV2(
+                                code="skipped_dependency",
+                                message="A required input ended without a usable result.",
+                                retryable=False,
+                            )
+                            if blocked
+                            else None,
+                            event_type="execution_member_skipped_dependency"
+                            if blocked
+                            else "node_blocked",
+                            event_payload={
+                                "waiting_for_node_ids": list(waiting),
+                                "blocked_by_node_ids": list(blocked),
+                            },
+                        )
+                    continue
+                if not _prompt_preparation_pending(nodes.get(member.node_id)):
+                    candidates.append(member)
+                    continue
             required_waiting = tuple(
                 dict.fromkeys(_same_wave_dependency_sources(member, members_by_node))
             )
@@ -624,6 +705,12 @@ class DynamicCanvasScheduler:
                     or source.status == "failed"
                     or _prompt_preparation_failure(source) is not None
                 )
+                if (
+                    not blocked
+                    and member.state == "waiting"
+                    and member.waiting_for_node_ids == waiting
+                ):
+                    continue
                 blocked_error = next(
                     (
                         failure
@@ -690,9 +777,12 @@ class DynamicCanvasScheduler:
         selected: list[str] = []
         used: dict[str, int] = {}
         for member in candidates:
+            if member.node_id in codex_ids:
+                selected.append(member.node_id)
+                continue
             node_type = nodes[member.node_id].node_type
-            if len(selected) >= self._total_limit:
-                break
+            if sum(used.values()) >= self._total_limit:
+                continue
             if used.get(node_type, 0) >= self._limits[node_type]:
                 continue
             selected.append(member.node_id)
@@ -720,6 +810,13 @@ class DynamicCanvasScheduler:
         member = next(
             item for item in self._runtime.list_members(execution_id) if item.node_id == node_id
         )
+        codex = self._uses_codex(member)
+        if codex and self._run_snapshots is not None:
+            # Waiting node references may have gained their first usable version.
+            self._run_snapshots.refresh_member_intent(execution_id, node_id, now=now)
+            member = next(
+                item for item in self._runtime.list_members(execution_id) if item.node_id == node_id
+            )
         observed_node = self._workflows.get_node(workflow_id, node_id)
         observed_revision = observed_node.revision
         frozen_node = member.prompt_metadata.get("frozen_node")
@@ -767,30 +864,56 @@ class DynamicCanvasScheduler:
         stored_manifest = member.resolved_input_manifest or member.prompt_metadata.get(
             "resolved_input_manifest"
         )
-        manifest = (
-            ResolvedNodeInputManifestV2.model_validate(stored_manifest)
-            if isinstance(stored_manifest, dict)
-            else (
-                self._run_snapshots.resolve_inputs(
-                    execution_id,
-                    node_id,
-                    compiler=self._input_compiler,
+        if codex:
+            manifest = self._input_compiler.compile(
+                workflow_id=workflow_id,
+                target_node_id=node_id,
+                execution_id=execution_id,
+                node_run_id=f"codex_{member.member_id}_{member.run_intent_snapshot_id}",
+                run_intent_snapshot_id=member.run_intent_snapshot_id,
+                binding_snapshots=(
+                    member.run_intent_snapshot.binding_snapshots
+                    if member.run_intent_snapshot
+                    else None
+                ),
+            )
+            if manifest.omitted_optional_inputs:
+                raise _run_error(
+                    "execution_dependency_barrier_pending",
+                    "Codex requires every enabled reference to be available.",
+                    details={
+                        "source_node_ids": [
+                            item.source_node_id
+                            for item in manifest.omitted_optional_inputs
+                            if item.source_node_id
+                        ]
+                    },
                 )
-                if self._run_snapshots is not None and member.run_intent_snapshot is not None
-                else self._input_compiler.compile(
-                    workflow_id=workflow_id,
-                    target_node_id=node_id,
-                    execution_id=execution_id,
-                    node_run_id=f"node_run_{execution_id}_{node_id}",
-                    run_intent_snapshot_id=member.run_intent_snapshot_id,
-                    binding_snapshots=(
-                        member.run_intent_snapshot.binding_snapshots
-                        if member.run_intent_snapshot is not None
-                        else None
-                    ),
+        else:
+            manifest = (
+                ResolvedNodeInputManifestV2.model_validate(stored_manifest)
+                if isinstance(stored_manifest, dict)
+                else (
+                    self._run_snapshots.resolve_inputs(
+                        execution_id,
+                        node_id,
+                        compiler=self._input_compiler,
+                    )
+                    if self._run_snapshots is not None and member.run_intent_snapshot is not None
+                    else self._input_compiler.compile(
+                        workflow_id=workflow_id,
+                        target_node_id=node_id,
+                        execution_id=execution_id,
+                        node_run_id=f"node_run_{execution_id}_{node_id}",
+                        run_intent_snapshot_id=member.run_intent_snapshot_id,
+                        binding_snapshots=(
+                            member.run_intent_snapshot.binding_snapshots
+                            if member.run_intent_snapshot is not None
+                            else None
+                        ),
+                    )
                 )
             )
-        )
         # Capturing a run input snapshot records its ID on the live Node
         # without advancing the authoring revision.  Carry only that
         # execution-owned projection into the immutable run snapshot; any
@@ -813,6 +936,10 @@ class DynamicCanvasScheduler:
                 semantic_extraction=member.run_intent_snapshot.semantic_extraction,
             )
         )
+        if codex and node.node_type in {"image", "video", "audio"}:
+            mode = CanvasExecutionModeDecisionV2(
+                execution_mode="manual_prompt_direct", semantic_extraction="not_required"
+            )
         self._assert_current_dependency_fence(
             workflow_id,
             execution_id,
@@ -877,7 +1004,11 @@ class DynamicCanvasScheduler:
             for item in manifest.omitted_optional_inputs
         )
         stored_resolution = prompt_metadata.get("model_resolution")
-        if isinstance(stored_resolution, dict):
+        if codex:
+            resolution = codex_resolution(node)
+            prompt_metadata["dispatch_executor"] = "codex"
+            prompt_metadata["model_resolution"] = resolution.model_dump(mode="json")
+        elif isinstance(stored_resolution, dict):
             try:
                 resolution = ResolvedModelExecutionV2.model_validate(stored_resolution)
             except ValidationError:
@@ -888,7 +1019,7 @@ class DynamicCanvasScheduler:
         if resolution is not None:
             model_id = resolution.provider_model_id
             provider_id = resolution.provider_id
-            if node.node_type in {"image", "video", "audio"}:
+            if not codex and node.node_type in {"image", "video", "audio"}:
                 manifest = apply_provider_reference_limits(manifest, resolution)
                 inputs = self._input_compiler.materialize_inputs(manifest)
                 prompt_metadata["resolved_input_manifest"] = manifest.model_dump(mode="json")
@@ -907,7 +1038,16 @@ class DynamicCanvasScheduler:
                 if resolution is not None
                 else node
             )
-            capability = self._capabilities.resolve(selected_node, inputs)
+            capability = (
+                codex_capability(
+                    node,
+                    bindings=member.run_intent_snapshot.binding_snapshots
+                    if member.run_intent_snapshot
+                    else (),
+                )
+                if codex
+                else self._capabilities.resolve(selected_node, inputs)
+            )
             if not (node.generation_prompt or "").strip() and (
                 mode.execution_mode != "manual_prompt_direct"
                 or not capability.supports_reference_only_generation
@@ -951,6 +1091,7 @@ class DynamicCanvasScheduler:
                         }
                     )
                 else:
+                    self._check_provider_dispatch(node)
                     compiled = self._video_parameter_compiler.compile(
                         run_intent_snapshot_id=member.run_intent_snapshot_id,
                         node=node,
@@ -1070,6 +1211,18 @@ class DynamicCanvasScheduler:
                 prompt_metadata["parameter_compilation_snapshot_id"] = (
                     parameter_compilation_snapshot.snapshot_id
                 )
+            elif codex:
+                parameters = provider_node_parameters(node.parameters)
+                effective_parameters = EffectiveMediaParameterSnapshotV2(
+                    requested=parameters,
+                    effective=parameters,
+                    normalizations=normalization_labels,
+                    provider=capability.provider,
+                    model_id=capability.model_id,
+                    capability_revision=capability.capability_revision,
+                    execution_mode=mode.execution_mode,
+                    semantic_extraction=mode.semantic_extraction,
+                )
             else:
                 effective_parameters = self._capabilities.effective_parameters(
                     node,
@@ -1092,6 +1245,7 @@ class DynamicCanvasScheduler:
                     world_setting,
                     inputs,
                     manifest.omitted_optional_inputs,
+                    **({"codex": True} if codex else {}),
                 )
                 if compiled_prompt is not None:
                     prompt_metadata.update(
@@ -1149,6 +1303,24 @@ class DynamicCanvasScheduler:
             execution_mode=mode.execution_mode,
             semantic_extraction=mode.semantic_extraction,
         )
+        if codex:
+            # Retain a retryable, queued member until its task and lease handoff commit.
+            self._runtime.update_member(
+                execution_id,
+                node_id,
+                expected_state=member.state,
+                state=member.state,
+                phase=member.phase,
+                waiting_for_node_ids=member.waiting_for_node_ids,
+                now=now,
+                prompt_metadata=prompt_metadata,
+                resolved_input_manifest=manifest.model_dump(mode="json"),
+                resolved_input_manifest_id=manifest.manifest_id,
+                resolved_input_manifest_digest=manifest.manifest_digest,
+                effective_parameters=effective_parameters,
+                parameter_compilation_snapshot=parameter_compilation_snapshot,
+            )
+            return context
         trace_started_at = self._clock()
         try:
             prepared = self._dispatcher.prepare(context)
@@ -1615,7 +1787,13 @@ class DynamicCanvasScheduler:
                 },
             )
 
+    def _check_provider_dispatch(self, node: CanvasNodeV2) -> None:
+        # A slow preparation wave may outlive the user's permission for paid work.
+        if self._runtime.uses_codex(node.workflow_id, node.node_id):
+            raise _run_error("codex_executor_active", "The node now requires a Codex task.")
+
     def _execute_member(self, context: NodeExecutionContext) -> NodeExecutionOutcome:
+        self._check_provider_dispatch(context.node)
         started_at = self._clock()
         try:
             outcome = self._dispatcher.execute(context)
@@ -1922,6 +2100,31 @@ class DynamicCanvasScheduler:
             for item in self._runtime.list_members(lease.execution_id)
             if item.node_id == lease.node_id
         )
+        if (
+            detail.code == "codex_executor_active"
+            and member.state in {"queued", "waiting", "running"}
+            and member.provider_task_id is None
+        ):
+            # Re-enter readiness checks with the full input set. The earlier provider
+            # preparation may already have dropped references to fit its limits.
+            self._runtime.update_member(
+                lease.execution_id,
+                lease.node_id,
+                expected_state=member.state,
+                expected_lease_generation=lease.generation,
+                validate_expected_provider_task_id=True,
+                state="queued",
+                phase="queued",
+                now=now,
+                prompt_metadata={
+                    "generation_executor": member.prompt_metadata.get(
+                        "generation_executor", "provider"
+                    ),
+                    "dispatch_executor": "codex",
+                },
+            )
+            self._runtime.complete_lease(lease, now=now)
+            return
         if getattr(error, "code", None) == "stale_execution_lease":
             if member.state in {"succeeded", "failed", "skipped_dependency", "cancelled"}:
                 return
@@ -2224,7 +2427,9 @@ class CanvasRuntimeSnapshotService:
         )
 
 
-def _skip_reason(node: CanvasNodeV2, request: CanvasRunRequestV2) -> str | None:
+def _skip_reason(
+    node: CanvasNodeV2, request: CanvasRunRequestV2, *, codex: bool = False
+) -> str | None:
     if getattr(node, "execution_mode", "generative") == "source_only":
         return "source_only_node_not_runnable"
     if node.node_type == "editing":
@@ -2233,7 +2438,11 @@ def _skip_reason(node: CanvasNodeV2, request: CanvasRunRequestV2) -> str | None:
         return "node_already_ready"
     if node.status == "working":
         return "node_already_working"
-    if node.status == "failed" and not request.retry_failed:
+    if (
+        node.status == "failed"
+        and not request.retry_failed
+        and not (codex and request.scope == "selected_nodes")
+    ):
         return "failed_node_retry_required"
     if (
         node.prompt_preparation.status == "waiting_user"

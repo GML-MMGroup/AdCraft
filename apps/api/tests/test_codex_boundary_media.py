@@ -6,7 +6,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from codex_boundary_support import block_sockets, outside_calls, set_executor
+from codex_boundary_support import (
+    block_sockets,
+    cancel_codex_task,
+    outside_calls,
+    set_executor,
+)
 from app.core.config import Settings
 from app.main import _recover_agent_canvas_provider_tasks, create_app
 from app.services.agent_canvas_outside_calls import CodexExecutorActive
@@ -139,8 +144,8 @@ def test_executor_switch_after_submission_intent_and_provider_retry(
     assert report["refused_count"] == 1, refused
     assert report["calls"][0]["node_id"] == node_id
     assert report["calls"][0]["kind"] == kind
-    assert refused["status"] == "failed"
-    assert refused["error"]["code"] == "codex_executor_active"
+    assert refused["status"] == "working"
+    cancel_codex_task(client, workflow_id, node_id)
     set_executor(client, workflow_id, "provider")
     for number in (1, 2):
         run(client, workflow_id, node_id, f"retry-{number}", retry=True)
@@ -170,11 +175,12 @@ def test_switch_while_resolving_audio_callback_stops_submit(media, monkeypatch):
 
     monkeypatch.setattr(TianpuyuePureMusicAdapter, "_callback_details", switch_after_callback)
     node = run(client, workflow_id, node_id, "callback")
-    assert node["error"]["code"] == "codex_executor_active"
+    assert node["status"] == "working"
     assert requests == []
     report = outside_calls(client, workflow_id)
     assert report["refused_count"] == 1
     assert report["sent_count"] == 0
+    cancel_codex_task(client, workflow_id, node_id)
 
 
 def test_ark_local_reference_upload_and_generation_are_separately_guarded(media, monkeypatch):
@@ -230,15 +236,18 @@ def test_ark_local_reference_upload_and_generation_are_separately_guarded(media,
         blocked = run(client, workflow_id, target, "reference")
     assert requests == []
     assert outside_calls(client, workflow_id)["refused_count"] == 1, blocked
+    cancel_codex_task(client, workflow_id, target)
     set_executor(client, workflow_id, "provider")
     node = run(client, workflow_id, target, "retry-reference", retry=True)
     assert requests == ["/files"], node
     report = outside_calls(client, workflow_id)
+    # The scheduler hands the node to Codex before it would ask for the generation.
     assert [(c["node_id"], c["operation"], c["decision"]) for c in report["calls"]] == [
-        (target, "generate", "refused"),
         (target, "upload_reference", "sent"),
         (target, "upload_reference", "refused"),
     ], node
+    assert node["status"] == "working"
+    cancel_codex_task(client, workflow_id, target)
     assert "files.invalid" not in str(report)
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import cast
 from uuid import uuid4
@@ -15,7 +16,12 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
-from app.persistence.agent_canvas_generation_capacity import has_generation_capacity
+from app.persistence.agent_canvas_executor_repository import executor_in_transaction
+from app.persistence.agent_canvas_codex_tasks import cancel_tasks, open_task
+from app.persistence.agent_canvas_generation_capacity import (
+    dispatches_to_codex,
+    has_generation_capacity,
+)
 from app.persistence.models import (
     AgentCanvasBindingRow,
     AgentCanvasExecutionAdmissionRow,
@@ -30,6 +36,7 @@ from app.persistence.models import (
     AssetVersionRow,
 )
 from app.schemas.agent_canvas import CanvasNodeErrorV2
+from app.schemas.agent_canvas_codex import CodexTaskBriefV1
 from app.schemas.agent_canvas_runtime import (
     CanvasExecutionMembershipV2,
     CanvasExecutionRecordV2,
@@ -69,6 +76,10 @@ class AgentCanvasRuntimeRepository:
 
     def event_cursor(self, workflow_id: str) -> int:
         return self._events.max_seq(workflow_id)
+
+    def uses_codex(self, workflow_id: str, node_id: str) -> bool:
+        with self._database.engine.connect() as connection:
+            return executor_in_transaction(connection, workflow_id, node_id) == "codex"
 
     def record_provider_task_event(
         self,
@@ -393,8 +404,15 @@ class AgentCanvasRuntimeRepository:
                     inserted: list[str] = []
                     snapshot_ids: dict[str, str] = {}
                     for intent in command.member_intents:
+                        executor = executor_in_transaction(
+                            connection, command.workflow_id, intent.node_id
+                        )
                         member_state = self._member_state(connection, execution_id, intent.node_id)
-                        if member_state is not None:
+                        rearm = executor == "codex" and member_state in (
+                            *_TERMINAL_MEMBER_STATES,
+                            "blocked",
+                        )
+                        if member_state is not None and not rearm:
                             if (
                                 command.scope == "selected_nodes"
                                 and len(command.member_intents) == 1
@@ -410,10 +428,20 @@ class AgentCanvasRuntimeRepository:
                                     "This node already has a task in the active run.",
                                 )
                             continue
-                        member_id = f"member_{uuid4().hex}"
-                        snapshot = self._snapshot_for_intent(
-                            command,
+                        member_id = (
+                            connection.execute(
+                                select(AgentCanvasExecutionMemberRow.member_id).where(
+                                    AgentCanvasExecutionMemberRow.execution_id == execution_id,
+                                    AgentCanvasExecutionMemberRow.node_id == intent.node_id,
+                                )
+                            ).scalar_one()
+                            if rearm
+                            else f"member_{uuid4().hex}"
+                        )
+                        snapshot = self.snapshot_for_intent(
                             intent,
+                            workflow_id=command.workflow_id,
+                            created_at=command.created_at,
                             execution_id=execution_id,
                             member_id=member_id,
                         )
@@ -425,8 +453,10 @@ class AgentCanvasRuntimeRepository:
                             member_order=next_order,
                             now=timestamp,
                             member_id=member_id,
+                            rearm=rearm,
                             run_intent_snapshot=snapshot,
                             prompt_metadata={
+                                "generation_executor": executor,
                                 "frozen_node": intent.frozen_node,
                                 **(
                                     {
@@ -752,7 +782,16 @@ class AgentCanvasRuntimeRepository:
                         )
                         .limit(1)
                     ).scalar_one_or_none()
-                    if current["provider_task_id"] is not None or submission is not None:
+                    # A rearmed Codex attempt can share a member with a past provider
+                    # submission. That historical intent belongs to the old snapshot.
+                    codex = (
+                        current["state"] in ("queued", "waiting")
+                        and json.loads(current["prompt_metadata_json"]).get("dispatch_executor")
+                        == "codex"
+                    )
+                    if current["provider_task_id"] is not None or (
+                        submission is not None and not codex
+                    ):
                         raise _error(
                             "execution_snapshot_frozen",
                             "Submitted provider work cannot change its preparation intent.",
@@ -1033,6 +1072,7 @@ class AgentCanvasRuntimeRepository:
                     .where(AgentCanvasExecutionRow.execution_id == execution_id)
                     .values(cancel_requested=True, updated_at=now.isoformat())
                 )
+                cancel_tasks(connection, self._events, execution_id=execution_id, now=now)
         except SQLAlchemyError as error:
             raise _error("execution_cancel_failed", "Execution cancellation failed.") from error
         return self.get_execution(execution_id)
@@ -1057,6 +1097,9 @@ class AgentCanvasRuntimeRepository:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
                     execution = self._execution_in_transaction(connection, execution_id)
+                    codex = generation_limits is not None and dispatches_to_codex(
+                        connection, execution.workflow_id, execution_id, node_id
+                    )
                     if generation_limits is not None and (
                         execution.status not in _ACTIVE_EXECUTION_STATES
                         or execution.cancel_requested
@@ -1067,6 +1110,7 @@ class AgentCanvasRuntimeRepository:
                             now=now,
                             limits=generation_limits,
                             total_limit=cast(int, total_limit),
+                            codex=codex,
                         )
                     ):
                         connection.rollback()
@@ -1089,6 +1133,17 @@ class AgentCanvasRuntimeRepository:
                         connection.rollback()
                         return None
                     generation = int(row["generation"]) + 1 if row is not None else 1
+                    if codex:
+                        member = AgentCanvasExecutionMemberRow
+                        connection.execute(
+                            update(member)
+                            .where(member.execution_id == execution_id, member.node_id == node_id)
+                            .values(
+                                prompt_metadata_json=func.json_set(
+                                    member.prompt_metadata_json, "$.dispatch_executor", "codex"
+                                )
+                            )
+                        )
                     values = {
                         "workflow_id": execution.workflow_id,
                         "execution_id": execution_id,
@@ -1205,6 +1260,97 @@ class AgentCanvasRuntimeRepository:
             raise _error("execution_persistence_failed", "Lease storage is unavailable.") from error
         if exists is None:
             raise _error("stale_execution_lease", "Execution lease ownership was lost.")
+
+    def park_codex_task(
+        self,
+        lease: NodeExecutionLeaseV2,
+        *,
+        build_brief: Callable[[Connection], CodexTaskBriefV1],
+        now: datetime,
+    ) -> None:
+        """Publish a pull-only task and release its scheduler lease atomically."""
+
+        member = AgentCanvasExecutionMemberRow
+        node = AgentCanvasNodeRow
+        timestamp = now.isoformat()
+        try:
+            with self._database.engine.begin() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                execution = self._execution_in_transaction(connection, lease.execution_id)
+                if execution.cancel_requested or execution.status not in _ACTIVE_EXECUTION_STATES:
+                    return
+                released = connection.execute(
+                    update(AgentCanvasNodeLeaseRow)
+                    .where(
+                        AgentCanvasNodeLeaseRow.execution_id == lease.execution_id,
+                        AgentCanvasNodeLeaseRow.node_id == lease.node_id,
+                        AgentCanvasNodeLeaseRow.owner_id == lease.owner_id,
+                        AgentCanvasNodeLeaseRow.generation == lease.generation,
+                        AgentCanvasNodeLeaseRow.state == "claimed",
+                        AgentCanvasNodeLeaseRow.expires_at > timestamp,
+                    )
+                    .values(state="completed", heartbeat_at=timestamp)
+                )
+                if released.rowcount != 1:
+                    raise _error("stale_execution_lease", "Execution lease ownership was lost.")
+                member_id = connection.execute(
+                    select(member.member_id).where(
+                        member.execution_id == lease.execution_id,
+                        member.node_id == lease.node_id,
+                        member.state.in_(("queued", "waiting")),
+                        member.provider_task_id.is_(None),
+                    )
+                ).scalar_one_or_none()
+                if member_id is None:
+                    return
+                brief = build_brief(connection)
+                task_id = open_task(
+                    connection,
+                    self._events,
+                    workflow_id=execution.workflow_id,
+                    execution_id=execution.execution_id,
+                    member_id=member_id,
+                    node_id=lease.node_id,
+                    kind=brief.output.media_type,
+                    brief=brief,
+                    now=now,
+                )
+                connection.execute(
+                    update(member)
+                    .where(member.member_id == member_id)
+                    .values(
+                        state="running",
+                        phase="waiting_provider",
+                        provider_task_id=task_id,
+                        waiting_for_node_ids_json="[]",
+                        attempt_no=member.attempt_no + 1,
+                        updated_at=timestamp,
+                    )
+                )
+                connection.execute(
+                    update(node)
+                    .where(node.workflow_id == execution.workflow_id, node.node_id == lease.node_id)
+                    .values(
+                        status="ready" if brief.scope.replaces_current_result else "working",
+                        error_json=None,
+                        updated_at=timestamp,
+                    )
+                )
+                self._events.append_in_transaction(
+                    connection,
+                    V2EventInsert(
+                        workflow_id=execution.workflow_id,
+                        execution_id=execution.execution_id,
+                        node_id=lease.node_id,
+                        event_type="node_generation_started",
+                        created_at=timestamp,
+                        payload={"task_id": task_id, "executor": "codex"},
+                    ),
+                )
+        except SQLAlchemyError as error:
+            raise _error(
+                "execution_persistence_failed", "Execution storage is unavailable."
+            ) from error
 
     def put_provider_task(self, task: CanvasProviderTaskV2, *, now: datetime) -> bool:
         """Persist one provider transition unless a newer terminal lease won."""
@@ -1729,19 +1875,22 @@ class AgentCanvasRuntimeRepository:
         member_order: int,
         now: str,
         member_id: str | None = None,
+        rearm: bool = False,
         run_intent_snapshot: NodeRunIntentSnapshotV2 | None = None,
         prompt_metadata: dict[str, object] | None = None,
     ) -> None:
+        member = AgentCanvasExecutionMemberRow
+        statement = update(member).where(member.member_id == member_id) if rearm else insert(member)
         connection.execute(
-            insert(AgentCanvasExecutionMemberRow).values(
+            statement.values(
                 member_id=member_id or f"member_{uuid4().hex}",
                 execution_id=execution_id,
                 workflow_id=workflow_id,
                 node_id=node_id,
-                member_order=member_order,
+                member_order=member.member_order if rearm else member_order,
                 state="queued",
                 phase="queued",
-                attempt_no=0,
+                attempt_no=member.attempt_no if rearm else 0,
                 waiting_for_node_ids_json="[]",
                 provider_task_id=None,
                 run_intent_snapshot_id=(
@@ -1757,6 +1906,7 @@ class AgentCanvasRuntimeRepository:
                 resolved_input_manifest_json=None,
                 resolved_input_manifest_digest=None,
                 effective_parameters_json=None,
+                parameter_compilation_snapshot_id=None,
                 omitted_optional_inputs_json="[]",
                 prompt_metadata_json=json.dumps(prompt_metadata or {}, sort_keys=True),
                 error_json=None,
@@ -1934,28 +2084,41 @@ class AgentCanvasRuntimeRepository:
                         raise _error(
                             "run_intent_stale", "Source Node changed before Run admission."
                         )
+            # Direct Codex references may intentionally pin an older immutable version.
+            pins = {
+                binding.source_id: binding.source_asset_version_id
+                for binding in intent.binding_snapshots
+                if binding.source_kind == "image_asset"
+            }
+            if (
+                pins
+                and executor_in_transaction(connection, command.workflow_id, intent.node_id)
+                != "codex"
+            ):
+                pins.clear()
             for asset_id, expected_digest in intent.expected_source_asset_digests.items():
-                digest = connection.execute(
-                    select(AssetVersionRow.sha256)
-                    .where(AssetVersionRow.asset_id == asset_id)
-                    .order_by(AssetVersionRow.version_no.desc())
-                    .limit(1)
-                ).scalar_one_or_none()
+                query = select(AssetVersionRow.sha256).where(AssetVersionRow.asset_id == asset_id)
+                if asset_id in pins:
+                    query = query.where(AssetVersionRow.version_id == pins[asset_id])
+                else:
+                    query = query.order_by(AssetVersionRow.version_no.desc()).limit(1)
+                digest = connection.scalar(query)
                 if digest is None or str(digest) != expected_digest:
                     raise _error("run_intent_stale", "Source Asset changed before Run admission.")
 
     @staticmethod
-    def _snapshot_for_intent(
-        command: CanvasExecutionStartCommandV2,
+    def snapshot_for_intent(
         intent: CanvasExecutionMemberIntentV2,
         *,
+        workflow_id: str,
+        created_at: datetime,
         execution_id: str,
         member_id: str,
     ) -> NodeRunIntentSnapshotV2:
         node = intent.frozen_node
         return NodeRunIntentSnapshotV2(
             snapshot_id=intent.snapshot_id,
-            workflow_id=command.workflow_id,
+            workflow_id=workflow_id,
             execution_id=execution_id,
             member_id=member_id,
             node_id=intent.node_id,
@@ -1972,7 +2135,7 @@ class AgentCanvasRuntimeRepository:
             requested_parameters=cast(dict[str, object], node.get("parameters", {})),
             binding_snapshots=intent.binding_snapshots,
             snapshot_digest=intent.snapshot_digest,
-            created_at=command.created_at,
+            created_at=created_at,
             execution_mode=intent.execution_mode,
             semantic_extraction=intent.semantic_extraction,
         )

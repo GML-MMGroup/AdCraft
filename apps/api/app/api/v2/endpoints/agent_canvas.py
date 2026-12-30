@@ -307,6 +307,7 @@ from app.services.agent_canvas_provider_recovery import (
     ProviderTaskRecoveryService,
 )
 from app.services.agent_canvas_provider_submission import ProviderSubmissionIntentService
+from app.services.agent_canvas_codex_recovery import CodexResultRecovery
 from app.persistence.agent_canvas_post_ready_repository import (
     AgentCanvasPostReadyEffectRepository,
 )
@@ -1049,9 +1050,21 @@ def create_agent_canvas_runtime(
         registration.semantic_role for registration in list_agent_canvas_prompt_registrations()
     }
 
-    def prepare_media_context(node: CanvasNodeV2, world_setting, resolved_inputs, omitted_inputs):
+    def prepare_media_context(
+        node: CanvasNodeV2, world_setting, resolved_inputs, omitted_inputs, *, codex=False
+    ):
         contract = role_registry.get(node.semantic_role)
-        bundle = reference_resolver.resolve(
+        # Codex receives every enabled reference, independent of the provider slot limit.
+        resolver = (
+            AdReferenceBundleResolver(
+                workflow_repository,
+                asset_resolver=asset_service.resolve_asset,
+                max_references=len(resolved_inputs),
+            )
+            if codex
+            else reference_resolver
+        )
+        bundle = resolver.resolve(
             node.workflow_id,
             node.node_id,
             contract,
@@ -1400,6 +1413,14 @@ def create_agent_canvas_runtime(
     provider_recovery = ProviderTaskRecoveryService(
         workflow_repository,
         runtime_repository,
+        codex=CodexResultRecovery(
+            settings.media_data_dir,
+            runtime_repository,
+            AgentCanvasOutputPreparationService(asset_service),
+            result_committer,
+            scheduler.resume,
+            event_repository,
+        ),
         poller=poll_provider_task,
         downloader=download_provider_task,
         media_publisher=lambda context, payload, fingerprint: (
@@ -4210,7 +4231,10 @@ def cancel_canvas_run(
                 "Execution was not found.",
                 stage="agent_canvas_run_api",
             )
-        return runtime.scheduler.cancel(execution_id, reason=request.reason)
+        result = runtime.scheduler.cancel(execution_id, reason=request.reason)
+        if runtime.provider_recovery.codex:
+            runtime.provider_recovery.codex.discard_cancelled(execution_id)
+        return result
     except V2PersistenceError as error:
         raise _persistence_http_error(error) from error
 

@@ -86,11 +86,14 @@ class AgentCanvasOutputPreparationService:
         publication: ResultPublicationContext | None = None,
         guided_media_context: GuidedMediaResultPublicationContextV1 | None = None,
     ) -> PreparedNodeResultV2:
-        effects = _effects(context)
+        # Codex documents are committed synchronously. No director work is needed.
+        effects = () if context.provider_id == "codex" else _effects(context)
         if outcome.media is not None:
             metadata = project_canvas_publication_metadata(
                 context, publication, outcome.media.metadata
             )
+            if context.provider_id == "codex":
+                metadata["provider_task_id"] = outcome.provider_task_id
             effective_parameters = (
                 context.effective_parameters.effective
                 if context.effective_parameters is not None

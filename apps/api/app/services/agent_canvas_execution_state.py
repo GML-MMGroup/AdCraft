@@ -213,6 +213,8 @@ class AgentCanvasExecutionStateMachine:
                 node = workflows.get_node(member.workflow_id, member.node_id)
                 if (
                     member.state == "succeeded"
+                    or member.prompt_metadata.get("dispatch_executor") == "codex"
+                    or member.prompt_metadata.get("generation_executor") == "codex"
                     or node.status != "ready"
                     or not node.output_asset_id
                 ):

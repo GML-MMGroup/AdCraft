@@ -25,7 +25,12 @@ from app.services.pi_agent_runtime_client import (
     PiAgentRuntimeClient,
     PiAgentRuntimeError,
 )
-from codex_boundary_support import block_sockets, outside_calls, set_executor
+from codex_boundary_support import (
+    block_sockets,
+    cancel_codex_task,
+    outside_calls,
+    set_executor,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -420,7 +425,8 @@ def test_node_dispatch_uses_latest_choice_and_billing_consent(settings, recorder
         assert report["refused_count"] == 1 and report["sent_count"] == 0, result
         refusal = report["calls"][0]
         assert refusal["node_id"] == node and refusal["operation"] == operation
-        assert result["status"] == "failed", result
+        assert result["status"] == "working", result
+        cancel_codex_task(client, wf, node)
         refused = client.put(path, json={"executor": "inherit"})
         assert refused.status_code == 409
         assert refused.json()["detail"]["code"] == "provider_billing_confirmation_required"

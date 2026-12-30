@@ -1,0 +1,286 @@
+"""Resume durable Codex handoffs without polling a model or running director work."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import logging
+from pathlib import Path
+import re
+
+from sqlalchemy import select
+
+from app.persistence.agent_canvas_codex_tasks import (
+    change_task,
+    get_row,
+    publication_owner,
+    task_view,
+    transaction,
+)
+from app.persistence.event_repository import EventRepository
+from app.persistence.agent_canvas_runtime_repository import AgentCanvasRuntimeRepository
+from app.persistence.errors import V2PersistenceError
+from app.persistence.models import (
+    AgentCanvasCodexTaskRow as Task,
+    AgentCanvasExecutionMemberRow as Member,
+)
+from app.schemas.agent_canvas import CanvasNodeErrorV2, CanvasNodeV2, ResolvedNodeInputManifestV2
+from app.schemas.agent_canvas_ad_media import CompiledProviderPromptV2
+from app.schemas.agent_canvas_codex import CodexTaskErrorV1, CodexTaskV1
+from app.schemas.agent_canvas_runtime import CanvasExecutionMembershipV2
+from app.schemas.agent_canvas_runtime_authority import (
+    CanvasExecutionResultCommitCommandV2,
+    PreparedNodeResultV2,
+)
+from app.services.agent_canvas_execution_result_commit import (
+    AgentCanvasExecutionResultCommitService,
+)
+from app.services.agent_canvas_fenced_lease import NodeLeaseService
+from app.services.agent_canvas_node_execution import (
+    GeneratedMediaPayload,
+    NodeExecutionContext,
+    NodeExecutionOutcome,
+)
+from app.services.agent_canvas_output_preparation import AgentCanvasOutputPreparationService
+
+logger = logging.getLogger(__name__)
+
+_SUFFIX = {
+    "video/mp4": "mp4",
+    "audio/wav": "wav",
+    "audio/mpeg": "mp3",
+    "image/png": "png",
+    "image/jpeg": "jpg",
+}
+_PENDING = ("publishing", "failed", "blocked", "cancelled", "superseded")
+
+
+def handoff_path(data_dir: Path, task_id: str) -> Path:
+    if not re.fullmatch(r"cxt_[a-f0-9]{32}", task_id):
+        raise ValueError("Invalid Codex handoff identity.")
+    return data_dir / "v2" / "runs" / "codex" / task_id
+
+
+class CodexResultRecovery:
+    def __init__(
+        self,
+        data_dir: Path,
+        runtime: AgentCanvasRuntimeRepository,
+        preparer: AgentCanvasOutputPreparationService,
+        committer: AgentCanvasExecutionResultCommitService,
+        resume: Callable[[str], None],
+        events: EventRepository,
+    ) -> None:
+        self.data_dir = data_dir
+        self.runtime = runtime
+        self.preparer = preparer
+        self.committer = committer
+        self.resume = resume
+        self.events = events
+
+    def recover_due_tasks(self) -> tuple[str, ...]:
+        # A task parked for the conversation never claims a lease or enters this list.
+        with transaction(self.runtime.database, write=False) as conn:
+            pending = conn.execute(
+                select(Task.workflow_id, Task.task_id)
+                .join(Member, Member.provider_task_id == Task.task_id)
+                .where(Task.status.in_(_PENDING), Member.state == "running")
+            ).all()
+        return tuple(
+            task_id for workflow_id, task_id in pending if self.recover(workflow_id, task_id)
+        )
+
+    def recover(self, workflow_id: str, task_id: str) -> bool:
+        with transaction(self.runtime.database, write=False) as conn:
+            task = task_view(get_row(conn, workflow_id, task_id))
+        if task.status not in _PENDING:
+            return False
+        lease = self.runtime.claim_lease(
+            task.execution_id,
+            task.node_id,
+            owner_id=publication_owner(task_id),
+            now=datetime.now(timezone.utc),
+            ttl=timedelta(seconds=60),
+        )
+        if lease is None:
+            return False
+        superseded = False
+        try:
+            member = next(
+                m for m in self.runtime.list_members(task.execution_id) if m.node_id == task.node_id
+            )
+            if member.state != "running" or member.provider_task_id != task_id:
+                return False
+            # Cancellation may have won between the initial read and the lease claim.
+            if task.status == "publishing":
+                with transaction(self.runtime.database, write=False) as conn:
+                    task = task_view(get_row(conn, workflow_id, task_id))
+                if task.status not in _PENDING:
+                    return False
+            prepared = None
+            error = None
+            fingerprint = f"codex-task:{task_id}"
+            if task.status == "publishing":
+                guard = NodeLeaseService(self.runtime).guard(lease)
+                prepared, lease = guard.run_with_latest_lease(
+                    lambda: self._prepare(task, member, fingerprint)
+                )
+                outcome = "succeeded"
+                checksum = prepared.payload_digest
+            else:
+                outcome = "cancelled" if task.status in {"cancelled", "superseded"} else "failed"
+                error = CanvasNodeErrorV2(
+                    code=task.error.code if task.error else "codex_cancelled",
+                    message=task.error.message if task.error else "The Codex task was cancelled.",
+                    retryable=task.error.retryable if task.error else True,
+                )
+                checksum = hashlib.sha256(error.model_dump_json().encode()).hexdigest()
+            self.committer.commit(
+                CanvasExecutionResultCommitCommandV2(
+                    workflow_id=workflow_id,
+                    execution_id=task.execution_id,
+                    member_id=member.member_id,
+                    node_id=task.node_id,
+                    lease_owner_id=lease.owner_id,
+                    lease_generation=lease.generation,
+                    logical_result_key=fingerprint,
+                    payload_digest=checksum,
+                    provider_task_id=task_id,
+                    outcome=outcome,
+                    prepared_result=prepared,
+                    error=error,
+                    committed_at=datetime.now(timezone.utc),
+                )
+            )
+        except Exception as failure:
+            # The accepted handoff remains durable. Only this task is retried by the next cycle.
+            with transaction(self.runtime.database, write=False) as conn:
+                if get_row(conn, workflow_id, task_id)["status"] != task.status:
+                    return False
+            if isinstance(failure, V2PersistenceError) and failure.code == "node_version_changed":
+                superseded = self.supersede(task, failure)
+            else:
+                logger.exception("Codex result pending publication for %s", task_id)
+            if not superseded:
+                return False
+        finally:
+            self.runtime.complete_lease(lease, now=datetime.now(timezone.utc))
+        if superseded:
+            return self.recover(workflow_id, task_id)
+        self._discard(task_id)
+        self.resume(task.execution_id)
+        return True
+
+    def supersede(self, task: CodexTaskV1, failure: V2PersistenceError) -> bool:
+        with transaction(self.runtime.database) as conn:
+            row = get_row(conn, task.workflow_id, task.task_id)
+            if row["revision"] != task.revision or row["status"] != task.status:
+                return False
+            error = CodexTaskErrorV1(code=failure.code, message=str(failure))
+            change_task(
+                conn,
+                self.events,
+                task.task_id,
+                datetime.now(timezone.utc),
+                status="superseded",
+                result_json=None,
+                result_digest=None,
+                error_json=error.model_dump_json(),
+            )
+            return True
+
+    def discard_cancelled(self, execution_id: str) -> None:
+        with transaction(self.runtime.database, write=False) as conn:
+            ids = conn.scalars(
+                select(Task.task_id).where(
+                    Task.execution_id == execution_id, Task.status == "cancelled"
+                )
+            ).all()
+        for task_id in ids:
+            self._discard(task_id)
+
+    def _discard(self, task_id: str) -> None:
+        try:
+            handoff_path(self.data_dir, task_id).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not remove the completed Codex handoff for %s", task_id)
+
+    def _prepare(
+        self, task: CodexTaskV1, member: CanvasExecutionMembershipV2, fingerprint: str
+    ) -> PreparedNodeResultV2:
+        result = task.result
+        assert result and task.brief
+        node = CanvasNodeV2.model_validate(member.prompt_metadata["frozen_node"])
+        stored = member.prompt_metadata.get("compiled_provider_prompt")
+        manifest = (
+            ResolvedNodeInputManifestV2.model_validate(member.resolved_input_manifest)
+            if member.resolved_input_manifest
+            else None
+        )
+        if (
+            node.workflow_id != task.workflow_id
+            or node.node_id != task.node_id
+            or (
+                manifest
+                and (
+                    manifest.execution_id != task.execution_id
+                    or manifest.target_node_id != task.node_id
+                    or manifest.run_intent_snapshot_id != member.run_intent_snapshot_id
+                )
+            )
+        ):
+            raise V2PersistenceError(
+                "provider_recovery_context_invalid", "Codex handoff no longer matches its run."
+            )
+        effective = member.effective_parameters
+        maker = (
+            result.execution.tool
+            or result.execution.model
+            or result.execution.agent.model
+            or task.kind
+        )
+        # Provenance is identifier-only. Keep the original display string on the result.
+        model = (
+            maker
+            if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./@:-]*", maker)
+            and ".." not in maker
+            and "://" not in maker
+            and not maker.lower().startswith("data:")
+            else task.kind
+        )
+        context = NodeExecutionContext(
+            execution_id=task.execution_id,
+            node=node,
+            inputs=(),
+            accepted_node_revision=node.revision,
+            model_id=model,
+            provider_id="codex",
+            input_manifest=manifest,
+            compiled_prompt=CompiledProviderPromptV2.model_validate(stored) if stored else None,
+            effective_parameters=effective,
+            execution_mode=effective.execution_mode if effective else "manual_prompt_direct",
+            semantic_extraction=effective.semantic_extraction if effective else "not_required",
+        )
+        data = handoff_path(self.data_dir, task.task_id).read_bytes()
+        media = None
+        if result.media:
+            if hashlib.sha256(data).hexdigest() != result.media.sha256:
+                raise V2PersistenceError(
+                    "codex_result_invalid", "The accepted file changed in storage."
+                )
+            mime = result.media.mime_type
+            media = GeneratedMediaPayload(
+                content=data, mime_type=mime, filename=f"{task.node_id}.{_SUFFIX[mime]}"
+            )
+        return self.preparer.prepare(
+            context,
+            NodeExecutionOutcome(
+                provider="codex",
+                provider_task_id=task.task_id,
+                media=media,
+                structured_content=None if media else json.loads(data),
+            ),
+            fingerprint=fingerprint,
+        )

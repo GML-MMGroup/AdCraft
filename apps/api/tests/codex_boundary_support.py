@@ -43,6 +43,17 @@ def set_executor(client, workflow_id, executor="codex"):
     return response.json()
 
 
+def cancel_codex_task(client, workflow_id, node_id):
+    """A refused dispatch waits for Codex. Close it before the provider may try again."""
+    path = f"/api/v2/workflows/{workflow_id}/codex/tasks"
+    response = client.get(path, params={"node_id": node_id, "status": "open"})
+    assert response.status_code == 200, response.text
+    (task,) = response.json()["tasks"]
+    assert task["status"] == "waiting", task
+    cancelled = client.post(f"{path}/{task['task_id']}/cancel")
+    assert cancelled.json()["status"] == "cancelled", cancelled.text
+
+
 def outside_calls(client, workflow_id):
     response = client.get(f"/api/v2/workflows/{workflow_id}/outside-calls")
     assert response.status_code == 200, response.text
