@@ -102,13 +102,12 @@ describe("Codex canvas response contracts", () => {
     expect(() => normalizeCodexProjectStateV1({ ...project, ...patch })).toThrow(V2ContractValidationError);
   });
 
-  it("rejects incomplete reports and unexplained capability or model changes", () => {
-    const { abilities, agent_model } = session;
+  it("rejects incomplete reports and unexplained gaps", () => {
+    const { abilities } = session;
     for (const patch of [
       { abilities: { ...abilities, audio: undefined } },
       { abilities: { ...abilities, video: { ...abilities.video, reason: "  " } } },
       { abilities: { ...abilities, text: { ...abilities.text, runs_in: "background" } } },
-      { agent_model: { ...agent_model, used: "different" } },
       { connected: null },
     ]) {
       expect(() => normalizeCodexSessionV1({ ...session, ...patch })).toThrow(V2ContractValidationError);

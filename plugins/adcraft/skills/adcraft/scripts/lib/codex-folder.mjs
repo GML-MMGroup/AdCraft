@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { publicField } from "./context.mjs";
 import { AdcraftError } from "./errors.mjs";
 import { publish, readSettings, withFileLock, writeSettings } from "./state.mjs";
-import { checkedSession, liveSessions, sessionId } from "./codex-session.mjs";
+import { checkedSession, liveSessions, sameModel, sessionId } from "./codex-session.mjs";
 
 export const sha = data => createHash("sha256").update(data).digest("hex");
 const key = value => sha(value).slice(0, 24);
@@ -141,7 +141,7 @@ function instructions(task, folder, tool, previewOnly) {
 
 export async function acquire(work, id, agent, take_over = false, expectedVersion) {
   const { abilities, agent_model } = await checkedSession(work);
-  if (!expectedVersion && agent.role !== "main" && agent_model.requested && agent.model && agent.model !== agent_model.used) {
+  if (!expectedVersion && agent.role !== "main" && agent_model.requested && agent.model && !sameModel(agent.model, agent_model.used)) {
     throw new AdcraftError("codex_model_changed", "Check the requested model with the user. Report the actual choice with adcraft_takeover.");
   }
   const { data } = await work.api.post(taskPath(work, id) + "/claim", {

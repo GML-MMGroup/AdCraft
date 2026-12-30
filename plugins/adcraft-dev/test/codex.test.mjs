@@ -396,6 +396,8 @@ test("an unknown ability stays waiting until an actual check, and model changes 
   success("takeover", await call("takeover", takeover));
   const mismatch = await call("claim", { task_ids: [tasks[0].task_id], ...agent, model: "another-model" });
   assert.equal(mismatch.error.code, "codex_model_changed");
+  const spoken = { ...agent_model, requested: "GPT 6.3 Astra", used: "gpt-6.3-astra", reason: undefined };
+  success("takeover", await call("takeover", { ...takeover, agent_model: spoken }));
   assert.equal(mock.tasks[0].status, "waiting");
   await claim(call, tasks[0]);
 });

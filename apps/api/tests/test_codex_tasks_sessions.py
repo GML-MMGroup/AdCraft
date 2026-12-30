@@ -24,6 +24,15 @@ def _error(response, code, status=409):
     return detail["details"]
 
 
+@pytest.mark.parametrize(
+    "used,status",
+    [("gpt-6.3-astra", 200), ("GPT 6.3 ASTRA", 200), ("gpt-6.3-sol", 422), (None, 422)],
+)
+def test_a_model_may_be_named_the_way_people_write_it(canvas, used, status):
+    body = {**report(), "agent_model": {"requested": "GPT 6.3 Astra", "used": used}}
+    assert canvas.client.post(SESSIONS, json=body).status_code == status
+
+
 def _report(canvas, session=SESSION, **abilities):
     response = canvas.client.post(SESSIONS, json=report(session, **abilities))
     assert response.status_code == 200, response.text

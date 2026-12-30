@@ -29,10 +29,11 @@ a test generation. For each of the six entries in `abilities`, give `state`
 | `file_return` | Can the main agent read the output file and send it with `adcraft_submit`? |
 
 Check `list_agent_models` and the available collaboration tools. Match the
-requested model to an actual ID. Send `agent_model.requested`, `used`,
-`available` and any `reason`. If absent, omit `used`, explain why, and ask
-before changing models or doing explicitly delegated work yourself. Continue
-independent work. Never claim a subagent ran until it did.
+requested model to an actual ID. “GPT 6.3 Astra” is `gpt-6.3-astra`. Send
+`agent_model.requested`, `used`, `available` and any `reason`. If absent,
+omit `used`, explain why, and ask before changing models or doing explicitly
+delegated work yourself. Continue independent work. Never claim a subagent
+ran until it did.
 
 Call `adcraft_takeover` with `project_id`, `abilities` and `agent_model` at
 the start of each conversation and when capabilities change. Set
@@ -66,8 +67,10 @@ in the `items` array might look like this.
 ```
 
 Use real node IDs or pin an input with both `asset_id` and `version_id`.
-Add finished `text` for a script or note, the planned sound and one `film`
-item linked to the clips and that sound. AdCraft's timeline has one sound
+Give a script or note its finished `text`. To delegate the storyboard, give
+the script a `prompt` instead, run that node first, then plan the shots from
+its result. Add the planned sound and one `film` item linked to the clips and
+that sound. AdCraft's timeline has one sound
 track. If the film needs a voice and music, plan both, finish `voice` first
 and then submit one mix of the two to `music`. A newer voice needs a new mix.
 Planning runs nothing. Leave `replace_finished` off without explicit consent

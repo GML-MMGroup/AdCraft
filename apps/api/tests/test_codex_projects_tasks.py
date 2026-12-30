@@ -103,6 +103,21 @@ def test_project_routes_publish_models_and_map_bad_plans(canvas):
     assert not _get(canvas)["nodes"]
 
 
+def test_a_subagent_writes_the_planned_script_before_the_keyframes(canvas):
+    script = item("script", "script", prompt="Split the ad into two numbered shots.")
+    ids = _ids(_plan(canvas, script, _keyframe(1)))
+    _run(canvas, ids["script"], ids["frame1"])
+    assert [task["node_id"] for task in canvas.tasks()] == [ids["script"]]
+    claim = _claim(canvas, ids["script"])
+    assert "two numbered shots" in claim["task"]["brief"]["request"]
+    words = "Shot 1: a bottle. Shot 2: its label."
+    _submit(canvas, claim, text=words)
+    (frame_input,) = _claim(canvas, ids["frame1"])["task"]["brief"]["inputs"]
+    assert frame_input["text"] == words
+    assert [row["action"] for row in _plan(canvas, script)["items"]] == ["unchanged"]
+    assert [version["text"] for version in _versions(canvas, ids["script"])] == [words]
+
+
 def test_real_assignments_track_only_the_replaced_keyframe_and_clip(canvas, tmp_path):
     ids = _ids(
         _plan(

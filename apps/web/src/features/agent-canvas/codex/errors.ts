@@ -57,6 +57,13 @@ const missingAbility = {
   file_return: ["当前会话无法回传文件。", "This conversation cannot return files."],
 };
 
+// A reason that already names the missing tool needs no introduction.
+const abilityNames = {
+  video: /视频|video/i, audio: /声音|音频|音乐|配音|audio|sound|music|voice/i, image: /图片|图像|image|picture/i,
+  text: /文本|文字|text/i, reference_input: /参考|reference/i, file_return: /回传|文件|file/i,
+};
+const CHINESE = /[\u4e00-\u9fff]/;
+
 export function codexErrorMessage(error: unknown, language: "zh" | "en"): string {
   const item = error as { code?: unknown; message?: unknown; details?: Record<string, unknown> } | null;
   const code = typeof item?.code === "string" ? item.code.trim() : "";
@@ -87,9 +94,10 @@ export function codexErrorMessage(error: unknown, language: "zh" | "en"): string
   if (code === "codex_ability_missing") {
     const ability = item?.details?.ability;
     if (typeof ability === "string" && Object.hasOwn(missingAbility, ability)) {
-      const labels = missingAbility[ability as keyof typeof missingAbility];
-      const label = labels[zh ? 0 : 1];
-      return detail && detail === reason && !labels.includes(detail) ? `${label} ${detail}` : label;
+      const name = ability as keyof typeof missingAbility;
+      const label = missingAbility[name][zh ? 0 : 1];
+      if (!detail || detail !== reason || missingAbility[name].includes(detail)) return label;
+      return abilityNames[name].test(detail) && CHINESE.test(detail) === zh ? detail : `${label} ${detail}`;
     }
     return detail ?? summary;
   }

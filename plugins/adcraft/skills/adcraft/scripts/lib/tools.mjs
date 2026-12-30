@@ -431,7 +431,7 @@ export const TOOLS = [
   tool({
     name: "adcraft_plan",
     title: "Write the storyboard to the canvas",
-    description: "Write without running. Reuse stable item_key values. Supply text for scripts and notes, prompts for media, shot number and seconds for keyframes and clips. Each input names one item_key, node_id or asset_id with version_id. Only replace_finished with user consent.",
+    description: "Write without running. Reuse stable item_key values. Give scripts and notes their finished text, or a prompt if a subagent writes them. Media need prompts. Keyframes and clips need shot number and seconds. Each input names one item_key, node_id or asset_id with version_id. Only replace_finished with user consent.",
     properties: {
       project_id: PROJECT_ID, request_key: ID, target_seconds: SECONDS, aspect_ratio: string(9),
       items: list(PLAN_ITEM, 80, 1), replace_finished: { type: "boolean", default: false },

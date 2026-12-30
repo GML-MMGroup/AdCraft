@@ -8,6 +8,7 @@ Codex and never reads its login.
 from __future__ import annotations
 
 from datetime import datetime
+import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -92,6 +93,11 @@ class CodexAbilityV1(_CodexModel):
         return self
 
 
+def _model_name(name: str | None) -> str:
+    """People write "GPT 6.3 Astra" where the host lists "gpt-6.3-astra"."""
+    return "-".join(re.split(r"[\s_-]+", (name or "").strip())).casefold()
+
+
 class CodexAgentModelV1(_CodexModel):
     """The subagent model the user asked for, and the one really used."""
 
@@ -102,7 +108,8 @@ class CodexAgentModelV1(_CodexModel):
 
     @model_validator(mode="after")
     def explain_model_change(self) -> "CodexAgentModelV1":
-        if self.requested and self.used != self.requested and not (self.reason or "").strip():
+        changed = _model_name(self.used) != _model_name(self.requested)
+        if self.requested and changed and not (self.reason or "").strip():
             raise ValueError("Using another model than the requested one needs a reason.")
         return self
 
@@ -574,7 +581,7 @@ class CodexPlanItemV1(_CodexModel):
     title: str = Field(min_length=1, max_length=200)
     # The creative request for a generated result.
     prompt: str | None = Field(default=None, max_length=20_000)
-    # Finished text of a script or note.
+    # Finished text of a script or note. Without it, Codex writes the text from the prompt.
     text: str | None = Field(default=None, max_length=CODEX_MAX_TEXT_CHARACTERS)
     shot: CodexPlanShotV1 | None = None
     aspect_ratio: str | None = Field(default=None, pattern=r"^\d{1,4}:\d{1,4}$")
@@ -589,8 +596,8 @@ class CodexPlanItemV1(_CodexModel):
         if self.purpose in {"keyframe", "clip"} and self.shot is None:
             raise ValueError(f"A {self.purpose} needs its shot number and length.")
         if self.purpose in {"script", "note"}:
-            if not (self.text or "").strip() and self.use_node_id is None:
-                raise ValueError(f"A {self.purpose} needs its text.")
+            if self.use_node_id is None and not (self.text or self.prompt or "").strip():
+                raise ValueError(f"A {self.purpose} needs its text, or a prompt for writing it.")
         elif self.text is not None:
             raise ValueError("Only a script or note carries finished text.")
         elif (

@@ -32,16 +32,12 @@ const ability = checked(
   "unavailable abilities require a reason",
 );
 
-const agentModel = checked(
-  record("agentModel", {
-    requested: optionalId,
-    used: optionalId,
-    available: checked(list(identifier), models => models.length <= 40, "expected at most 40 models"),
-    reason: nullable(text(400)),
-  }),
-  value => !value.requested || value.requested === value.used || !!value.reason?.trim(),
-  "model changes require a reason",
-);
+const agentModel = record("agentModel", {
+  requested: optionalId,
+  used: optionalId,
+  available: checked(list(identifier), models => models.length <= 40, "expected at most 40 models"),
+  reason: nullable(text(400)),
+});
 
 export const normalizeCodexSessionV1 = record("codexSession", {
   session_id: sessionId,

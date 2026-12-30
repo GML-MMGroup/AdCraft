@@ -39,6 +39,10 @@ export async function endSessions() {
   await Promise.all(requests);
 }
 
+// People write "GPT 6.3 Astra" where the host lists "gpt-6.3-astra".
+const modelName = name => name?.trim().toLowerCase().replace(/[\s_-]+/g, "-");
+export const sameModel = (one, other) => modelName(one) === modelName(other);
+
 export async function register({ api, signal, root, mcp }, report) {
   const { abilities, agent_model, label, client_version } = report;
   if (abilities.video.state === "available" && /video[_.-]understanding/i.test(abilities.video.tool ?? "")) {
@@ -49,7 +53,7 @@ export async function register({ api, signal, root, mcp }, report) {
       throw new AdcraftError("invalid_arguments", `Explain why ${kind} is unavailable in this session.`);
     }
   }
-  if (agent_model.requested && agent_model.used !== agent_model.requested && !agent_model.reason?.trim()) {
+  if (agent_model.requested && !sameModel(agent_model.used, agent_model.requested) && !agent_model.reason?.trim()) {
     throw new AdcraftError("invalid_arguments", "Explain the model difference. Ask before using another model.");
   }
   const checked = JSON.parse(JSON.stringify({ abilities, agent_model }, publicField));

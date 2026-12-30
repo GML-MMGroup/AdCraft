@@ -31,7 +31,11 @@ describe("Codex error messages", () => {
     expect(codexErrorMessage({ code, message, details: { ability: "video" } }, "en"))
       .toBe("This conversation has no video generation tool.");
     expect(codexErrorMessage({ code, message, details: { ability: "video", reason: "No access here." } }, "en"))
-      .toContain("No access here.");
+      .toBe("This conversation has no video generation tool. No access here.");
+    const own = { code, details: { ability: "image", reason: "当前会话没有图像生成工具" } };
+    expect(codexErrorMessage(own, "zh")).toBe("当前会话没有图像生成工具");
+    expect(codexErrorMessage(own, "en"))
+      .toBe("This conversation has no image generation tool. 当前会话没有图像生成工具");
     expect(codexErrorMessage({ code, message, details: { reason } }, "en")).toBe(reason);
     expect(codexErrorMessage({ code, message, details: { reason: " " } }, "zh")).toBe(message);
     expect(codexErrorMessage({ code, message: code }, "en")).toBe("This Codex session lacks a required tool.");
