@@ -17,7 +17,7 @@ from app.core.config import Settings
 from app.main import _recover_agent_canvas_provider_tasks, create_app
 from app.services.agent_canvas_outside_calls import CodexExecutorActive
 from app.services.agent_canvas_provider_submission import ProviderSubmissionIntentService
-from app.services.provider_native_adapters import UrllibRawHttpPostTransport
+from urllib.request import OpenerDirector
 from app.services.v2_provider_executor import V2ProviderExecutor
 from app.services.v2_provider_reference_input_delivery import (
     V2ProviderReferenceInputDeliveryService,
@@ -78,7 +78,7 @@ def media(settings, monkeypatch):
 
     monkeypatch.setattr("app.tools.real_media_provider.urllib_request.urlopen", unavailable)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", unavailable)
-    monkeypatch.setattr(UrllibRawHttpPostTransport, "post", unavailable)
+    monkeypatch.setattr(OpenerDirector, "open", unavailable)
     with TestClient(create_app(settings)) as client:
         yield client, create_project(client), requests
 
@@ -184,8 +184,9 @@ def test_switch_while_resolving_audio_callback_stops_submit(media, monkeypatch):
     cancel_codex_task(client, workflow_id, node_id)
 
 
+@pytest.mark.parametrize("pending", [False, True])
 def test_ark_local_reference_upload_and_generation_are_separately_guarded(
-    media, monkeypatch, tmp_path
+    media, monkeypatch, tmp_path, pending
 ):
     client, workflow_id, requests = media
     path = f"/api/v2/workflows/{workflow_id}"
@@ -218,7 +219,10 @@ def test_ark_local_reference_upload_and_generation_are_separately_guarded(
 
     def switch_on_upload(self, request):
         requests.append(request.url.path)
-        set_executor(client, workflow_id)
+        if request.method == "POST":
+            set_executor(client, workflow_id)
+            if pending:
+                return httpx.Response(200, request=request, json={"id": "upload"})
         return httpx.Response(
             200,
             request=request,
@@ -245,7 +249,10 @@ def test_ark_local_reference_upload_and_generation_are_separately_guarded(
     assert requests == ["/files"], node
     report = outside_calls(client, workflow_id)
     # The scheduler hands the node to Codex before it would ask for the generation.
-    assert [(c["node_id"], c["operation"], c["decision"]) for c in report["calls"]] == [
+    status_check = [(target, "reference_status", "refused")] if pending else []
+    assert [
+        (c["node_id"], c["operation"], c["decision"]) for c in report["calls"]
+    ] == status_check + [
         (target, "upload_reference", "sent"),
         (target, "upload_reference", "refused"),
     ], node

@@ -150,6 +150,9 @@ def project_state(
         workflow_id=workflow_id,
         project_name=project.name,
         generation_executor=executor,
+        provider_node_ids=tuple(
+            sorted(n.node_id for n in nodes if overrides.get(n.node_id) == "provider")
+        ),
         nodes=nodes,
         queued_count=len(queue),
         connection=CodexConnectionV1(

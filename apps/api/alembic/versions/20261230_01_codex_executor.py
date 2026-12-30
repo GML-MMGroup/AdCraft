@@ -142,6 +142,7 @@ def upgrade() -> None:
         sa.Column("decision", sa.Text(), nullable=False),
         sa.Column("reason", sa.Text(), nullable=True),
         sa.Column("executor", sa.Text(), nullable=False),
+        sa.Column("event_seq", sa.Integer(), nullable=True),
         sa.Column("created_at", sa.Text(), nullable=False),
         sa.CheckConstraint(
             "decision IN ('sent', 'refused')", name="ck_agent_canvas_outside_calls_decision"

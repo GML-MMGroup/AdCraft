@@ -23,6 +23,7 @@ from app.persistence.agent_canvas_runtime_repository import (
     AgentCanvasRuntimeRepository,
 )
 from app.persistence.errors import V2PersistenceError
+from app.persistence.agent_canvas_executor_repository import check_required_executor
 from app.persistence.event_repository import EventRepository
 from app.schemas.agent_canvas import (
     CanvasNodeErrorV2,
@@ -226,11 +227,25 @@ class AgentCanvasRunService:
         )
         accepted: list[str] = []
         skipped: list[CanvasRunSkippedNodeV2] = []
+        # Report a stale selection before model validation, including on installations
+        # without defaults. Admission checks the actual members again under its lock.
+        candidates = []
         for node in requested:
             codex = self._runtime.uses_codex(workflow_id, node.node_id)
             reason = _skip_reason(node, request, codex=codex)
             if codex and reason is None and not (node.generation_prompt or "").strip():
                 reason = "node_prompt_empty"
+            candidates.append((node, codex, reason))
+        if request.require_executor is not None:
+            check_required_executor(
+                request.require_executor,
+                {
+                    node.node_id: "codex" if codex else "provider"
+                    for node, codex, reason in candidates
+                    if reason is None or (not codex and reason == "node_prompt_empty")
+                },
+            )
+        for node, codex, reason in candidates:
             if (
                 not codex
                 and reason == "node_prompt_empty"
@@ -295,6 +310,7 @@ class AgentCanvasRunService:
                 scope=request.scope,
                 idempotency_key=idempotency_key,
                 request_digest=_fingerprint(request),
+                require_executor=request.require_executor,
                 member_intents=snapshot_service.prepare_member_intents(
                     workflow,
                     accepted_nodes,
@@ -2695,6 +2711,8 @@ def _parameter_snapshot_prompt_authority(
 def _fingerprint(request: CanvasRunRequestV2) -> str:
     # Preserve replay identities accepted before Node-scoped admission existed.
     exclude = {"expected_node_revisions"} if not request.expected_node_revisions else set()
+    if request.require_executor is None:
+        exclude.add("require_executor")
     return hashlib.sha256(request.model_dump_json(exclude=exclude).encode()).hexdigest()
 
 

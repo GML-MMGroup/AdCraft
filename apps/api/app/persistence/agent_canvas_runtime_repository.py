@@ -16,7 +16,10 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
-from app.persistence.agent_canvas_executor_repository import executor_in_transaction
+from app.persistence.agent_canvas_executor_repository import (
+    check_required_executor,
+    executor_in_transaction,
+)
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks, open_task
 from app.persistence.agent_canvas_generation_capacity import (
     dispatches_to_codex,
@@ -37,6 +40,7 @@ from app.persistence.models import (
 )
 from app.schemas.agent_canvas import CanvasNodeErrorV2
 from app.schemas.agent_canvas_codex import CodexTaskBriefV1
+from app.schemas.agent_canvas_execution_settings import GenerationExecutorV1
 from app.schemas.agent_canvas_runtime import (
     CanvasExecutionMembershipV2,
     CanvasExecutionRecordV2,
@@ -365,7 +369,7 @@ class AgentCanvasRuntimeRepository:
                     if replay is not None:
                         connection.commit()
                         return replay
-                    self._validate_start_intent(connection, command)
+                    executors = self._validate_start_intent(connection, command)
                     active = self._active_execution_in_transaction(connection, command.workflow_id)
                     created = active is None
                     if active is None:
@@ -404,9 +408,7 @@ class AgentCanvasRuntimeRepository:
                     inserted: list[str] = []
                     snapshot_ids: dict[str, str] = {}
                     for intent in command.member_intents:
-                        executor = executor_in_transaction(
-                            connection, command.workflow_id, intent.node_id
-                        )
+                        executor = executors[intent.node_id]
                         member_state = self._member_state(connection, execution_id, intent.node_id)
                         rearm = executor == "codex" and member_state in (
                             *_TERMINAL_MEMBER_STATES,
@@ -2020,7 +2022,7 @@ class AgentCanvasRuntimeRepository:
     def _validate_start_intent(
         connection: Connection,
         command: CanvasExecutionStartCommandV2,
-    ) -> None:
+    ) -> dict[str, GenerationExecutorV1]:
         workflow_revision = connection.execute(
             select(AgentCanvasWorkflowRow.revision).where(
                 AgentCanvasWorkflowRow.workflow_id == command.workflow_id
@@ -2033,6 +2035,11 @@ class AgentCanvasRuntimeRepository:
                 "run_intent_stale",
                 "Workflow authoring changed before Run admission.",
             )
+        executors = {
+            intent.node_id: executor_in_transaction(connection, command.workflow_id, intent.node_id)
+            for intent in command.member_intents
+        }
+        check_required_executor(command.require_executor, executors)
         for intent in command.member_intents:
             node_revision = connection.execute(
                 select(AgentCanvasNodeRow.revision).where(
@@ -2108,11 +2115,7 @@ class AgentCanvasRuntimeRepository:
                 for binding in intent.binding_snapshots
                 if binding.source_kind == "image_asset"
             }
-            if (
-                pins
-                and executor_in_transaction(connection, command.workflow_id, intent.node_id)
-                != "codex"
-            ):
+            if executors[intent.node_id] != "codex":
                 pins.clear()
             for asset_id, expected_digest in intent.expected_source_asset_digests.items():
                 query = select(AssetVersionRow.sha256).where(AssetVersionRow.asset_id == asset_id)
@@ -2123,6 +2126,7 @@ class AgentCanvasRuntimeRepository:
                 digest = connection.scalar(query)
                 if digest is None or str(digest) != expected_digest:
                     raise _error("run_intent_stale", "Source Asset changed before Run admission.")
+        return executors
 
     @staticmethod
     def snapshot_for_intent(

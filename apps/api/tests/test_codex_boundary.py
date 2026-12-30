@@ -57,10 +57,13 @@ def settings(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def recorder(monkeypatch):
+def recorder(monkeypatch, settings):
+    from codex_boundary_support import admit_agent_send
+
     sent = []
 
     def dispatch(self, request, **kwargs):
+        admit_agent_send(settings, request)
         sent.append(request.operation)
         values = {
             "decide_turn_intent": {
@@ -484,8 +487,23 @@ def test_automatic_run_waits_for_provider(settings, recorder):
             runtime.database.dispose()
 
 
-def test_parameter_intent_has_node_scope_and_guards_the_pi_send(settings, recorder):
+def video_intent(wf):
     from app.schemas.agent_operation_contexts import VideoParameterIntentContextV3
+
+    return VideoParameterIntentContextV3(
+        context_kind="video_parameter_intent_v3",
+        workflow_id=wf,
+        unresolved_fields=("duration_seconds",),
+        sources=({"source_ref": "source_1", "text": "private directions"},),
+        capability={
+            "supported_parameters": ["duration_seconds"],
+            "supports_native_audio": True,
+            "capability_revision": 1,
+        },
+    )
+
+
+def test_parameter_intent_has_node_scope_and_guards_the_pi_send(settings, recorder):
     from app.services.agent_canvas_outside_calls import CodexExecutorActive
     from app.services.agent_canvas_video_parameter_compiler import PiVideoParameterIntentGateway
     from app.services.v2_structured_generation_runtime import StructuredGenerationRuntime
@@ -494,17 +512,7 @@ def test_parameter_intent_has_node_scope_and_guards_the_pi_send(settings, record
         wf = new_project(client)
         node = create_node(client, wf, "video")
         gateway = PiVideoParameterIntentGateway(StructuredGenerationRuntime(settings=settings))
-        context = VideoParameterIntentContextV3(
-            context_kind="video_parameter_intent_v3",
-            workflow_id=wf,
-            unresolved_fields=("duration_seconds",),
-            sources=({"source_ref": "source_1", "text": "private directions"},),
-            capability={
-                "supported_parameters": ["duration_seconds"],
-                "supports_native_audio": True,
-                "capability_revision": 1,
-            },
-        )
+        context = video_intent(wf)
         path = f"/api/v2/workflows/{wf}/nodes/{node}/executor"
         assert client.put(path, json={"executor": "codex"}).status_code == 200
         with pytest.raises(CodexExecutorActive):

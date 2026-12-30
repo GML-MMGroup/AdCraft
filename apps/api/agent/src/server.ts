@@ -22,12 +22,14 @@ import {
 } from "./run-budget.js";
 import { AgentOperationFailure, PROVIDER_INSUFFICIENT_BALANCE_MESSAGE } from "./operation-recovery.js";
 import { AgentPromptInputProjectionError } from "./prompt-input-projection.js";
-import { PythonInternalUnavailableError } from "./python-internal-client.js";
+import { PythonInternalUnavailableError, type PythonInternalClient } from "./python-internal-client.js";
+import { OutsideCallRefused } from "./model-client.js";
 
 // Match the generated AgentRunPolicy default and maximum input envelope.
 const DEFAULT_MAX_INPUT_BYTES = 4_194_304;
 
 interface ServerOptions {
+  readonly python?: PythonInternalClient;
   readonly internalToken: string;
   readonly mode: "real" | "fake";
   readonly adapter?: AgentModelAdapter;
@@ -59,6 +61,7 @@ interface ProjectionFailureAudit {
 
 const terminalEvents = new Set(["run_completed", "run_failed", "run_cancelled"]);
 const safeAdapterErrorCodes = new Set([
+  "codex_executor_active",
   "acceptance_model_trace_invalid",
   "acceptance_model_trace_unsafe",
   "acceptance_model_replay_forbidden",
@@ -88,6 +91,7 @@ const safeAdapterErrorCodes = new Set([
   "provider_credentials_missing",
 ]);
 const preSubmissionFailureCodes = new Set([
+  "codex_executor_active",
   "agent_context_input_missing",
   "agent_model_capability_mismatch",
   "agent_model_incompatible",
@@ -114,6 +118,7 @@ const providerFailureCodes = new Set([
   "agent_provider_insufficient_balance",
 ]);
 const safeFailureMessages: Readonly<Record<string, string>> = {
+  codex_executor_active: "This work is carried out by Codex.",
   agent_contract_validation_failed: "Agent contract validation failed.",
   agent_context_input_missing: "Agent Prompt input is incomplete.",
   agent_deadline_exceeded: "Agent run deadline exceeded.",
@@ -170,7 +175,7 @@ export function createAgentRuntimeServer(options: ServerOptions) {
     if (incoming.method === "POST" && (scriptRemake || url.pathname === "/internal/v1/remake-vision")) {
       const analyze = scriptRemake ? analyzeRemakeClip : matchRemake;
       const code = scriptRemake ? "remake_script" : "remake_vision";
-      if (options.mode !== "real" || activeRuns.size >= maxConcurrentRuns) {
+      if (options.mode !== "real" || !options.python || activeRuns.size >= maxConcurrentRuns) {
         json(response, 503, { code: `${code}_unavailable` });
         return;
       }
@@ -180,10 +185,15 @@ export function createAgentRuntimeServer(options: ServerOptions) {
       const timeout = setTimeout(() => controller.abort(), 110000);
       response.on("close", () => controller.abort());
       try {
-        const result = await analyze(await readJson(incoming, maxRequestBytes), controller.signal);
+        const result = await analyze(await readJson(incoming, maxRequestBytes), controller.signal, options.python);
         json(response, 200, result);
-      } catch {
-        if (!response.destroyed) json(response, 502, { code: `${code}_failed` });
+      } catch (error) {
+        if (response.destroyed) return;
+        if (error instanceof OutsideCallRefused && error.code === "codex_executor_active") {
+          json(response, 409, { code: error.code });
+        } else {
+          json(response, 502, { code: `${code}_failed` });
+        }
       } finally {
         clearTimeout(timeout);
         activeRuns.delete(id);
@@ -468,9 +478,9 @@ function terminalFailureAudit(
   durationMs: number,
 ): TerminalFailureAudit {
   const attempt = failure?.attemptMetadata;
-  const modelSubmissionCount = failure?.beforeModelSubmission
+  const modelSubmissionCount = failure?.modelSubmissions ?? (failure?.beforeModelSubmission
     ? 0
-    : submittedModelCount(terminal.code, attempt);
+    : submittedModelCount(terminal.code, attempt));
   const responseActivityObserved = attempt?.response_activity_observed ??
     (modelSubmissionCount === 0 ? false : undefined);
   return {
@@ -484,7 +494,7 @@ function terminalFailureAudit(
     ...safeProjectionAudit(failure?.projectionMetadata),
     failure_boundary: failure?.beforeModelSubmission
       ? "runtime_config_unreachable"
-      : failureBoundary(terminal.code, attempt),
+      : failureBoundary(terminal.code, attempt, failure?.modelSubmissions),
     ...(modelSubmissionCount === undefined ? {} : { model_submission_count: modelSubmissionCount }),
     ...(responseActivityObserved === undefined
       ? {}
@@ -509,7 +519,8 @@ function submittedModelCount(
   return preSubmissionFailureCodes.has(code) ? 0 : undefined;
 }
 
-function failureBoundary(code: string, attempt: FailureAudit): string {
+function failureBoundary(code: string, attempt: FailureAudit, modelSubmissions?: number): string {
+  if (modelSubmissions !== undefined) return modelSubmissions ? "provider_admission" : "operation_preparation";
   if (providerFailureCodes.has(code)) return "provider";
   if (structuredFailureCodes.has(code)) return "structured_validation";
   if (preSubmissionFailureCodes.has(code)) return "operation_preparation";
@@ -590,6 +601,7 @@ class RuntimeFailure extends Error {
     readonly attemptMetadata?: FailureAudit,
     readonly projectionMetadata?: ProjectionFailureAudit,
     readonly beforeModelSubmission = false,
+    readonly modelSubmissions?: number,
   ) {
     super(message);
   }
@@ -609,6 +621,9 @@ function safeRuntimeFailure(error: unknown): RuntimeFailure | undefined {
       error.retryable,
       error.attemptStage,
       error.attemptMetadata,
+      undefined,
+      false,
+      error instanceof OutsideCallRefused ? error.modelSubmissions : undefined,
     );
   }
   if (error instanceof AgentPromptInputProjectionError) {

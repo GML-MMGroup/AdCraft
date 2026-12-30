@@ -51,7 +51,7 @@ class AgentCanvasExecutionSettingsService:
             generation_executor=request.generation_executor,
             confirm_provider_billing=request.confirm_provider_billing,
             expected_revision=expected_revision,
-            now=self._clock(),
+            clock=self._clock,
         )
 
     def _require_agent_canvas(self, workflow_id: str) -> None:

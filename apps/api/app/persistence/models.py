@@ -2966,6 +2966,7 @@ class AgentCanvasOutsideCallRow(Base):
     decision: Mapped[str] = mapped_column(Text, nullable=False)
     reason: Mapped[str | None] = mapped_column(Text)
     executor: Mapped[str] = mapped_column(Text, nullable=False)
+    event_seq: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from app.schemas.agent_canvas import CanvasNodeErrorV2
 
@@ -25,6 +25,7 @@ class AgentExecutionSettingsV2(_ExecutionSettingsModel):
     workflow_id: str = Field(min_length=1, max_length=160)
     media_execution_mode: MediaExecutionModeV2
     generation_executor: GenerationExecutorV1 = "provider"
+    provider_node_ids: tuple[str, ...] = ()
     revision: int = Field(ge=1)
     created_at: datetime
     updated_at: datetime
@@ -34,7 +35,7 @@ class AgentExecutionSettingsPatchV2(_ExecutionSettingsModel):
     media_execution_mode: MediaExecutionModeV2 | None = None
     generation_executor: GenerationExecutorV1 | None = None
     # Going back from Codex to paid providers needs this explicit consent.
-    confirm_provider_billing: bool = False
+    confirm_provider_billing: StrictBool = False
 
     @field_validator("media_execution_mode", mode="before")
     @classmethod

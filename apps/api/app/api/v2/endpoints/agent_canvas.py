@@ -296,7 +296,7 @@ from app.services.agent_canvas_bindings import AgentCanvasBindingService
 from app.services.agent_canvas_connected_authoring import AgentCanvasConnectedAuthoringService
 from app.services.agent_canvas_connection_policy import AgentCanvasConnectionPolicyService
 from app.services.agent_canvas_nodes import AgentCanvasNodeService
-from app.services.agent_canvas_outside_calls import OutsideCallGuard, provider_enabled
+from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
     build_default_node_dispatcher,
@@ -2612,7 +2612,6 @@ def get_remake_preparation(
         ProviderModelCatalogService(
             ProviderModelRepository(runtime.database), allow_fake=fake_models_allowed(settings)
         ),
-        OutsideCallGuard(runtime.database),
     )
 
 
@@ -4215,6 +4214,8 @@ def start_canvas_run(
             )
         return accepted
     except V2PersistenceError as error:
+        if error.code == "node_executor_changed":
+            raise _http_error(error.code, 409, str(error), details=error.details) from error
         raise _persistence_http_error(error) from error
 
 

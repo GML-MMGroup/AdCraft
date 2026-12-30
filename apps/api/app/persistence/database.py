@@ -36,6 +36,7 @@ def create_v2_database(data_dir: Path) -> V2Database:
     sqlite_engine = create_engine(
         f"sqlite+pysqlite:///{database_path}",
         connect_args={"check_same_thread": False},
+        hide_parameters=True,
         future=True,
         poolclass=NullPool,
     )

@@ -12,7 +12,12 @@ it("sends actual ordered image parts for source frames and replacement images vi
   vi.stubGlobal("fetch",mock);
   const input = { model:"vision-test", apiKey:"fixture", baseUrl:"https://fixture.invalid/v3", direction:"Use this mug.", locale:"en-US",
     observations:[{label:"Video 1 frame 0 at 0.0s",jpeg:"b25l"},{label:"Image 1",jpeg:"dHdv"}] };
-  expect(await matchRemake(input, new AbortController().signal)).toEqual(result);
+  const admitOutsideCall = vi.fn().mockResolvedValue(undefined);
+  expect(await matchRemake(
+    { ...input, runId: "vision-1" }, new AbortController().signal, { admitOutsideCall },
+  )).toEqual(result);
+  expect(admitOutsideCall).toHaveBeenCalledExactlyOnceWith("vision-1");
+  expect(mock).toHaveBeenCalledOnce();
   const calls = mock.mock.calls as unknown as [string, RequestInit][];
   const body = JSON.parse(String(calls[0]![1].body));
   const content = body.messages.at(-1).content;

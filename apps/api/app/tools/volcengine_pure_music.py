@@ -12,6 +12,7 @@ import httpx
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.config import Settings
+from app.services.agent_canvas_media_transport import send_httpx
 from app.tools.media_provider_protocol import MediaConfigurationError
 from app.tools.volcengine_openapi_signer import VolcengineOpenApiSigner
 
@@ -108,8 +109,6 @@ class VolcenginePureMusicAdapter:
         self,
         bgm_plan: dict[str, Any],
         workflow_id: str,
-        *,
-        before_submit: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         prompt = str(bgm_plan.get("provider_prompt") or bgm_plan.get("prompt") or "").strip()
         if not prompt:
@@ -122,8 +121,6 @@ class VolcenginePureMusicAdapter:
             enable_input_rewrite=False,
             version=self._settings.bgm_generation_version,
         ).model_dump(by_alias=True)
-        if before_submit is not None:
-            before_submit()
         envelope, failure = self._post_official(self._settings.bgm_submit_action, body)
         if failure is not None:
             return failure
@@ -262,7 +259,9 @@ class VolcenginePureMusicAdapter:
             service=VOLCENGINE_BGM_SERVICE,
         )
         try:
-            response = self._client.post(
+            response = send_httpx(
+                self._client,
+                "POST",
                 endpoint,
                 params=query,
                 content=body,

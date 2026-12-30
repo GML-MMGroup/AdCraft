@@ -23,6 +23,7 @@ from app.schemas.agent_canvas_runtime import (
     ResolvedModelExecutionV1,
 )
 from app.schemas.seedance_inputs import StoryboardGridGroundingPlanV1
+from app.services.agent_canvas_media_transport import canvas_media
 from app.services.agent_canvas_outside_calls import OutsideCallGuard
 from app.services.agent_canvas_reference_semantics import (
     compile_provider_reference_instruction,
@@ -982,19 +983,18 @@ class V2ProviderReferenceInputDeliveryService:
             if not storage.content_exists(version.storage_key, version.sha256):
                 return _canvas_delivery_failure(input_snapshot, "local_video_missing_or_changed")
             try:
-                url = upload_reference_video(
-                    self._settings,
-                    storage.resolve_local_path(version.storage_key),
-                    version.mime_type,
-                    before_upload=lambda: self._outside_calls.check(
-                        workflow_id,
-                        node_id=target_node_id,
-                        require_node=True,
-                        kind="video",
-                        operation="upload_reference",
-                        provider="volcengine_ark",
-                    ),
-                )
+                with canvas_media(
+                    self._outside_calls,
+                    workflow_id,
+                    node_id=target_node_id,
+                    kind="video",
+                    provider="volcengine_ark",
+                ):
+                    url = upload_reference_video(
+                        self._settings,
+                        storage.resolve_local_path(version.storage_key),
+                        version.mime_type,
+                    )
             except ArkReferenceUploadError as error:
                 return _canvas_delivery_failure(input_snapshot, str(error))
             if not is_provider_compatible_public_url(url):

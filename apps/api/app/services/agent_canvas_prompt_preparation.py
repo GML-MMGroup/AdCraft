@@ -551,6 +551,8 @@ class NodePromptPreparationService:
                 if role_context is not None
                 else None
             )
+            if error_code == "codex_executor_active":
+                authored_presentation = None
             failed = working.model_copy(
                 update={
                     **(
@@ -571,7 +573,11 @@ class NodePromptPreparationService:
                             if presentation_stream is not None
                             else None
                         ),
-                        attempt_no=working.prompt_preparation.attempt_no,
+                        attempt_no=(
+                            current.prompt_preparation.attempt_no
+                            if error_code == "codex_executor_active"
+                            else working.prompt_preparation.attempt_no
+                        ),
                         context_snapshot_id=snapshot_digest,
                         occurrence_id=working.prompt_preparation.occurrence_id,
                         character_phase=working.prompt_preparation.character_phase,

@@ -16,6 +16,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.services.agent_canvas_media_transport import send_httpx
 from app.schemas.tianpuyue_pure_music import (
     TianpuyueInstrumentalGenerateRequest,
     TianpuyueInstrumentalGenerateResponse,
@@ -208,8 +209,6 @@ class TianpuyuePureMusicAdapter:
         self,
         bgm_plan: dict[str, Any],
         workflow_id: str,
-        *,
-        before_submit: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         prompt = str(bgm_plan.get("provider_prompt") or bgm_plan.get("prompt") or "").strip()
         if not prompt:
@@ -246,8 +245,6 @@ class TianpuyuePureMusicAdapter:
             model=selection.model,
             callback_url=callback_url,
         ).model_dump(exclude_none=True)
-        if before_submit is not None:
-            before_submit()
         response, failure = self._post_json(
             TIANPUYUE_INSTRUMENTAL_SUBMIT_PATH,
             request_body,
@@ -457,7 +454,9 @@ class TianpuyuePureMusicAdapter:
         stage: str,
     ) -> tuple[httpx.Response | None, dict[str, Any] | None]:
         try:
-            response = self._client.post(
+            response = send_httpx(
+                self._client,
+                "POST",
                 _endpoint(self._settings.bgm_endpoint, path),
                 json=payload,
                 headers={"Authorization": str(self._settings.bgm_api_key)},

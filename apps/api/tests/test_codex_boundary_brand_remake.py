@@ -91,10 +91,13 @@ def admit_brand(database, workflow_id):
 
 
 @pytest.fixture
-def brand_sends(monkeypatch):
+def brand_sends(monkeypatch, settings):
+    from codex_boundary_support import admit_agent_send
+
     sent = []
 
     def send(self, request, **kwargs):
+        admit_agent_send(settings, request)
         sent.append(request.operation)
         if request.operation == "decide_turn_intent":
             value = {
@@ -181,12 +184,25 @@ def test_brand_director_rejects_before_admission_then_accepts_same_request(setti
 def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monkeypatch, tmp_path):
     sent = []
 
-    def post(url, **kwargs):
-        operation = url.rsplit("/", 1)[-1]
+    switch_at_agent = False
+
+    def post(self, request):
+        operation = request.url.path.rsplit("/", 1)[-1]
+        run_id = json.loads(request.content)["runId"]
+        if switch_at_agent:
+            set_executor(client, workflow_id)
+        allowed = client.post(
+            f"/internal/v1/agent-runs/{run_id}/outside-call",
+            headers={"Authorization": request.headers["Authorization"]},
+        )
+        if switch_at_agent:
+            denied(allowed)
+            return httpx.Response(409, json={"code": "codex_executor_active"})
+        assert allowed.status_code == 200, allowed.text
         sent.append(operation)
         return httpx.Response(
             200,
-            request=httpx.Request("POST", url),
+            request=request,
             json=(
                 {"shots": [{"start": 0, "end": 5, "description": "Private result"}]}
                 if operation == "remake-script"
@@ -208,7 +224,7 @@ def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monke
         return get_model(self, model_ref)
 
     monkeypatch.setattr(ProviderModelCatalogService, "get_model", available_model)
-    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", post)
     with TestClient(create_app(settings)) as client:
         workflow_id, etag = project(client, "creation")
         path = f"/api/v2/workflows/{workflow_id}"
@@ -247,6 +263,7 @@ def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monke
                 **video,
                 "model_selection_mode": "explicit",
                 "model_ref": f"volcengine_ark:{settings.video_generation_model}",
+                "summary_prompt": "Private summary",
                 "structured_content": {"remake": {"stage": "draft"}},
             },
         )
@@ -291,6 +308,13 @@ def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monke
         refused = outside_calls(client, workflow_id)
         assert refused["refused_count"] == 4 and refused["sent_count"] == 0
         assert refused["calls"][0]["node_id"] == node
+        trace = settings.media_data_dir / "v2" / "runs" / workflow_id / "trace.json"
+        entries = json.loads(trace.read_text(encoding="utf-8"))
+        assert "Private" not in str(entries)
+        assert [entry["operation"] for entry in entries] == ["remake_script", "remake_vision"]
+        for entry in entries:
+            assert set(entry) == {"operation", "error", "finished_at"}
+            assert entry["error"] == "codex_executor_active"
 
         changed = client.put(
             f"{path}/nodes/{node}/executor",
@@ -301,6 +325,14 @@ def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monke
         monkeypatch.setattr(
             canvas_remake_preparation, "sample_times", lambda *args: (5, "16:9", [0])
         )
+        switch_at_agent = True
+        denied(client.post(script_path, json=script))
+        set_executor(client, workflow_id, "provider")
+        denied(client.post(vision_path, json={}))
+        assert "Private" not in trace.read_text(encoding="utf-8")
+        assert outside_calls(client, workflow_id)["refused_count"] == 6 and not sent
+        set_executor(client, workflow_id, "provider")
+        switch_at_agent = False
         for _ in range(2):
             result = client.post(script_path, json=script)
             assert result.status_code == 200, result.text

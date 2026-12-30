@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
@@ -16,6 +17,7 @@ from app.persistence.models import (
     AgentCanvasExecutionSettingsRow,
     AgentCanvasNodeExecutorRow,
     AgentCanvasNodeRow,
+    WorkflowEventRow,
 )
 from app.schemas.agent_canvas_codex import NodeExecutorChoiceV1, NodeExecutorV1
 from app.schemas.agent_canvas_execution_settings import GenerationExecutorV1
@@ -42,6 +44,44 @@ def executor_in_transaction(
         )
     ).scalar_one_or_none()
     return _executor(project)
+
+
+def check_required_executor(
+    required: GenerationExecutorV1 | None, executors: Mapping[str, GenerationExecutorV1]
+) -> None:
+    if required is None:
+        return
+    mismatched = [node_id for node_id, executor in executors.items() if executor != required]
+    if mismatched:
+        raise V2PersistenceError(
+            "node_executor_changed",
+            "The selected nodes no longer match the requested executor.",
+            stage="agent_canvas_executor",
+            details={
+                "node_ids": mismatched,
+                "required": required,
+                "executor": executors[mismatched[0]],
+            },
+        )
+
+
+def _confirmed_in_codex(connection: Connection, workflow_id: str, node_id: str) -> bool:
+    """Only a pin made while Codex was active proves prior billing consent."""
+    event = WorkflowEventRow
+    return (
+        connection.scalar(
+            select(func.json_extract(event.payload_json, "$.project_executor"))
+            .where(
+                event.workflow_id == workflow_id,
+                event.node_id == node_id,
+                event.event_type == "codex_state_updated",
+                func.json_extract(event.payload_json, "$.node_executor").is_not(None),
+            )
+            .order_by(event.seq.desc())
+            .limit(1)
+        )
+        == "codex"
+    )
 
 
 class AgentCanvasExecutorRepository:
@@ -81,15 +121,17 @@ class AgentCanvasExecutorRepository:
         choice: NodeExecutorChoiceV1,
         *,
         confirm_provider_billing: bool,
-        now: datetime,
+        now: datetime | None = None,
     ) -> NodeExecutorV1:
         """Store one exception. Leaving Codex for a paid provider needs explicit consent."""
 
-        timestamp = now.astimezone(timezone.utc).isoformat()
         try:
             with self._database.engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
+                    timestamp = (
+                        (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+                    )
                     known = connection.execute(
                         select(AgentCanvasNodeRow.node_id).where(
                             AgentCanvasNodeRow.workflow_id == workflow_id,
@@ -103,7 +145,17 @@ class AgentCanvasExecutorRepository:
                     before = executor_in_transaction(connection, workflow_id, node_id)
                     project = executor_in_transaction(connection, workflow_id)
                     after = project if choice == "inherit" else _executor(choice)
-                    if before == "codex" and after == "provider" and not confirm_provider_billing:
+                    retained_pin = (
+                        choice == "provider"
+                        and project == "codex"
+                        and before == "provider"
+                        and not _confirmed_in_codex(connection, workflow_id, node_id)
+                    )
+                    if (
+                        after == "provider"
+                        and (before == "codex" or retained_pin)
+                        and not confirm_provider_billing
+                    ):
                         raise V2PersistenceError(
                             "provider_billing_confirmation_required",
                             "Model providers charge for each result. "
@@ -135,7 +187,7 @@ class AgentCanvasExecutorRepository:
                             )
                             .on_conflict_do_nothing(index_elements=["node_id"])
                         ).rowcount
-                    if changed:
+                    if changed or retained_pin:
                         self._events.append_in_transaction(
                             connection,
                             V2EventInsert(
@@ -143,7 +195,11 @@ class AgentCanvasExecutorRepository:
                                 node_id=node_id,
                                 event_type="codex_state_updated",
                                 created_at=timestamp,
-                                payload={"node_executor": choice, "executor": after},
+                                payload={
+                                    "node_executor": choice,
+                                    "executor": after,
+                                    "project_executor": project,
+                                },
                             ),
                         )
                     connection.commit()

@@ -1,8 +1,10 @@
 import { readFile } from "node:fs/promises";
 import type { Model } from "@earendil-works/pi-ai";
-import { stream } from "@earendil-works/pi-ai/api/openai-completions";
+import { ModelAdmission, piClient } from "./model-client.js";
+import type { PythonInternalClient } from "./python-internal-client.js";
 
 interface ClipRequest {
+  runId: string;
   video: string;
   duration: number;
   direction: string;
@@ -13,7 +15,9 @@ interface ClipRequest {
   apiKey: string;
 }
 
-export async function analyzeRemakeClip(raw: unknown, signal: AbortSignal): Promise<unknown> {
+export async function analyzeRemakeClip(
+  raw: unknown, signal: AbortSignal, python: Pick<PythonInternalClient, "admitOutsideCall">,
+): Promise<unknown> {
   const input = raw as ClipRequest;
   if (!input?.video || !input.duration || !input.apiKey || !Array.isArray(input.images) || input.images.length > 3) {
     throw new Error("Incomplete clip request.");
@@ -46,7 +50,8 @@ export async function analyzeRemakeClip(raw: unknown, signal: AbortSignal): Prom
     ]),
     { type: "text", text: brief },
   ];
-  const result = await stream(model, {
+  const admission = new ModelAdmission(python, input.runId);
+  const result = await piClient(admission, input.apiKey, input.baseUrl).stream(model, {
     systemPrompt: skill,
     messages: [{ role: "user", content: brief, timestamp: Date.now() }],
   }, {
@@ -64,6 +69,7 @@ export async function analyzeRemakeClip(raw: unknown, signal: AbortSignal): Prom
       };
     },
   }).result();
+  admission.throwIfRefused();
   if (result.stopReason !== "stop") throw new Error("Clip analysis did not finish.");
   return JSON.parse(result.content.filter(part => part.type === "text").map(part => part.text).join(""));
 }

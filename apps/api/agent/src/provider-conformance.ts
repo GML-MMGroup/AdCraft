@@ -330,6 +330,7 @@ export function createSdkConformanceExecutor(
   return async (input) =>
     terminalObservation(
       await execute(input.request as unknown as StructuredCompletionRequest, {
+        admission: "conformance",
         apiKey: credential.api_key,
         baseUrl: credential.base_url,
         signal: input.signal,
@@ -358,6 +359,7 @@ export function createPiConformanceExecutor(
     };
     const router = new PiStructuredTransportRouter({ execute });
     const result = await router.run({
+      admission: "conformance",
       credential: { ...prepared.credential, execution_policy: policy },
       request: {
         ...prepared.request,

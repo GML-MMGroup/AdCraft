@@ -11,7 +11,7 @@ from datetime import datetime
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
 
 from app.schemas.agent_canvas import CanvasCreativeRoleV2, CanvasNodeStatusV2, CanvasNodeTypeV2
 from app.schemas.agent_canvas_execution_settings import (
@@ -435,7 +435,7 @@ class CodexProjectStateV1(_CodexModel):
 
 class NodeExecutorRequestV1(_CodexModel):
     executor: NodeExecutorChoiceV1
-    confirm_provider_billing: bool = False
+    confirm_provider_billing: StrictBool = False
 
 
 class NodeExecutorV1(_CodexModel):

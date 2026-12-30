@@ -1529,6 +1529,8 @@ class AgentCanvasPromptPreparationDispatchRepository:
             "updated_at": _iso(timestamp),
             "terminal_at": _iso(timestamp),
         }
+        if error_code == "codex_executor_active" and row["status"] == "leased":
+            values["attempt_count"] = max(0, int(row["attempt_count"]) - 1)
         changed = connection.execute(
             update(AgentCanvasPromptPreparationOutboxRow)
             .where(

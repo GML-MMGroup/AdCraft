@@ -302,7 +302,7 @@ Run these from the AdCraft project root.
 
 The launchers stop only native processes that they started. They retain .env, runtime-data, .venv, node_modules, and logs. Do not delete runtime-data unless you intentionally want to remove generated media and the local database.
 
-Before updating, stop AdCraft and back up your local `.env` files and actual `MEDIA_DATA_DIR`, including its SQLite database and media. After updating the code, rerun the launcher, or restart all three manually managed services. API startup applies the bundled database migrations automatically; keep `apps/api/alembic/` and `apps/api/alembic.ini` with the project. Replacing code alone does not undo a database migration; a blocked downgrade requires a matching pre-upgrade backup.
+Before updating, stop AdCraft and back up your local `.env` files and actual `MEDIA_DATA_DIR`, including its SQLite database and media. After updating the code, rerun the launcher. If you manage the three services yourself, run `npm ci` again in `apps/api/agent` and `apps/web` before restarting them, even if no version number changed: the installation in `apps/api/agent` also applies a patch that belongs to AdCraft. API startup applies the bundled database migrations automatically; keep `apps/api/alembic/` and `apps/api/alembic.ini` with the project. Replacing code alone does not undo a database migration; a blocked downgrade requires a matching pre-upgrade backup.
 
 New Editing nodes can automatically export a default cut and add a `Final video` node when their enabled upstream media is ready. Historical Editing nodes are not automatically enrolled. This worker runs inside the API; no fourth service or new startup command is needed.
 
@@ -315,6 +315,7 @@ New Editing nodes can automatically export a default cut and add a `Final video`
 | FFmpeg version or encoder is rejected. | Do not use 4.x, 5.x, or 8.x. On Ubuntu 22.04, follow this guide's FFmpeg 7.1.5 build steps; on other systems, check the command output. |
 | uv sync or npm ci fails. | Check that the network can reach the Python package index or npm registry. Do not delete uv.lock or package-lock.json. |
 | A port is in use. | Use the three ADCRAFT_NATIVE port variables above, or stop the process that owns the port. |
+| The browser receives 403 `origin_not_allowed`. | Loopback and the API host name work on any port. For another trusted site, add its exact origin, such as `https://editor.example:7443`, to the comma-separated `LOCAL_SETTINGS_ALLOWED_ORIGINS` value in the API environment and restart. Manual startup reads `apps/api/.env`. The native launcher sets its own value, so include the origin there when using the launcher. |
 | The API or web UI exits after starting. | Run the matching Recent logs command. Remove API keys and .env contents before sharing a log. |
 
 Native deployment binds all three services to 127.0.0.1. Do not expose the development servers to a LAN or the internet without separately designing authentication, TLS, firewall rules, and data protection.

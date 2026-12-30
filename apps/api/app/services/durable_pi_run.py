@@ -15,7 +15,7 @@ from app.persistence.agent_run_repository import (
     AgentRunRecord,
     AgentRunRepository,
     AgentRunRepositoryError,
-    _unsubmitted_runtime_failure,
+    can_resume_agent_failure,
 )
 from app.persistence.database import create_v2_database
 from app.persistence.provider_model_repository import ProviderModelRepository
@@ -28,7 +28,8 @@ from app.schemas.agent_runtime import (
     AgentRunRequest,
     AgentRuntimeEvent,
 )
-from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallGuard
+from app.services.agent_canvas_outside_calls import CodexExecutorActive
+from app.services.agent_request_admission import check_agent_request
 from app.services.pi_agent_runtime_client import (
     PiAgentRuntimeClient,
     PiAgentRuntimeError,
@@ -299,9 +300,7 @@ class DurablePiRunService:
             lease_generation = record.lease_generation
             reopen = False
             if not created:
-                reopen = record.status == "failed" and _unsubmitted_runtime_failure(
-                    record.safe_failure
-                )
+                reopen = record.status == "failed" and can_resume_agent_failure(record.safe_failure)
                 if record.status in {"completed", "failed", "cancelled"} and not reopen:
                     return self._replayed_result(record)
                 if _has_live_lease(record):
@@ -402,18 +401,8 @@ class DurablePiRunService:
                         extra={"run_id": request.run_id},
                     )
 
-            node_id = identity_fields.get("node_id")
-            model = request.model_ref or model_ref
             try:
-                OutsideCallGuard(database).check(
-                    request.context.workflow_id,
-                    operation=request.operation,
-                    node_id=node_id if isinstance(node_id, str) else None,
-                    require_node=request.operation
-                    in {"execute_canvas_text", "execute_canvas_script", "author_role_brief"},
-                    provider=model.partition(":")[0] if model and ":" in model else None,
-                    model_id=model,
-                )
+                check_agent_request(database, record, preflight=True)
             except CodexExecutorActive as error:
                 # Finish the owned lease and let the turn/preparation close normally.
                 raise PiAgentRuntimeError(
@@ -447,6 +436,11 @@ class DurablePiRunService:
                     terminal.payload,
                     operation=request.operation,
                 )
+                if (
+                    terminal_payload["code"] == "codex_executor_active"
+                    and "turn_id" in identity_fields
+                ):
+                    terminal_payload["retryable"] = terminal_payload["audit"]["retryable"] = True
                 terminal_audit = dict(terminal_payload["audit"])
             repository.finish(
                 request.run_id,

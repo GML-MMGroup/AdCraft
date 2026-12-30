@@ -27,6 +27,7 @@ from filelock import FileLock, Timeout
 from dotenv import dotenv_values
 
 from app.core.config import DEFAULT_LOCAL_SETTINGS_ALLOWED_ORIGINS, Settings, get_settings
+from app.services.agent_canvas_media_transport import send_prepared
 from app.persistence.provider_model_repository import ProviderModelRecord, ProviderModelRepository
 from app.schemas.provider_settings import (
     CredentialTestCapability,
@@ -57,9 +58,7 @@ class LocalSettingsAccessPolicy:
 
     def ensure_allowed(self, *, client_host: str | None, origin: str | None) -> None:
         if not _is_loopback_host(client_host) or (
-            origin is not None
-            and origin not in self._allowed_origins
-            and not _is_loopback_origin(origin)
+            origin is not None and not self.accepts_origin(origin)
         ):
             raise CredentialSettingsError(
                 code="local_settings_access_denied",
@@ -67,25 +66,32 @@ class LocalSettingsAccessPolicy:
                 status_code=403,
             )
 
+    def accepts_origin(self, origin: str, host: str | None = None) -> bool:
+        name = _origin_host(origin)
+        return name is not None and (
+            _is_loopback_host(name)
+            or origin in self._allowed_origins
+            or (host is not None and name == _origin_host(f"http://{host}"))
+        )
 
-def _is_loopback_origin(origin: str) -> bool:
-    """Accept a bare http(s) origin on a loopback host, on any port."""
 
+def _origin_host(origin: str) -> str | None:
+    """Parse only a bare HTTP(S) origin, including an optional validated port."""
+    if re.search(r"[\s\\,?#]", origin) or origin.endswith(":"):
+        return None
     try:
         parsed = urlsplit(origin)
         parsed.port  # noqa: B018 - raises ValueError for a malformed port.
     except ValueError:
-        return False
+        return None
     if (
         parsed.scheme not in {"http", "https"}
         or parsed.username is not None
         or parsed.password is not None
         or parsed.path
-        or parsed.query
-        or parsed.fragment
     ):
-        return False
-    return _is_loopback_host(parsed.hostname)
+        return None
+    return parsed.hostname
 
 
 def _is_loopback_host(host: str | None) -> bool:
@@ -1171,7 +1177,7 @@ class UrllibProviderHttpTransport:
             handlers.append(ProxyHandler({"http": proxy_url, "https": proxy_url}))
         opener = build_opener(*handlers)
         try:
-            with opener.open(request, timeout=timeout_seconds) as response:
+            with send_prepared(opener.open, request, timeout=timeout_seconds) as response:
                 body = response.read(max_response_bytes + 1)
                 if len(body) > max_response_bytes:
                     raise OSError("Provider test response exceeded the configured limit.")

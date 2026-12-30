@@ -19,7 +19,7 @@ from app.schemas.agent_canvas import (
 from app.services.agent_canvas_assets import AgentCanvasAssetService
 from app.services.agent_canvas_bindings import AgentCanvasBindingService
 from app.services.agent_canvas_nodes import AgentCanvasNodeService
-from app.services.agent_canvas_outside_calls import OutsideCallGuard
+from app.services.agent_request_admission import post_remake
 from app.services.agent_trace import V2AgentTraceWriter
 from app.services.canvas_remake import (
     MatchPlan,
@@ -61,14 +61,12 @@ class RemakePreparation:
         bindings: AgentCanvasBindingService,
         nodes: AgentCanvasNodeService,
         catalog: ProviderModelCatalogService,
-        outside_calls: OutsideCallGuard,
     ):
         self.settings = settings
         self.assets = assets
         self.bindings = bindings
         self.nodes = nodes
         self.catalog = catalog
-        self.outside_calls = outside_calls
 
     def references(self, node: CanvasNodeV2) -> list[ResolvedMediaInputSnapshotV2]:
         inputs, missing = self.bindings.resolve_media_input_snapshots(
@@ -222,6 +220,7 @@ class RemakePreparation:
         finally:
             finished = datetime.now(timezone.utc)
             trace.append(
+                operation="remake_vision",
                 agent="video_agent",
                 model=VISION_MODEL,
                 prompt=node.summary_prompt or "",
@@ -285,20 +284,15 @@ class RemakePreparation:
                     image_preview(path, settings),
                 )
             )
-        self.outside_calls.check(
-            node.workflow_id,
-            node_id=node.node_id,
-            require_node=True,
-            kind="analysis",
-            operation="remake_vision",
-            provider=model.provider_id,
-            model_id=VISION_MODEL,
-        )
         try:
-            response = httpx.post(
-                settings.agent_runtime_base_url.rstrip("/") + "/internal/v1/remake-vision",
-                headers={"Authorization": "Bearer " + settings.agent_runtime_internal_token},
-                json={
+            response = post_remake(
+                settings,
+                "remake_vision",
+                node.workflow_id,
+                node_id=node.node_id,
+                provider=model.provider_id,
+                model_id=VISION_MODEL,
+                payload={
                     "model": model.provider_model_id,
                     "baseUrl": base_url,
                     "apiKey": api_key,
@@ -306,10 +300,7 @@ class RemakePreparation:
                     "locale": locale,
                     "direction": node.summary_prompt or "",
                 },
-                timeout=120,
-                trust_env=False,
             )
-            response.raise_for_status()
         except httpx.HTTPError as exc:
             raise failure(
                 "remake_analysis_failed",

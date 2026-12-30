@@ -73,3 +73,15 @@ def outside_calls(client, workflow_id):
     report = response.json()
     assert report["sent_under_codex_count"] == 0
     return report
+
+
+def admit_agent_send(settings, request):
+    """Simulate the physical callback of an offline PiAgentRuntimeClient."""
+    from app.services.agent_request_admission import admit_live_run
+    from app.services.agent_canvas_outside_calls import CodexExecutorActive
+    from app.services.pi_agent_runtime_client import PiAgentRuntimeError
+
+    try:
+        admit_live_run(settings, request.run_id, preflight=False)
+    except CodexExecutorActive as error:
+        raise PiAgentRuntimeError(error.code, str(error)) from error

@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, Query, Request
+from starlette.concurrency import run_in_threadpool
 
+from app.api.v2.codex_upload import SUBMISSION_BODY, read_submission
 from app.api.v2.endpoints.agent_canvas import (
     AgentCanvasRuntime,
     _http_error,
@@ -159,21 +161,21 @@ def cancel(workflow_id: str, task_id: str, runtime: Runtime) -> CodexTaskV1:
     return result
 
 
-@router.post(_TASK + "/submit")
-def submit(
+@router.post(_TASK + "/submit", openapi_extra=SUBMISSION_BODY)
+async def submit(
     workflow_id: str,
     task_id: str,
     runtime: Runtime,
     settings: Annotated[Settings, Depends(get_settings)],
-    submission: Annotated[str, Form()],
-    file: Annotated[UploadFile | None, File()] = None,
+    request: Request,
 ) -> CodexSubmissionReceiptV1:
-    return submit_result(
-        workflow_id,
-        task_id,
-        submission,
-        file.file if file else None,
-        settings=settings,
-        events=runtime.event_repository,
-        recovery=runtime.provider_recovery.codex,
-    )
+    async with read_submission(request, runtime.event_repository, workflow_id, task_id) as payload:
+        return await run_in_threadpool(
+            submit_result,
+            workflow_id,
+            task_id,
+            *payload,
+            settings=settings,
+            events=runtime.event_repository,
+            recovery=runtime.provider_recovery.codex,
+        )

@@ -240,6 +240,7 @@ class BrandContinuationRepository:
                 )
                 .values(
                     status="queued" if requeue else "failed" if error_code else "completed",
+                    attempt_count=claim["attempt_count"] - int(requeue),
                     lease_token=None,
                     lease_until=0,
                     error_code=error_code,

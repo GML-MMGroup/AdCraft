@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -62,7 +61,6 @@ def set_node_executor(
             node_id,
             request.executor,
             confirm_provider_billing=request.confirm_provider_billing,
-            now=datetime.now(timezone.utc),
         )
     except V2PersistenceError as error:
         raise _persistence_http_error(error) from error

@@ -15,6 +15,7 @@ from app.persistence.agent_run_repository import (
     AgentRunRepository,
     AgentRunRepositoryError,
     AgentRunRecord,
+    can_resume_agent_failure,
 )
 from app.persistence.database import create_v2_database
 from app.persistence.provider_model_repository import ProviderModelRepository
@@ -23,7 +24,8 @@ from app.schemas.agent_operation_recovery import AgentOperationPolicyV2
 from app.schemas.agent_operation_contexts import PlanningAgentContext
 from app.schemas.agent_runtime import AgentName, AgentRunContext, AgentRunPolicy, AgentRunRequest
 from app.schemas.v2_structured_llm import V2StructuredLLMCallMetadata
-from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallGuard
+from app.services.agent_canvas_outside_calls import CodexExecutorActive
+from app.services.agent_request_admission import check_agent_request
 from app.services.llm_context_sanitizer import sanitize_context_for_llm_text
 from app.services.v2_high_risk_prompt_renderer import (
     V2HighRiskPromptRenderError,
@@ -215,6 +217,21 @@ class StructuredGenerationRuntime:
                 lease_owner_id=lease_owner_id,
                 lease_duration_seconds=lease_duration,
             )
+            if (
+                not created
+                and record.status == "failed"
+                and record.safe_error_code == "codex_executor_active"
+                and can_resume_agent_failure(record.safe_failure)
+            ):
+                record = repository.reopen_failed_run(
+                    record.run_id,
+                    expected_lease_generation=record.lease_generation,
+                    lease_owner_id=lease_owner_id,
+                    lease_duration_seconds=lease_duration,
+                    deadline_at=request.deadline_at,
+                )
+                request = request.model_copy(update={"run_id": record.run_id})
+                created = True
             lease_generation = record.lease_generation
             if not created:
                 replay = self._existing_run_result(spec, record)
@@ -254,19 +271,7 @@ class StructuredGenerationRuntime:
                             error,
                         )
 
-            # Legacy structured workflows use this runtime too. These operations
-            # belong to the canvas, including requests without a presentation.
-            compiling = request.operation == "compile_video_parameters"
-            if compiling or request.operation.startswith("brand_"):
-                model = request.model_ref
-                OutsideCallGuard(database).check(
-                    request.context.workflow_id,
-                    node_id=spec.trace_metadata.get("node_id") if compiling else None,
-                    require_node=compiling,
-                    operation=request.operation,
-                    provider=model.partition(":")[0] if model and ":" in model else None,
-                    model_id=model,
-                )
+            check_agent_request(database, record, preflight=True)
             if on_presentation is None:
                 outcome = self._agent_runtime_client.run(request, on_event=persist_event)
             else:
@@ -328,6 +333,8 @@ class StructuredGenerationRuntime:
                 lease_generation,
                 error,
             )
+            if isinstance(error, PiAgentRuntimeError) and error.code == "codex_executor_active":
+                raise CodexExecutorActive() from error
             if isinstance(error, QualityValidationError):
                 normalized = V2StructuredLLMError(
                     "structured_output_quality_failed",
@@ -456,7 +463,20 @@ class StructuredGenerationRuntime:
                 lease_owner_id=lease_owner_id,
                 lease_generation=lease_generation,
                 status="failed",
-                terminal_result={"code": code, "message": "Agent runtime failed."},
+                terminal_result={
+                    "code": code,
+                    "message": "Agent runtime failed.",
+                    **(
+                        {
+                            "audit": {
+                                "failure_boundary": "operation_preparation",
+                                "model_submission_count": 0,
+                            }
+                        }
+                        if code == "codex_executor_active"
+                        else {}
+                    ),
+                },
                 safe_error_code=code,
             )
         except Exception:
@@ -720,6 +740,11 @@ def _agent_run_request(spec: StructuredGenerationSpec[Any]) -> AgentRunRequest:
             "stage_name": spec.stage_name,
             "contract_name": spec.contract_name,
             "workflow_id": workflow_id,
+            **(
+                {"invocation_scope": {"node_id": spec.trace_metadata.get("node_id")}}
+                if operation == "compile_video_parameters"
+                else {}
+            ),
             **({"tool_mode": spec.tool_mode} if spec.tool_mode != "default" else {}),
             **(
                 {"expected_target_revision": int(expected_target_revision)}

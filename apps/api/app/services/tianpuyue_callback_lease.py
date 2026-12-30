@@ -12,6 +12,7 @@ from filelock import FileLock, Timeout
 import httpx
 from pydantic import ValidationError
 
+from app.services.agent_canvas_media_transport import send_httpx
 from app.schemas.tianpuyue_callback_lease import (
     TianpuyueCallbackLease,
     WebhookSiteTokenResponse,
@@ -127,19 +128,22 @@ class TianpuyueCallbackLeaseService:
                 "Accept": "application/json",
                 "Content-Type": "application/json",
             }
-            if self._client is not None:
-                response = self._client.post(
+
+            def acquire(client: httpx.Client) -> httpx.Response:
+                return send_httpx(
+                    client,
+                    "POST",
                     _TOKEN_ENDPOINT,
+                    operation="callback_lease",
                     json=body,
                     headers=headers,
                 )
+
+            if self._client is not None:
+                response = acquire(self._client)
             else:
                 with httpx.Client(timeout=self._timeout_seconds) as client:
-                    response = client.post(
-                        _TOKEN_ENDPOINT,
-                        json=body,
-                        headers=headers,
-                    )
+                    response = acquire(client)
             if response.status_code >= 400:
                 raise TianpuyueCallbackLeaseError()
             token = WebhookSiteTokenResponse.model_validate(response.json())

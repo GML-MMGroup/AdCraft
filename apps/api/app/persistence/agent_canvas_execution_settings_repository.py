@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy import insert, select, update
+from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
-from app.persistence.models import AgentCanvasExecutionSettingsRow, WorkflowRow
+from app.persistence.models import (
+    AgentCanvasExecutionSettingsRow,
+    AgentCanvasNodeExecutorRow,
+    AgentCanvasNodeRow,
+    WorkflowRow,
+)
 from app.schemas.agent_canvas_execution_settings import (
     AgentExecutionSettingsV2,
     GenerationExecutorV1,
@@ -35,6 +42,7 @@ class AgentCanvasExecutionSettingsRepository:
     def get(self, workflow_id: str) -> AgentExecutionSettingsV2 | None:
         try:
             with self._database.engine.connect() as connection:
+                connection.exec_driver_sql("BEGIN")
                 row = (
                     connection.execute(
                         select(AgentCanvasExecutionSettingsRow).where(
@@ -44,9 +52,9 @@ class AgentCanvasExecutionSettingsRepository:
                     .mappings()
                     .one_or_none()
                 )
+                return _settings(connection, row) if row is not None else None
         except SQLAlchemyError as error:
             raise _unavailable_error() from error
-        return _settings(row) if row is not None else None
 
     def is_structured_workflow(self, workflow_id: str) -> bool:
         """Return whether the identifier belongs to a non-Agent-Canvas workflow."""
@@ -106,15 +114,15 @@ class AgentCanvasExecutionSettingsRepository:
         generation_executor: GenerationExecutorV1 | None = None,
         confirm_provider_billing: bool = False,
         expected_revision: int,
-        now: datetime,
+        clock: Callable[[], datetime],
     ) -> AgentExecutionSettingsV2:
         """Change the given fields; omitted fields keep their stored value."""
 
-        timestamp = _iso(now)
         try:
             with self._database.engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
+                    timestamp = _iso(clock())
                     current = (
                         connection.execute(
                             select(AgentCanvasExecutionSettingsRow).where(
@@ -148,7 +156,7 @@ class AgentCanvasExecutionSettingsRepository:
                             stage="agent_canvas_execution_settings",
                         )
                     next_revision = current_revision + 1
-                    result = connection.execute(
+                    statement = (
                         update(AgentCanvasExecutionSettingsRow)
                         .where(
                             AgentCanvasExecutionSettingsRow.workflow_id == workflow_id,
@@ -160,8 +168,10 @@ class AgentCanvasExecutionSettingsRepository:
                             revision=next_revision,
                             updated_at=timestamp,
                         )
+                        .returning(AgentCanvasExecutionSettingsRow)
                     )
-                    if result.rowcount != 1:
+                    row = connection.execute(statement).mappings().one_or_none()
+                    if row is None:
                         raise _revision_conflict(current_revision)
                     self._events.append_in_transaction(
                         connection,
@@ -177,7 +187,9 @@ class AgentCanvasExecutionSettingsRepository:
                             },
                         ),
                     )
+                    updated = _settings(connection, row)
                     connection.commit()
+                    return updated
                 except BaseException:
                     connection.rollback()
                     raise
@@ -185,14 +197,19 @@ class AgentCanvasExecutionSettingsRepository:
             raise
         except SQLAlchemyError as error:
             raise _unavailable_error() from error
-        updated = self.get(workflow_id)
-        if updated is None:
-            raise _unavailable_error()
-        return updated
 
 
-def _settings(row: object) -> AgentExecutionSettingsV2:
-    return AgentExecutionSettingsV2.model_validate(row)
+def _settings(connection: Connection, row: RowMapping) -> AgentExecutionSettingsV2:
+    choice = AgentCanvasNodeExecutorRow
+    node = AgentCanvasNodeRow
+    # A deleted node keeps its override for restore but cannot dispatch while absent.
+    pinned = connection.scalars(
+        select(choice.node_id)
+        .join(node, (node.node_id == choice.node_id) & (node.workflow_id == choice.workflow_id))
+        .where(choice.workflow_id == row["workflow_id"], choice.executor == "provider")
+        .order_by(choice.node_id)
+    )
+    return AgentExecutionSettingsV2.model_validate({**row, "provider_node_ids": tuple(pinned)})
 
 
 def _utc(value: datetime) -> datetime:

@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.schemas.agent_canvas import CanvasNodeErrorV2
+from app.schemas.agent_canvas_execution_settings import GenerationExecutorV1
 from app.schemas.agent_canvas_guided_authoring_policy import (
     GuidedMediaResultEvidenceV2,
     GuidedMediaResultPublicationContextV1,
@@ -59,6 +60,7 @@ class CanvasExecutionStartCommandV2(_AuthorityModel):
     idempotency_key: str = Field(min_length=1, max_length=320)
     request_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     member_intents: tuple[CanvasExecutionMemberIntentV2, ...]
+    require_executor: GenerationExecutorV1 | None = None
     created_at: datetime
 
     @model_validator(mode="after")

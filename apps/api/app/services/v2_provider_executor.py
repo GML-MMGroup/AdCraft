@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 
 from app.core.config import Settings, get_settings
 from app.persistence.database import create_v2_database
+from app.services.agent_canvas_media_transport import canvas_media
 from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallGuard
 from app.schemas.workflow_v2 import (
     V2GenerationPlan,
@@ -841,23 +842,19 @@ class V2ProviderExecutor:
             adaptation,
         )
 
-    def _check_canvas_submission(
+    def _canvas_submission(
         self,
         workflow_id: str,
         media_type: WorkflowMediaTypeV2,
         payload: Mapping[str, Any],
-        *,
-        preflight: bool = False,
-    ) -> None:
-        self._outside_calls.check(
+    ):
+        return canvas_media(
+            self._outside_calls,
             workflow_id,
             node_id=payload.get("node_id"),
-            require_node=True,
             kind=media_type,
-            operation="generate",
             provider=payload.get("provider_id"),
             model_id=payload.get("model_ref") or payload.get("provider_model_id"),
-            preflight=preflight,
         )
 
     def execute_minimal(
@@ -934,8 +931,8 @@ class V2ProviderExecutor:
                             image_request[field] = value.strip()
                     if provider_payload.get("omit_sequential_image_generation") is True:
                         image_request["omit_sequential_image_generation"] = True
-                    self._check_canvas_submission(workflow_id, media_type, provider_payload)
-                    output = provider.generate_v2_canonical_image(image_request, workflow_id)
+                    with self._canvas_submission(workflow_id, media_type, provider_payload):
+                        output = provider.generate_v2_canonical_image(image_request, workflow_id)
                 elif media_type == "video":
                     provider = self._media_provider()
                     duration = int(provider_payload.get("duration_seconds") or 5)
@@ -953,15 +950,17 @@ class V2ProviderExecutor:
                             provider_payload.get("resolution")
                             or self._settings.video_generation_resolution
                         )
-                        self._check_canvas_submission(workflow_id, media_type, provider_payload)
-                        response = provider.submit_seedance_segment_task(  # type: ignore[attr-defined]
-                            segment,
-                            VolcengineSeedanceAdapter(
-                                replace(self._settings, video_generation_model=provider_model_id)
-                            ),
-                            ratio,
-                            resolution,
-                        )
+                        with self._canvas_submission(workflow_id, media_type, provider_payload):
+                            response = provider.submit_seedance_segment_task(  # type: ignore[attr-defined]
+                                segment,
+                                VolcengineSeedanceAdapter(
+                                    replace(
+                                        self._settings, video_generation_model=provider_model_id
+                                    )
+                                ),
+                                ratio,
+                                resolution,
+                            )
                         output = {
                             "provider": "volcengine-seedance-agent-canvas",
                             "model": provider_model_id,
@@ -974,17 +973,17 @@ class V2ProviderExecutor:
                             ],
                         }
                     else:
-                        self._check_canvas_submission(workflow_id, media_type, provider_payload)
-                        output = provider.generate_storyboard_video(
-                            {
-                                **provider_payload,
-                                "provider_prompt": prompt,
-                                "duration_seconds": duration,
-                                "input_assets": reference_assets,
-                                "segments": [segment],
-                            },
-                            workflow_id,
-                        )
+                        with self._canvas_submission(workflow_id, media_type, provider_payload):
+                            output = provider.generate_storyboard_video(
+                                {
+                                    **provider_payload,
+                                    "provider_prompt": prompt,
+                                    "duration_seconds": duration,
+                                    "input_assets": reference_assets,
+                                    "segments": [segment],
+                                },
+                                workflow_id,
+                            )
                 elif media_type == "audio":
                     audio_payload = {
                         **provider_payload,
@@ -998,18 +997,8 @@ class V2ProviderExecutor:
                         and provider_model_id.strip()
                     ):
                         audio_payload["model"] = provider_model_id.strip()
-                    # Automatic callback setup may itself need the network. Resolve
-                    # the executor again when the adapter is ready to submit.
-                    self._check_canvas_submission(
-                        workflow_id, media_type, provider_payload, preflight=True
-                    )
-                    output = self._generate_bgm_audio(
-                        audio_payload,
-                        workflow_id,
-                        before_submit=lambda: self._check_canvas_submission(
-                            workflow_id, media_type, provider_payload
-                        ),
-                    )
+                    with self._canvas_submission(workflow_id, media_type, provider_payload):
+                        output = self._generate_bgm_audio(audio_payload, workflow_id)
                 else:
                     return V2ProviderResult(
                         status="failed",
@@ -1175,16 +1164,15 @@ class V2ProviderExecutor:
                 )
             submitted_audit = mark_seedance_grounding_submitted(serialized_audit)
             provider_payload = {"seedance_input_manifest": submitted_audit.model_dump(mode="json")}
-            self._outside_calls.check(
+            with canvas_media(
+                self._outside_calls,
                 workflow_id,
                 node_id=node_id,
-                require_node=True,
                 kind="video",
-                operation="generate",
                 provider="volcengine_ark",
                 model_id=manifest.model_id,
-            )
-            response = submit_manifest(manifest, adapter)
+            ):
+                response = submit_manifest(manifest, adapter)
             task_id = _video_generation_task_id_from_response(response)
             output = {
                 "provider": "volcengine-seedance-agent-canvas",
@@ -1449,8 +1437,8 @@ class V2ProviderExecutor:
                 request,
                 _native_resolution_from_payload(provider_payload),
             )
-            self._check_canvas_submission(workflow_id, media_type, provider_payload)
-            submission = adapter.submit(compiled)
+            with self._canvas_submission(workflow_id, media_type, provider_payload):
+                submission = adapter.submit(compiled)
             if adapter.active_profile.supports_remote_task_lookup:
                 return _native_waiting_result(
                     media_type=media_type,
@@ -2475,8 +2463,6 @@ class V2ProviderExecutor:
         self,
         bgm_plan: dict[str, Any],
         workflow_id: str,
-        *,
-        before_submit: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         if self._uses_default_provider_factory:
             resolved_provider_id = _resolved_bgm_provider_id(bgm_plan)
@@ -2489,7 +2475,7 @@ class V2ProviderExecutor:
                 if resolved_provider_id is not None
                 else build_bgm_provider_adapter(self._settings, self._data_dir)
             )
-            asset = adapter.generate_bgm_audio(bgm_plan, workflow_id, before_submit=before_submit)
+            asset = adapter.generate_bgm_audio(bgm_plan, workflow_id)
             return {
                 "provider": asset.get("provider") or self._settings.bgm_provider,
                 "model": asset.get("model") or self._settings.bgm_model,
@@ -2503,8 +2489,6 @@ class V2ProviderExecutor:
             raise MediaConfigurationError(
                 "Real BGM provider does not implement generate_bgm_audio."
             )
-        if before_submit is not None:
-            before_submit()
         return provider.generate_bgm_audio(bgm_plan, workflow_id)  # type: ignore[attr-defined]
 
     def _retrieve_bgm_audio_task(self, task: V2ProviderTask) -> dict[str, Any]:

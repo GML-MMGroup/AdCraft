@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from urllib import request as urllib_request
 from uuid import uuid4
 
 from app.core.config import Settings
+from app.services.agent_canvas_media_transport import send_prepared
 from app.schemas.seedance_inputs import SeedanceInputManifestV1
 from app.tools.media_provider_protocol import MediaConfigurationError
 from app.tools.seedance_adapter import (
@@ -646,6 +648,7 @@ class RealMediaProvider:
         with ThreadPoolExecutor(max_workers=min(3, max(len(segments), 1))) as executor:
             futures = [
                 executor.submit(
+                    copy_context().run,
                     self._submit_storyboard_video_segment,
                     segment,
                     adapter,
@@ -779,8 +782,10 @@ class RealMediaProvider:
             method="POST",
         )
         try:
-            with urllib_request.urlopen(
-                request, timeout=self._settings.image_generation_timeout_seconds
+            with send_prepared(
+                urllib_request.urlopen,
+                request,
+                timeout=self._settings.image_generation_timeout_seconds,
             ) as response:
                 response_body = response.read().decode("utf-8")
         except urllib_error.HTTPError as exc:
@@ -1083,7 +1088,7 @@ class RealMediaProvider:
             method="POST",
         )
         try:
-            with urllib_request.urlopen(request, timeout=120) as response:
+            with send_prepared(urllib_request.urlopen, request, timeout=120) as response:
                 response_body = response.read().decode("utf-8")
         except urllib_error.HTTPError as exc:
             raise _media_api_error(

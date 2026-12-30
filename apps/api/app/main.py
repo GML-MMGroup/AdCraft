@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 import logging
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from app.api.local_origin import LocalOriginMiddleware
 from app.api.protected_media import ProtectedMediaFiles
 
 from app.api.v1.router import api_router as api_v1_router
@@ -19,6 +19,7 @@ from app.api.v2.endpoints.agent_canvas import (
     recover_agent_canvas_turns,
 )
 from app.core.config import Settings, get_settings
+from app.core.failure_summary import failure_summary
 from app.persistence.errors import V2PersistenceError
 from app.schemas.v2_persistence import PersistenceBootstrapFailure
 from app.services.persistence_bootstrap import PersistenceBootstrapService
@@ -58,12 +59,7 @@ def create_app(
         application.state.agent_model_trace_session = trace_session
 
     application.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["ETag"],
+        LocalOriginMiddleware, allowed_origins=resolved_settings.local_settings_allowed_origins
     )
 
     if settings is not None:
@@ -210,11 +206,13 @@ def _lifespan(
 
 async def _poll_project_deletion_cleanup(settings: Settings, stop: asyncio.Event) -> None:
     """Retry durable deletion cleanup after restart or transient filesystem errors."""
+    from app.services.agent_request_admission import drop_abandoned_remakes
     from app.services.project_permanent_deletion import ProjectPermanentDeletionService
 
     def recover() -> None:
         database = create_v2_database(settings.media_data_dir)
         try:
+            drop_abandoned_remakes(database)
             ProjectPermanentDeletionService(database, settings.media_data_dir).recover_pending()
         finally:
             database.dispose()
@@ -222,8 +220,8 @@ async def _poll_project_deletion_cleanup(settings: Settings, stop: asyncio.Event
     while not stop.is_set():
         try:
             await asyncio.to_thread(recover)
-        except Exception:
-            logger.exception("Project deletion cleanup recovery failed.")
+        except Exception as error:
+            logger.error("Project deletion cleanup recovery failed: %s", failure_summary(error))
         try:
             await asyncio.wait_for(stop.wait(), timeout=30)
         except asyncio.TimeoutError:
@@ -256,8 +254,8 @@ async def _poll_brand_continuations(
             pass
         try:
             await asyncio.to_thread(recover, settings_provider() if settings_provider else settings)
-        except Exception:
-            logger.exception("Brand continuation recovery cycle failed.")
+        except Exception as error:
+            logger.error("Brand continuation recovery cycle failed: %s", failure_summary(error))
 
 
 def _recover_agent_canvas_chat_turns(
@@ -327,8 +325,10 @@ async def _poll_agent_canvas_continuations(
                     cycle_settings,
                     runtime_factory=runtime_factory,
                 )
-        except Exception:  # noqa: BLE001 - later poll cycles must remain available.
-            logger.exception("Agent Canvas continuation polling cycle failed.")
+        except Exception as error:  # noqa: BLE001 - later poll cycles must remain available.
+            logger.error(
+                "Agent Canvas continuation polling cycle failed: %s", failure_summary(error)
+            )
 
 
 def _recover_agent_canvas_continuations(
@@ -351,16 +351,10 @@ def _recover_agent_canvas_continuations(
             try:
                 recovery.result()
             except BaseException as error:  # noqa: BLE001 - later slots must remain available.
-                if isinstance(error, Exception):
-                    logger.error(
-                        "Agent Canvas prompt-preparation recovery slot failed.",
-                        exc_info=(type(error), error, error.__traceback__),
-                    )
-                else:
-                    logger.error(
-                        "Agent Canvas prompt-preparation recovery slot failed: %s",
-                        error,
-                    )
+                logger.error(
+                    "Agent Canvas prompt-preparation recovery slot failed: %s",
+                    failure_summary(error),
+                )
 
     runtime = (runtime_factory or create_agent_canvas_runtime)(settings)
     try:
@@ -408,8 +402,11 @@ async def _poll_agent_canvas_guided_media_resumes(
                     cycle_settings,
                     runtime_factory=runtime_factory,
                 )
-        except Exception:  # noqa: BLE001 - later poll cycles must remain available.
-            logger.exception("Agent Canvas guided media resume polling cycle failed.")
+        except Exception as error:  # noqa: BLE001 - later poll cycles must remain available.
+            logger.error(
+                "Agent Canvas guided media resume polling cycle failed: %s",
+                failure_summary(error),
+            )
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
         except asyncio.TimeoutError:
@@ -452,8 +449,8 @@ async def _poll_agent_canvas_provider_tasks(
                     cycle_settings,
                     runtime_factory=runtime_factory,
                 )
-        except Exception:  # noqa: BLE001 - later poll cycles must remain available.
-            logger.exception("Agent Canvas provider polling cycle failed.")
+        except Exception as error:  # noqa: BLE001 - later poll cycles must remain available.
+            logger.error("Agent Canvas provider polling cycle failed: %s", failure_summary(error))
 
 
 def _recover_agent_canvas_provider_tasks(
@@ -496,8 +493,10 @@ async def _poll_agent_canvas_default_exports(
         cycle_settings = settings_provider() if settings_provider else settings
         try:
             await asyncio.to_thread(recover, cycle_settings)
-        except Exception:
-            logger.exception("Automatic default Editing export polling failed.")
+        except Exception as error:
+            logger.error(
+                "Automatic default Editing export polling failed: %s", failure_summary(error)
+            )
         try:
             await asyncio.wait_for(
                 stop.wait(), timeout=max(1, cycle_settings.v2_provider_task_poll_interval_seconds)
