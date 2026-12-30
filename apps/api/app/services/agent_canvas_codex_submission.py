@@ -62,27 +62,37 @@ def _submission(raw: dict) -> CodexTaskSubmissionV1:
         ) from error
 
 
-def _receipt(conn: Connection, row: RowMapping, *, replayed: bool) -> CodexSubmissionReceiptV1:
-    task, released = receipt_details(conn, row)
+def _receipt(
+    workflow_id: str,
+    task_id: str,
+    *,
+    events: EventRepository,
+    recovery: CodexResultRecovery,
+    replayed: bool,
+) -> CodexSubmissionReceiptV1:
+    recovery.finish(workflow_id, task_id)
+    with transaction(events.database, write=False) as conn:
+        row = get_row(conn, workflow_id, task_id)
+        if row["status"] not in {"publishing", "succeeded"}:
+            require_open(row)
+        task, released = receipt_details(conn, row)
     return CodexSubmissionReceiptV1(replayed=replayed, task=task, released_node_ids=released)
 
 
-def _check(
-    conn: Connection, row: RowMapping, raw: dict, checksum: str
-) -> CodexSubmissionReceiptV1 | None:
+def _already_accepted(row: RowMapping, raw: dict, checksum: str) -> bool:
     require_claim(row, raw.get("claim_id") or "")
     if row["result_digest"] and row["status"] in {"publishing", "succeeded"}:
         if row["result_digest"] != checksum:
             raise V2PersistenceError(
                 "codex_task_already_finished", "Another result was already accepted."
             )
-        return _receipt(conn, row, replayed=True)
+        return True
     require_open(row)
     if raw.get("input_version") != row["input_version"]:
         raise V2PersistenceError(
             "codex_input_version_mismatch", "The assignment version does not match."
         )
-    return None
+    return False
 
 
 def _duplicate_notice(
@@ -137,9 +147,9 @@ def submit_result(
     checksum = hashlib.sha256(data).hexdigest() if data is not None else digest(structured)
     if row["result_digest"]:
         with transaction(events.database, write=False) as conn:
-            replay = _check(conn, get_row(conn, workflow_id, task_id), raw, checksum)
-            if replay:
-                return replay
+            replayed = _already_accepted(get_row(conn, workflow_id, task_id), raw, checksum)
+        if replayed:
+            return _receipt(workflow_id, task_id, events=events, recovery=recovery, replayed=True)
     try:
         request = _submission(raw)
         facts, content, notices = validate_result(settings, task, request, data)
@@ -148,20 +158,21 @@ def submit_result(
             raise
         with transaction(events.database) as conn:
             current = get_row(conn, workflow_id, task_id)
-            replay = _check(conn, current, raw, checksum)
-            if replay:
-                return replay
-            now = datetime.now(timezone.utc)
-            mark_seen(conn, current["session_id"], now)
-            change_task(
-                conn,
-                events,
-                task_id,
-                now,
-                error_json=CodexTaskErrorV1(
-                    code=error.code, message=str(error), details=error.details, retryable=True
-                ).model_dump_json(),
-            )
+            replayed = _already_accepted(current, raw, checksum)
+            if not replayed:
+                now = datetime.now(timezone.utc)
+                mark_seen(conn, current["session_id"], now)
+                change_task(
+                    conn,
+                    events,
+                    task_id,
+                    now,
+                    error_json=CodexTaskErrorV1(
+                        code=error.code, message=str(error), details=error.details, retryable=True
+                    ).model_dump_json(),
+                )
+        if replayed:
+            return _receipt(workflow_id, task_id, events=events, recovery=recovery, replayed=True)
         raise
 
     path = handoff_path(settings.media_data_dir, task_id)
@@ -176,43 +187,37 @@ def submit_result(
         del data
         with transaction(events.database) as conn:
             current = get_row(conn, workflow_id, task_id)
-            replay = _check(conn, current, raw, checksum)
-            if replay:
-                return replay
-            require_current_output(conn, task)
-            now = datetime.now(timezone.utc)
-            mark_seen(conn, current["session_id"], now)
-            if facts:
-                notices += _duplicate_notice(conn, checksum, task.node_id)
-            result = CodexTaskResultV1(
-                execution=request.execution,
-                review_note=request.review_note,
-                submitted_at=now,
-                media=facts,
-                notices=notices,
-            )
-            change_task(
-                conn,
-                events,
-                task_id,
-                now,
-                status="publishing",
-                stage="submitting",
-                stage_note=None,
-                error_json=None,
-                result_digest=checksum,
-                result_json=result.model_dump_json(),
-            )
-            os.replace(temporary, path)
+            replayed = _already_accepted(current, raw, checksum)
+            if not replayed:
+                require_current_output(conn, task)
+                now = datetime.now(timezone.utc)
+                mark_seen(conn, current["session_id"], now)
+                if facts:
+                    notices += _duplicate_notice(conn, checksum, task.node_id)
+                result = CodexTaskResultV1(
+                    execution=request.execution,
+                    review_note=request.review_note,
+                    submitted_at=now,
+                    media=facts,
+                    notices=notices,
+                )
+                change_task(
+                    conn,
+                    events,
+                    task_id,
+                    now,
+                    status="publishing",
+                    stage="submitting",
+                    stage_note=None,
+                    error_json=None,
+                    result_digest=checksum,
+                    result_json=result.model_dump_json(),
+                )
+                os.replace(temporary, path)
     except V2PersistenceError as error:
         if error.code == "node_version_changed" and recovery.supersede(task, error):
             recovery.recover(workflow_id, task_id)
         raise
     finally:
         temporary.unlink(missing_ok=True)
-    recovery.recover(workflow_id, task_id)
-    with transaction(events.database, write=False) as conn:
-        accepted = get_row(conn, workflow_id, task_id)
-        if accepted["status"] not in {"publishing", "succeeded"}:
-            require_open(accepted)
-        return _receipt(conn, accepted, replayed=False)
+    return _receipt(workflow_id, task_id, events=events, recovery=recovery, replayed=replayed)

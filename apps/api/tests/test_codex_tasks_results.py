@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import subprocess
-from threading import Barrier
+from threading import Barrier, Event, Timer
 
 from fastapi.testclient import TestClient
 import pytest
@@ -189,6 +189,32 @@ def test_active_run_redo_only_replaces_one_asset_and_restart_keeps_redo(canvas):
     assert canvas.tasks() == [untouched]
 
 
+def test_a_repeat_during_publication_waits_for_the_same_receipt(canvas, monkeypatch):
+    node = canvas.add("image")
+    canvas.run(node)
+    claim = canvas.claim(canvas.tasks()[0])
+    png = _picture(canvas)
+    publishing, release = Event(), Event()
+    commit = AgentCanvasExecutionResultCommitService.commit
+
+    def slow_commit(self, command):
+        publishing.set()
+        assert release.wait(timeout=15)
+        return commit(self, command)
+
+    monkeypatch.setattr(AgentCanvasExecutionResultCommitService, "commit", slow_commit)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(canvas.submit, claim, png)
+        assert publishing.wait(timeout=15)
+        Timer(0.5, release.set).start()
+        repeated = canvas.submit(claim, png).json()
+        original = first.result().json()
+    assert original["task"]["status"] == "succeeded" and not original["replayed"]
+    assert original["task"]["result"]["version_id"]
+    assert repeated == {**original, "replayed": True}
+    assert len(_versions(canvas)) == 1
+
+
 def test_parallel_retries_and_restart_store_one_version_and_reject_conflicts(canvas):
     node = canvas.add("image")
     canvas.run(node)
@@ -207,6 +233,7 @@ def test_parallel_retries_and_restart_store_one_version_and_reject_conflicts(can
     assert sorted(r["replayed"] for r in receipts) == [False, True]
     original = next(r for r in receipts if not r["replayed"])
     assert original["task"]["status"] == "succeeded"
+    assert {**original, "replayed": True} in receipts
     rows = _versions(canvas)
     assert len(rows) == 1
     workflows = canvas.runtime.workflows

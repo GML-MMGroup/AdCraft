@@ -9,6 +9,7 @@ import json
 import logging
 from pathlib import Path
 import re
+from time import monotonic, sleep
 
 from sqlalchemy import select
 
@@ -25,6 +26,7 @@ from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
     AgentCanvasCodexTaskRow as Task,
     AgentCanvasExecutionMemberRow as Member,
+    AgentCanvasNodeLeaseRow as Lease,
 )
 from app.schemas.agent_canvas import CanvasNodeErrorV2, CanvasNodeV2, ResolvedNodeInputManifestV2
 from app.schemas.agent_canvas_ad_media import CompiledProviderPromptV2
@@ -55,6 +57,7 @@ _SUFFIX = {
     "image/jpeg": "jpg",
 }
 _PENDING = ("publishing", "failed", "blocked", "cancelled", "superseded")
+_PUBLICATION_WAIT_SECONDS = 10
 
 
 def handoff_path(data_dir: Path, task_id: str) -> Path:
@@ -91,6 +94,33 @@ class CodexResultRecovery:
         return tuple(
             task_id for workflow_id, task_id in pending if self.recover(workflow_id, task_id)
         )
+
+    def finish(self, workflow_id: str, task_id: str) -> None:
+        """Publish an accepted result, or wait while a parallel request does it.
+
+        Whoever holds the lease publishes. A failed publication releases it, and the
+        next background cycle or a repeated submission continues from the handoff.
+        """
+        deadline = monotonic() + _PUBLICATION_WAIT_SECONDS
+        while not self.recover(workflow_id, task_id):
+            with transaction(self.runtime.database, write=False) as conn:
+                row = get_row(conn, workflow_id, task_id)
+                expires = conn.scalar(
+                    select(Lease.expires_at).where(
+                        Lease.execution_id == row["execution_id"],
+                        Lease.node_id == row["node_id"],
+                        Lease.owner_id == publication_owner(task_id),
+                        Lease.state == "claimed",
+                    )
+                )
+            if (
+                row["status"] != "publishing"
+                or not expires
+                or datetime.fromisoformat(expires) <= datetime.now(timezone.utc)
+                or monotonic() >= deadline
+            ):
+                return
+            sleep(0.05)
 
     def recover(self, workflow_id: str, task_id: str) -> bool:
         with transaction(self.runtime.database, write=False) as conn:
