@@ -1127,6 +1127,17 @@
   "CodexPlanRequestV1": {
    "additionalProperties": false,
    "properties": {
+    "agent": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskAgentV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
     "aspect_ratio": {
      "anyOf": [
       {
@@ -1446,6 +1457,16 @@
      "title": "Project Name",
      "type": "string"
     },
+    "provider_node_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Provider Node Ids",
+     "type": "array"
+    },
     "queued_count": {
      "default": 0,
      "minimum": 0,
@@ -1607,6 +1628,20 @@
      "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
      "title": "Session Id",
      "type": "string"
+    },
+    "workflow_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Workflow Id"
     }
    },
    "required": [
@@ -1702,6 +1737,20 @@
      "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
      "title": "Session Id",
      "type": "string"
+    },
+    "workflow_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Workflow Id"
     }
    },
    "required": [
@@ -1954,6 +2003,11 @@
     "agent": {
      "$ref": "#/$defs/CodexTaskAgentV1"
     },
+    "own_file": {
+     "default": false,
+     "title": "Own File",
+     "type": "boolean"
+    },
     "session_id": {
      "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
      "title": "Session Id",
@@ -2021,6 +2075,11 @@
      "format": "date-time",
      "title": "Expires At",
      "type": "string"
+    },
+    "own_file": {
+     "default": false,
+     "title": "Own File",
+     "type": "boolean"
     },
     "session_id": {
      "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
@@ -2600,6 +2659,17 @@
      "default": null,
      "title": "Asset Id"
     },
+    "contains_version_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "maxItems": 8,
+     "title": "Contains Version Ids",
+     "type": "array"
+    },
     "execution": {
      "$ref": "#/$defs/CodexTaskExecutionV1"
     },
@@ -2731,6 +2801,17 @@
      "minLength": 1,
      "title": "Claim Id",
      "type": "string"
+    },
+    "contains_version_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "maxItems": 8,
+     "title": "Contains Version Ids",
+     "type": "array"
     },
     "execution": {
      "$ref": "#/$defs/CodexTaskExecutionV1"
@@ -3111,6 +3192,11 @@
       }
      ],
      "default": null
+    },
+    "exporting": {
+     "default": false,
+     "title": "Exporting",
+     "type": "boolean"
     },
     "missing_shot_numbers": {
      "default": [],
@@ -3781,6 +3867,16 @@
      ],
      "default": null,
      "title": "Asset Id"
+    },
+    "contains_version_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Contains Version Ids",
+     "type": "array"
     },
     "content_url": {
      "anyOf": [

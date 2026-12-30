@@ -116,6 +116,8 @@ class CodexAgentModelV1(_CodexModel):
 
 class CodexSessionReportV1(_CodexModel):
     session_id: SessionId
+    # The project this conversation takes over. Later reports can name further projects.
+    workflow_id: Identifier | None = None
     label: str | None = Field(default=None, max_length=120)
     client_version: str | None = Field(default=None, max_length=80)
     abilities: dict[CodexAbilityNameV1, CodexAbilityV1]
@@ -256,6 +258,8 @@ class CodexTaskClaimV1(_CodexModel):
     expires_at: datetime
     expired: bool
     count: int = Field(ge=1)
+    # The result will be a file of the user, so no generator is needed.
+    own_file: bool = False
 
 
 class CodexMediaFactsV1(_CodexModel):
@@ -286,6 +290,8 @@ class CodexTaskResultV1(_CodexModel):
     version_no: int | None = Field(default=None, ge=1)
     text_version_id: str | None = Field(default=None, max_length=160)
     media: CodexMediaFactsV1 | None = None
+    # Sound versions that can be heard in this file, such as the voice in a mix.
+    contains_version_ids: tuple[Identifier, ...] = Field(default=(), max_length=8)
     # Accepted differences, such as another pixel size than the preferred one.
     notices: tuple[CodexTaskErrorV1, ...] = ()
     submitted_at: datetime
@@ -341,6 +347,8 @@ class CodexTaskClaimRequestV1(_CodexModel):
     agent: CodexTaskAgentV1
     # Needed only while another conversation still holds a valid claim.
     take_over: bool = False
+    # The user hands in a file of their own: only the ability to return files is needed.
+    own_file: bool = False
 
 
 class CodexTaskClaimResultV1(_CodexModel):
@@ -384,6 +392,8 @@ class CodexTaskSubmissionV1(_CodexModel):
     file_sha256: Sha256 | None = None
     text: str | None = Field(default=None, max_length=CODEX_MAX_TEXT_CHARACTERS)
     structured_content: dict[str, JsonValue] | None = None
+    # Ready sound versions of the same project that can be heard in this file.
+    contains_version_ids: tuple[Identifier, ...] = Field(default=(), max_length=8)
 
 
 class CodexSubmissionReceiptV1(_CodexModel):
@@ -415,6 +425,7 @@ class CodexProjectStateV1(_CodexModel):
     workflow_id: Identifier
     project_name: str = Field(min_length=1, max_length=400)
     generation_executor: GenerationExecutorV1
+    provider_node_ids: tuple[Identifier, ...] = ()
     connection: CodexConnectionV1
     nodes: tuple[CodexNodeStateV1, ...] = ()
     counts: dict[CodexTaskStatusV1, int] = Field(default_factory=dict)
@@ -613,6 +624,8 @@ class CodexPlanRequestV1(_CodexModel):
     target_seconds: float | None = Field(default=None, gt=0, le=600)
     aspect_ratio: str | None = Field(default=None, pattern=r"^\d{1,4}:\d{1,4}$")
     items: tuple[CodexPlanItemV1, ...] = Field(min_length=1, max_length=80)
+    # Who wrote the finished texts of this plan.
+    agent: CodexTaskAgentV1 | None = None
     # Without the user's consent, nodes that already have a result keep their request.
     replace_finished: bool = False
 
@@ -675,6 +688,7 @@ class NodeVersionV1(_CodexModel):
     execution: CodexTaskExecutionV1 | None = None
     review_note: str | None = Field(default=None, max_length=600)
     inputs: tuple[NodeVersionInputV1, ...] = ()
+    contains_version_ids: tuple[Identifier, ...] = ()
     task_id: str | None = Field(default=None, max_length=160)
     restored_from_version_id: str | None = Field(default=None, max_length=160)
 
@@ -787,6 +801,8 @@ class FilmCheckV1(_CodexModel):
     sound: FilmSoundV1
     problems: tuple[FilmProblemV1, ...] = ()
     export: FilmExportV1 | None = None
+    # An export of the present timeline is queued or running.
+    exporting: bool = False
 
 
 class FilmAssembleRequestV1(_CodexModel):

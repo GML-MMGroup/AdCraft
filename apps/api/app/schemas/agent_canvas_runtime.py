@@ -17,6 +17,7 @@ from app.schemas.agent_canvas import (
     RoleContractVersionV2,
 )
 from app.schemas.agent_canvas_video_parameters import VideoParameterNormalizationV2
+from app.schemas.agent_canvas_execution_settings import GenerationExecutorV1
 from app.schemas.agent_canvas_role_prompt_preparation import EditablePromptProjectionV1
 from app.schemas.agent_canvas_execution_mode import (
     CanvasExecutionModeV2,
@@ -206,6 +207,7 @@ class CanvasRunRequestV2(_RuntimeModel):
     retry_failed: bool = False
     source_action: str = Field(min_length=1, max_length=128)
     expected_node_revisions: dict[str, int] = Field(default_factory=dict)
+    require_executor: GenerationExecutorV1 | None = None
 
     @model_validator(mode="after")
     def validate_scope(self) -> "CanvasRunRequestV2":
