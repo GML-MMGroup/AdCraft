@@ -221,6 +221,17 @@ import {
   normalizePresentationStreamListResponseV1,
 } from "../features/agent-canvas/model/normalizers.ts";
 import {
+  type NodeExecutorChoiceV1,
+  normalizeCodexProjectBriefV1,
+  normalizeCodexProjectStateV1,
+  normalizeCodexTaskV1,
+  normalizeFilmAssembleResultV1,
+  normalizeFilmCheckV1,
+  normalizeNodeExecutorV1,
+  normalizeNodeVersionListV1,
+  normalizeNodeVersionRestoreResultV1,
+} from "../features/agent-canvas/codex/wire.ts";
+import {
   normalizeBrandJourneyStateV1,
   normalizeBrandCreativeMethods,
   normalizeBrandDecisionPanelV1,
@@ -487,6 +498,9 @@ export function v2AuthoringPreconditionTarget(path: string, method: string): V2P
   if (
     suffix === "/layout"
     || suffix === "/agent-settings"
+    || /^\/codex\/tasks\/[^/]+\/cancel$/.test(suffix)
+    || /^\/nodes\/[^/]+\/(?:executor|versions\/[^/]+\/restore)$/.test(suffix)
+    || suffix === "/film/assemble"
     || suffix === "/run"
     || suffix === "/chat-target"
     || suffix.startsWith("/chat/")
@@ -813,6 +827,82 @@ export const v2Api = {
       },
       normalizeAgentExecutionSettingsV2,
       { captureAuthoringEtag: false },
+    );
+  },
+
+  getCodexProject(workflowId: string, signal?: AbortSignal) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/codex`,
+      { signal },
+      normalizeCodexProjectStateV1,
+    );
+  },
+
+  getCodexBrief(workflowId: string, signal?: AbortSignal) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/codex/brief`,
+      { signal },
+      normalizeCodexProjectBriefV1,
+    );
+  },
+
+  getCodexTask(workflowId: string, taskId: string, signal?: AbortSignal) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/codex/tasks/${encodeURIComponent(taskId)}`,
+      { signal },
+      normalizeCodexTaskV1,
+    );
+  },
+
+  cancelCodexTask(workflowId: string, taskId: string) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/codex/tasks/${encodeURIComponent(taskId)}/cancel`,
+      { method: "POST" },
+      normalizeCodexTaskV1,
+    );
+  },
+
+  setNodeExecutor(workflowId: string, nodeId: string, executor: NodeExecutorChoiceV1, confirmed = false) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/executor`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ executor, confirm_provider_billing: confirmed || undefined }),
+      },
+      normalizeNodeExecutorV1,
+    );
+  },
+
+  getNodeVersions(workflowId: string, nodeId: string, signal?: AbortSignal) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/versions`,
+      { signal },
+      normalizeNodeVersionListV1,
+    );
+  },
+
+  restoreNodeVersion(workflowId: string, nodeId: string, versionId: string, expectedCurrentVersionId: string) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/versions/${encodeURIComponent(versionId)}/restore`,
+      { method: "POST", body: JSON.stringify({ expected_current_version_id: expectedCurrentVersionId }) },
+      normalizeNodeVersionRestoreResultV1,
+    );
+  },
+
+  getFilm(workflowId: string, editingNodeId?: string, signal?: AbortSignal) {
+    const query = editingNodeId ? `?editing_node_id=${encodeURIComponent(editingNodeId)}` : "";
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/film${query}`,
+      { signal },
+      normalizeFilmCheckV1,
+    );
+  },
+
+  assembleFilm(workflowId: string, editingNodeId: string) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/film/assemble`,
+      { method: "POST", body: JSON.stringify({ editing_node_id: editingNodeId, allow_incomplete: true }) },
+      normalizeFilmAssembleResultV1,
     );
   },
 

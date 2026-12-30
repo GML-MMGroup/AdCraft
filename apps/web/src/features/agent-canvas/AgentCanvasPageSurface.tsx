@@ -172,6 +172,14 @@ import {
 } from "./notifications/providerBalanceNoticeStore.ts";
 import { isGuidedSourceImage } from "./model/nodeExecutionMode.ts";
 import { useAgentCanvasRuntime } from "./runtime/useAgentCanvasRuntime.ts";
+import { AgentCanvasExecutionModeControl } from "./settings/AgentCanvasExecutionModeControl.tsx";
+import { useAgentCanvasExecutionSettings } from "./settings/useAgentCanvasExecutionSettings.ts";
+import { CodexStatusStrip } from "./codex/CodexStatusStrip.tsx";
+import { CodexCanvasContext } from "./codex/context.ts";
+import { FilmChecksContext, useFilmChecks } from "./editing/useFilmChecks.ts";
+import { useCodexProject } from "./codex/useCodexProject.ts";
+import { codexErrorMessage } from "./codex/errors.ts";
+import { setNodeExecutor } from "./codex/api.ts";
 import {
   releaseWorkflowRefreshNodeFromEvent,
   reserveWorkflowRefreshNodes,
@@ -230,7 +238,6 @@ export function AgentCanvasPage() {
   useEffect(() => {
     if (launchWorkflowId && session.state.workspaceHydrated) launchReady?.();
   }, [launchWorkflowId, session.state.workspaceHydrated, launchReady]);
-  const hasRunnableDraft = workflow ? hasPromptReadyDraft(workflow.nodes) : false;
   const {
     applyWorkflow,
     clearAuthoringError,
@@ -288,7 +295,18 @@ export function AgentCanvasPage() {
     mergePublishedAsset,
   ]);
   const live = useAgentCanvasRuntime(workflow, runtimeCallbacks, patchNode);
-  const providerModels = useAgentCanvasProviderModels(workflow, session.state.selectedNode);
+  const workflowId = workflow?.workflow_id ?? "";
+  const execution = useAgentCanvasExecutionSettings(workflowId, live.state.settingsRevision);
+  const settingsPending = execution.loading && !execution.settings;
+  const codex = useCodexProject(workflow, execution.settings?.generation_executor, live.state.codexEvent);
+  const { isCodex, usesCodex, refresh: refreshCodex } = codex;
+  const films = useFilmChecks(workflow, isCodex);
+  const selected = session.state.selectedNode;
+  const providerModels = useAgentCanvasProviderModels(workflow,
+    !settingsPending && selected && !usesCodex(selected.node_id) ? selected : null);
+  const hasRunnableDraft = workflow && hasPromptReadyDraft(
+    isCodex ? workflow.nodes.filter(node => usesCodex(node.node_id)) : workflow.nodes, usesCodex);
+  const language = locale.startsWith("zh") ? "zh" : "en";
   const {
     cancelRun,
     clearAutoRunNotice,
@@ -296,9 +314,14 @@ export function AgentCanvasPage() {
     refreshAssets,
     refreshWorkflow,
     runAll,
-    runNode,
+    runNode: submitNode,
     beginNodeRun,
   } = live.actions;
+  const runNode = useCallback(async (...args: Parameters<typeof submitNode>) => {
+    await submitNode(...args);
+    // A dependency queue has no task event until its inputs become ready.
+    if (usesCodex(args[0].node_id)) refreshCodex();
+  }, [submitNode, usesCodex, refreshCodex]);
   const [nodes, setNodes] = useNodesState<AgentCanvasFlowNode>([]);
   const references = useMemo(() => projectRemakeReferences(workflow), [workflow]);
   const renderedNodes = useMemo(() => references.cards.length
@@ -633,9 +656,10 @@ export function AgentCanvasPage() {
     const node = workflow?.nodes.find((candidate) => candidate.node_id === nodeId);
     if (node) void runNode(node, { retryFailed }).catch((error) => {
       reportProviderBalanceError(error);
-      setSurfaceError(error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Node run failed."));
+      setSurfaceError(usesCodex(nodeId) ? codexErrorMessage(error, language)
+        : error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Node run failed."));
     });
-  }, [runNode, t, workflow?.nodes]);
+  }, [language, runNode, t, usesCodex, workflow?.nodes]);
 
   const openEditing = useCallback((nodeId: string) => {
     setEditingNodeId(nodeId);
@@ -873,10 +897,12 @@ export function AgentCanvasPage() {
   }, [live.state.runtime, nodeCallbacks, session.state.selectedNodeId, workflow]);
   useLayoutEffect(() => {
     // Snapshots can arrive after a reconnect without the source materialization event.
-    const sourceIds = canonicalNodes.filter(node => isGuidedSourceImage(node.data.node)).map(node => node.id);
+    // A Codex plan has no guided chat receipt to release its new nodes.
+    const sourceIds = canonicalNodes.filter(node =>
+      isCodex || usesCodex(node.id) || isGuidedSourceImage(node.data.node)).map(node => node.id);
     releaseRevealNodeIds(sourceIds);
     syncRevealCanonicalNodeIds(canonicalNodes.map((node) => node.id));
-  }, [canonicalNodes, releaseRevealNodeIds, syncRevealCanonicalNodeIds]);
+  }, [canonicalNodes, isCodex, usesCodex, releaseRevealNodeIds, syncRevealCanonicalNodeIds]);
   const visibleCanonicalNodes = useMemo(() => {
     const nextNodes = canonicalNodes.filter((node) => visibleRevealNodeIds.has(node.id));
     const stableNodes = reuseCanvasArray(visibleCanonicalNodesRef.current, nextNodes);
@@ -1235,10 +1261,12 @@ export function AgentCanvasPage() {
     setSurfaceError(null);
     try {
       await cancelRun();
+      refreshCodex();
     } catch (error) {
-      setSurfaceError(error instanceof Error ? error.message : t("The run could not be cancelled."));
+      setSurfaceError(isCodex ? codexErrorMessage(error, language)
+        : error instanceof Error ? error.message : t("The run could not be cancelled."));
     }
-  }, [cancelRun]);
+  }, [cancelRun, isCodex, language, refreshCodex, t]);
 
   const canvasCenter = useCallback(() => {
     const bounds = pointerSpotlight.hostRef.current?.getBoundingClientRect();
@@ -1338,6 +1366,15 @@ export function AgentCanvasPage() {
     workflowId: workflow?.workflow_id,
     createSourceNode: createReadySourceNode,
   });
+  const { openPicker } = canvasMediaUpload;
+  const projectId = workflow?.project_id ?? "";
+  const projectName = savedProjects.find(project => project.project_id === projectId)?.name
+    || codex.state?.project_name || projectId;
+  const canvasContext = useMemo(() => ({
+    ...codex, projectId, projectName, workflowId, settingsPending,
+    reloadWorkflow: refreshWorkflow,
+    openClipPicker: (node: CanvasNodeV2) => openPicker(node.position, true),
+  }), [codex, openPicker, projectId, projectName, refreshWorkflow, settingsPending, workflowId]);
 
   const createConnectedNodeFromMenu = useCallback(async (
     nodeType: AgentCanvasVisibleNodeTypeV2,
@@ -1470,21 +1507,26 @@ export function AgentCanvasPage() {
     });
   }, [references.cards]);
 
+  // A conversation can deliver the first plan after the empty canvas has
+  // mounted. Let React Flow measure the new cards before fitting the view.
+  const awaitingPlanLayout = isCodex && (
+    !workflow?.nodes.length || renderedCanvasNodes.workflowId !== workflowId || !renderedCanvasNodes.ids.size
+  );
   const initializeFlow = useCallback((instance: ReactFlowInstance<AgentCanvasFlowNode, Edge>) => {
     flowRef.current = instance;
     edgeZoomControllerRef.current?.setZoom(instance.getViewport().zoom);
     previewPrefetchRef.current?.setViewport(instance.getViewport());
-    if (workflow) scheduleWorkflowViewportInstall(instance, workflow);
-  }, [scheduleWorkflowViewportInstall, workflow]);
+    if (workflow && !awaitingPlanLayout) scheduleWorkflowViewportInstall(instance, workflow);
+  }, [awaitingPlanLayout, scheduleWorkflowViewportInstall, workflow]);
 
   useEffect(() => {
-    if (!workflow) {
+    if (!workflow || awaitingPlanLayout) {
       installedViewportWorkflowIdRef.current = null;
       return;
     }
     const instance = flowRef.current;
     if (instance) scheduleWorkflowViewportInstall(instance, workflow);
-  }, [scheduleWorkflowViewportInstall, workflow]);
+  }, [awaitingPlanLayout, scheduleWorkflowViewportInstall, workflow]);
 
   useEffect(() => () => {
     if (viewportInstallFrameRef.current !== null) {
@@ -1529,10 +1571,16 @@ export function AgentCanvasPage() {
     && (openedWorkflow?.hadNodes || brandDecisions.journey.stage !== "brand-memory")
     && !window.matchMedia?.("(max-width: 900px)").matches;
   const chatCollapsed = chatPreference ?? !resumeBrandChat;
+  const contextNode = contextMenu?.kind === "node"
+    ? workflow.nodes.find(node => node.node_id === contextMenu.nodeId) : null;
 
   return (
+    <CodexCanvasContext.Provider value={canvasContext}>
+    <FilmChecksContext.Provider value={films}>
     <div className={`agent-canvas-page${chatCollapsed ? " is-chat-collapsed" : ""}${brandDecisions ? " is-brand-mode" : ""}`}>
+      <CodexStatusStrip />
       {(submittingRemake || searchParams.get("tool") === "video-remake") && (
+        !isCodex && !settingsPending &&
         <Suspense fallback={null}>
           <VideoRemakeDialog key={workflow.workflow_id} workflow={workflow} actions={session.actions}
             origin={() => canvasCenter() ?? { x: 180, y: 160 }}
@@ -1568,8 +1616,8 @@ export function AgentCanvasPage() {
             }} />
         </Suspense>
       )}
-      <ScenePromptFailureNoticeHost nodes={workflow.nodes} runtime={live.state.runtime}
-        onInspect={nodeId => { setSelectedNodeId(nodeId); focusCanvasNode(nodeId); }} />
+      {!isCodex && !settingsPending && <ScenePromptFailureNoticeHost nodes={workflow.nodes} runtime={live.state.runtime}
+        onInspect={nodeId => { setSelectedNodeId(nodeId); focusCanvasNode(nodeId); }} />}
       <aside className="workflow-rail" aria-label={t("Workspace tools")}>
         <PrimaryNavigation placement="workflow" clearGlass={false} assetsItem={
           <WorkflowAssetLibraryPreview key={workflow.workflow_id} onCreateNode={addLibraryNode} canvasDropPosition={canvasDropPosition} />
@@ -1600,7 +1648,7 @@ export function AgentCanvasPage() {
             aria-label={t("Remake")}
             title={t("Remake a video")}
             aria-haspopup="dialog"
-            disabled={submittingRemake}
+            disabled={submittingRemake || isCodex || settingsPending}
             onClick={() => {
               setAddMenu(null);
               openRemake(true);
@@ -1639,6 +1687,7 @@ export function AgentCanvasPage() {
           >
             <AssetsIcon /><span>{t("Project assets")}</span>
           </button>
+          <AgentCanvasExecutionModeControl execution={execution} />
           {running ? (
             <button
               type="button"
@@ -1652,15 +1701,16 @@ export function AgentCanvasPage() {
             <button
               type="button"
               className={hasRunnableDraft ? "agent-canvas-toolbar__run" : undefined}
-              aria-label={t("Run all draft nodes")}
-              title={t(hasRunnableDraft ? "Run all" : "No prompt-ready drafts")}
-              disabled={live.state.runPending || !hasRunnableDraft}
-              onClick={() => void runAll().catch((error) => {
+              aria-label={t(isCodex ? "Hand to Codex" : "Run all draft nodes")}
+              title={t(hasRunnableDraft ? isCodex ? "Hand to Codex" : "Run all" : "No prompt-ready drafts")}
+              disabled={settingsPending || live.state.runPending || !hasRunnableDraft}
+              onClick={() => void runAll(usesCodex, isCodex).then(refreshCodex).catch((error) => {
                 reportProviderBalanceError(error);
-                setSurfaceError(error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Run could not start."));
+                setSurfaceError(isCodex ? codexErrorMessage(error, language)
+                  : error instanceof Error ? canvasAuthoringErrorMessage(error) : t("Run could not start."));
               })}
             >
-              <PlayIcon /><span>{t("Run all")}</span>
+              <PlayIcon /><span>{t(isCodex ? "Hand to Codex" : "Run all")}</span>
             </button>
           )}
           {brandDecisions && (
@@ -1698,6 +1748,14 @@ export function AgentCanvasPage() {
         className={`agent-canvas-board${layoutPreview.active ? " is-layout-previewing" : ""}${canvasInteracting ? " is-interacting" : ""}`}
         onContextMenu={(event) => event.preventDefault()}
         onPointerDownCapture={() => { ignoreConnectionReleaseClickRef.current = false; }}
+        onKeyDownCapture={event => {
+          const target = event.target;
+          if (!(target instanceof HTMLElement) || !target.matches(".react-flow__node[data-id]")) return;
+          const id = target.dataset.id;
+          if (!id || (!isCodex && !usesCodex(id))) return;
+          if (event.key === "Enter" || event.key === " ") setSelectedNodeId(id);
+          if (event.key === "Escape") setSelectedNodeId(null);
+        }}
         onPointerMove={pointerSpotlight.onPointerMove}
         onPointerLeave={pointerSpotlight.onPointerLeave}
         onPointerCancel={(event) => {
@@ -1884,7 +1942,7 @@ export function AgentCanvasPage() {
           boardRef={pointerSpotlight.hostRef}
         />
 
-        {empty && (
+        {empty && !isCodex && (
           <CanvasTemplateShowcase
             onOpenChat={chatCollapsed ? () => setChatCollapsed(false) : undefined} />
         )}
@@ -2000,6 +2058,13 @@ export function AgentCanvasPage() {
             <AgentCanvasContextMenu
               menuPosition={contextMenu.menuPosition}
               onDeleteNode={() => deleteContextNode(contextMenu.nodeId)}
+              onUseCodex={contextNode && execution.settings && !usesCodex(contextNode.node_id)
+                && contextNode.execution_mode !== "source_only" && contextNode.node_type !== "editing" ? () => {
+                  setContextMenu(null);
+                  void setNodeExecutor(workflowId, contextNode.node_id, "codex")
+                    .then(codex.onExecutorChanged)
+                    .catch(error => setSurfaceError(codexErrorMessage(error, language)));
+                } : undefined}
               onClose={() => setContextMenu(null)}
               onRelocate={openCanvasContextMenu}
             />
@@ -2062,7 +2127,7 @@ export function AgentCanvasPage() {
           onBrandDecisionsRefresh={refreshBrandDecisions}
           onProjectsRefresh={refreshProjects}
           collapsed={chatCollapsed}
-          showCollapsedTrigger={!empty}
+          showCollapsedTrigger={!empty || isCodex}
           onCollapsedChange={setChatCollapsed}
           onViewNodes={revealAvailableCanvasNodes}
           renderedCanvasNodeIds={renderedCanvasNodes.workflowId === workflow.workflow_id
@@ -2070,5 +2135,7 @@ export function AgentCanvasPage() {
         />
       </Suspense>
     </div>
+    </FilmChecksContext.Provider>
+    </CodexCanvasContext.Provider>
   );
 }

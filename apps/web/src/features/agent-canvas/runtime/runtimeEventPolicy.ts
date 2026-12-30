@@ -7,6 +7,7 @@ export type AgentCanvasRuntimeRefreshPolicy = {
   refreshAssets: boolean;
   refreshChat: boolean;
   refreshSettings: boolean;
+  refreshCodex?: boolean;
   refreshDocuments: boolean;
   refreshDocumentId: string | null;
   refreshNodeId: string | null;
@@ -53,6 +54,7 @@ const TERMINAL_PUBLICATION_EVENTS = new Set([
 ]);
 
 const AUTHORING_EVENTS = new Set([
+  "codex_state_updated",
   "project_created",
   "project_updated",
   "project_trashed",
@@ -296,6 +298,7 @@ export function runtimeEventPolicy(
     refreshChat: CHAT_EVENTS.has(type) || GUIDED_CHAT_EVENTS.has(type) || documentEvent
       || (editing && type !== "editing_export_progress") || editingImported,
     refreshSettings: type === "agent_settings_updated",
+    ...(type === "codex_task_updated" || type === "codex_state_updated" ? { refreshCodex: true } : {}),
     refreshDocuments: documentEvent,
     refreshDocumentId: documentId,
     refreshNodeId: NODE_DETAIL_EVENTS.has(type) || terminalPublication || editingImported ? event.node_id : null,

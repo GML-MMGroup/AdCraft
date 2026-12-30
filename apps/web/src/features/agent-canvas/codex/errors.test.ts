@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { codexErrorMessage } from "./errors.ts";
+
+const contractCodes = [
+  "codex_session_not_found", "codex_task_not_found", "codex_ability_unchecked",
+  "codex_ability_missing", "codex_task_claimed", "codex_claim_lost", "codex_task_closed",
+  "codex_task_already_finished", "codex_input_version_mismatch", "codex_result_invalid",
+  "codex_executor_active", "provider_billing_confirmation_required", "film_shots_missing",
+  "node_version_not_found", "node_version_changed", "codex_plan_invalid",
+  "codex_permission_denied", "codex_quota_exhausted", "codex_model_unavailable",
+  "codex_content_refused", "codex_input_unusable", "codex_tool_error", "codex_other",
+  "image_size_differs", "aspect_ratio_mismatch",
+];
+
+describe("Codex error messages", () => {
+  it.each(contractCodes)("explains %s in both languages without exposing codes", code => {
+    const zh = codexErrorMessage({ code }, "zh");
+    const en = codexErrorMessage({ code }, "en");
+    expect(zh).toMatch(/[\u4e00-\u9fff].*。$/);
+    expect(en).toMatch(/^[A-Z].*\.$/);
+    expect(zh).not.toBe(codexErrorMessage(null, "zh"));
+    expect(en).not.toBe(codexErrorMessage(null, "en"));
+    expect(zh + en).not.toContain(code);
+  });
+
+  it("shows the concrete reason once when a required tool is missing", () => {
+    const code = "codex_ability_missing";
+    const message = "当前会话没有视频生成工具。";
+    const reason = "This conversation has no video tool.";
+    expect(codexErrorMessage({ code, message }, "zh")).toBe(message);
+    expect(codexErrorMessage({ code, message, details: { ability: "video" } }, "en"))
+      .toBe("This conversation has no video generation tool.");
+    expect(codexErrorMessage({ code, message, details: { ability: "video", reason: "No access here." } }, "en"))
+      .toContain("No access here.");
+    expect(codexErrorMessage({ code, message, details: { reason } }, "en")).toBe(reason);
+    expect(codexErrorMessage({ code, message, details: { reason: " " } }, "zh")).toBe(message);
+    expect(codexErrorMessage({ code, message: code }, "en")).toBe("This Codex session lacks a required tool.");
+  });
+
+  it("preserves the server message after a localized explanation for unknown errors", () => {
+    const error = { code: "future_error", message: "Check the file.", details: { reason: "other" } };
+    expect(codexErrorMessage(error, "zh")).toBe("这次操作未能完成，请重试。 Check the file.");
+    expect(codexErrorMessage(error, "en")).toBe("The action could not be completed. Try again. Check the file.");
+  });
+
+  it("tolerates malformed codes and detail fields", () => {
+    for (const code of [42, null, {}, [], false, "__proto__", "constructor", ["codex_tool_error"]]) {
+      expect(codexErrorMessage({ code, message: 5, details: { reason: [] } }, "en"))
+        .toBe(codexErrorMessage(null, "en"));
+    }
+  });
+
+  it("names each missing shot once and ignores invalid numbers", () => {
+    const missing = (numbers: unknown[]) => ({
+      code: "film_shots_missing", details: { missing_shot_numbers: numbers },
+    });
+    const error = missing([3, 5, 3, 0, -1, 0.5, null, "bad", {}]);
+    expect(codexErrorMessage(error, "zh")).toBe("第 3、5 镜缺少视频。");
+    expect(codexErrorMessage(error, "en")).toBe("Clips are missing for shots 3, 5.");
+    expect(codexErrorMessage(missing([3]), "en")).toBe("Shot 3 needs a clip.");
+    expect(codexErrorMessage(missing([null]), "zh")).toBe("还有镜头缺少视频，请补齐后再合成。");
+  });
+});

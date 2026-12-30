@@ -5,6 +5,7 @@ import { useLocale } from "../../../../i18n/locale.tsx";
 import { useTranslation } from "../../../../i18n/useTranslation.ts";
 import type { AgentCanvasWorkflowV2, CanvasNodePatchRequestV2, CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../../types-v2.ts";
 import { useEditingText } from "../editingMessages.ts";
+import { FilmExportLabel } from "../FilmStatus.tsx";
 import { CUTIA_PROJECT_KEY, cutiaMediaFromAsset, initialCutiaSnapshot, legacyMigrationNotes, isCutiaSnapshot, savedCutiaState, snapshotKey, type CutiaSavedState, type CutiaSnapshot } from "./project.ts";
 import { CUTIA_CHANNEL, isCutiaMessage } from "./protocol.ts";
 import { CutiaSaveQueue } from "./saveQueue.ts";
@@ -224,6 +225,8 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { onRetryLoading: ()
           if (media) { setImportingMedia(true); post("import-media", { media }); }
         }}><option value="">{t(importingMedia ? "Loading media" : "Add project media")}</option>{availableMedia.map(media => <option key={media.assetId} value={media.assetId}>{media.name}</option>)}</select> : null}
         {exportStale ? <span>{t("Changes not exported")}</span> : null}
+        {exportAsset && <FilmExportLabel node={props.node} exportAssetId={exportAsset.asset_id}
+          exportVersionId={exportAsset.version_id} stale={exportStale || saving} />}
         {exportAsset || renderedFile.current ? <button type="button" aria-label={t("Download exported video")} onClick={() => void download()}>{t("Download")}</button> : null}
         {exportAsset && props.onAddRenderedAssetToCanvas ? <button type="button" disabled={adding || busy || importingMedia || closing || exportStale || saving || Boolean(error)} onClick={async () => { setAdding(true); try { await props.onAddRenderedAssetToCanvas?.(exportAsset); } catch (failure) { setError(String(failure)); } finally { setAdding(false); } }}>{t(adding ? "Adding" : "Add to Canvas")}</button> : null}
         <select aria-label={t("Format")} value={format} disabled={busy} onChange={(event) => setFormat(event.currentTarget.value as "mp4" | "webm")}><option value="mp4">MP4</option><option value="webm">WebM</option></select>

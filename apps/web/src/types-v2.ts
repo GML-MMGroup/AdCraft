@@ -1955,18 +1955,23 @@ export interface AgentCanvasWorkflowV2 {
 }
 
 export type AgentMediaExecutionModeV2 = "manual" | "automatic";
+export type GenerationExecutorV1 = "provider" | "codex";
 
 export interface AgentExecutionSettingsV2 {
   workflow_id: string;
   media_execution_mode: AgentMediaExecutionModeV2;
+  generation_executor: GenerationExecutorV1;
   revision: number;
   created_at: string;
   updated_at: string;
 }
 
-export interface AgentExecutionSettingsPatchV2 {
-  media_execution_mode: AgentMediaExecutionModeV2;
-}
+export type AgentExecutionSettingsPatchV2 = {
+  confirm_provider_billing?: boolean;
+} & (
+  | { media_execution_mode: AgentMediaExecutionModeV2; generation_executor?: GenerationExecutorV1 }
+  | { media_execution_mode?: AgentMediaExecutionModeV2; generation_executor: GenerationExecutorV1 }
+);
 
 export type AgentWorkingDocumentKindV2 =
   | "anchor_registry"

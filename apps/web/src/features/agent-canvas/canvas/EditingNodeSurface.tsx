@@ -1,8 +1,15 @@
+import type { CanvasNodeV2 } from "../../../types-v2.ts";
+import { useCodexCanvas } from "../codex/context.ts";
+import { FilmStatus } from "../editing/FilmStatus.tsx";
+
 interface EditingNodeSurfaceProps {
+  node?: CanvasNodeV2;
   onOpenEditing?: () => void;
 }
 
-export function EditingNodeSurface({ onOpenEditing }: EditingNodeSurfaceProps) {
+export function EditingNodeSurface({ node, onOpenEditing }: EditingNodeSurfaceProps) {
+  const { isCodex } = useCodexCanvas();
+  if (isCodex && node) return <FilmStatus node={node} onOpen={onOpenEditing} />;
   return (
     <div className="agent-canvas-node__editing-surface">
       <button

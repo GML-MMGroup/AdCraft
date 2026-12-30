@@ -9,6 +9,7 @@ import { useTranslation } from "../../../i18n/useTranslation.ts";
 interface AgentCanvasContextMenuBaseProps {
   menuPosition: CanvasPositionV2;
   onClose: () => void;
+  onUseCodex?: () => void;
   onRelocate?: (menuPosition: CanvasPositionV2) => void;
 }
 
@@ -46,6 +47,7 @@ export function AgentCanvasContextMenu({
   canvasPosition,
   onCreateNode,
   onDeleteNode,
+  onUseCodex,
   onUploadMedia,
   uploading = false,
   onClose,
@@ -53,7 +55,7 @@ export function AgentCanvasContextMenu({
 }: AgentCanvasContextMenuProps) {
   const t = useTranslation("en-US");
   const [pickerOpen, setPickerOpen] = useState(false);
-  const menuHeight = pickerOpen ? NODE_PICKER_MENU_HEIGHT : ACTION_MENU_HEIGHT + (onUploadMedia ? 42 : 0);
+  const menuHeight = pickerOpen ? NODE_PICKER_MENU_HEIGHT : ACTION_MENU_HEIGHT + (onUploadMedia || onUseCodex ? 42 : 0);
   const boundedPosition = useMemo(
     () => boundedMenuPosition(menuPosition, menuHeight),
     [menuHeight, menuPosition],
@@ -87,12 +89,17 @@ export function AgentCanvasContextMenu({
         style={{ left: boundedPosition.x, top: boundedPosition.y }}
         onContextMenu={(event) => event.preventDefault()}
       >
+        {onUseCodex && (
+          <button type="button" role="menuitem" className="agent-canvas-context-menu__action" autoFocus onClick={onUseCodex}>
+            <PlusIcon /><span>{t("Use Codex for this node")}</span>
+          </button>
+        )}
         {onDeleteNode ? (
           <button
             type="button"
             className="agent-canvas-context-menu__action"
             role="menuitem"
-            autoFocus
+            autoFocus={!onUseCodex}
             onClick={onDeleteNode}
           >
             <TrashIcon />

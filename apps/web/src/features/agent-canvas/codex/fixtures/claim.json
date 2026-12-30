@@ -1,0 +1,103 @@
+{
+  "claim_id": "cxc_1",
+  "replayed": false,
+  "task": {
+    "task_id": "cxt_2",
+    "project_id": "proj_example",
+    "workflow_id": "adwf_v2_example",
+    "execution_id": "exec_1",
+    "node_id": "node_keyframe_1",
+    "attempt_no": 1,
+    "kind": "image",
+    "node_type": "image",
+    "creative_role": "general_image",
+    "title": "第 1 镜关键帧",
+    "shot_number": 1,
+    "status": "claimed",
+    "stage": "preparing",
+    "stage_note": null,
+    "claim": {
+      "session_id": "cxs_example0001",
+      "agent": {
+        "role": "image",
+        "label": "图片子代理 1",
+        "model": "gpt-6.3-astra"
+      },
+      "claimed_at": "2026-12-30T10:02:10Z",
+      "expires_at": "2026-12-30T10:32:10Z",
+      "expired": false,
+      "count": 1
+    },
+    "input_version": "9c62b3af222a209715636ea3d1b21b97e337469315773a62f8538aee71ab74f8",
+    "result": null,
+    "error": null,
+    "brief": {
+      "language": "zh",
+      "project_name": "宜宾燃面",
+      "request": "一碗宜宾燃面的产品主图，面条细圆、红油发亮，深色木桌，侧逆光。",
+      "full_prompt": "一碗宜宾燃面的产品主图……\n参考图 1：只参考食物本身。\n画面里不要出现文字、边框或拼图。",
+      "negative_prompt": null,
+      "world_setting": "通感转译：把味道和香气变成看得见的光与温暖颗粒。",
+      "shot": null,
+      "parameters": {
+        "aspect_ratio": "16:9"
+      },
+      "inputs": [
+        {
+          "input_id": "in_1",
+          "order": 1,
+          "label": "参考图 1",
+          "media_type": "image",
+          "input_role": "image_reference",
+          "title": "Uploaded Product Main",
+          "creative_role": "product",
+          "source_node_id": "node_upload",
+          "asset_id": "asset_upload",
+          "version_id": "version_upload_1",
+          "version_no": 1,
+          "origin": "user_upload",
+          "sha256": "ff4085ad157354dc8ea67a848e7c2270b4a19282713cf3a7ecf8e0ffbb159ed1",
+          "mime_type": "image/png",
+          "size_bytes": 512330,
+          "width": 1041,
+          "height": 330,
+          "duration_seconds": null,
+          "has_audio": null,
+          "content_url": "/api/v2/assets/asset_upload/content?v=version_upload_1",
+          "file_name": "reference-1.png",
+          "text": null,
+          "instruction": "只参考食物本身。这是三联截图，不要复制边框、界面文字和三联布局。"
+        }
+      ],
+      "output": {
+        "media_type": "image",
+        "aspect_ratio": "16:9",
+        "aspect_ratio_tolerance": 0.03,
+        "preferred_width": 2560,
+        "preferred_height": 1440,
+        "duration_seconds": null,
+        "minimum_duration_seconds": null,
+        "maximum_duration_seconds": null,
+        "needs_audio": false,
+        "mime_types": [
+          "image/png",
+          "image/jpeg"
+        ],
+        "maximum_bytes": 40000000
+      },
+      "scope": {
+        "allowed_version_ids": [
+          "version_upload_1"
+        ],
+        "outside_providers_allowed": false,
+        "extra_payment_allowed": false,
+        "replaces_current_result": false
+      },
+      "previous_result": null
+    },
+    "revision": 3,
+    "created_at": "2026-12-30T10:00:00Z",
+    "updated_at": "2026-12-30T10:02:10Z",
+    "finished_at": null
+  }
+}

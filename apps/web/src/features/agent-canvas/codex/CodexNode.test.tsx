@@ -1,0 +1,318 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { LocaleProvider, type AppLocale } from "../../../i18n/locale.tsx";
+import type { AgentCanvasWorkflowV2, CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../types-v2.ts";
+import { AgentCanvasNodeCard } from "../canvas/AgentCanvasNode.tsx";
+import { CodexNodeBadge } from "./CodexNodeBadge.tsx";
+import { CodexNodeDetails } from "./CodexNodeDetails.tsx";
+import { cancelCodexTask, getCodexTask, getNodeVersions, restoreNodeVersion, setNodeExecutor } from "./api.ts";
+import { CodexCanvasContext, emptyCodexCanvas, type CodexCanvas } from "./context.ts";
+import claim from "./fixtures/claim.json";
+import project from "./fixtures/project-state.json";
+import versions from "./fixtures/versions.json";
+import { versionInputs } from "./nodeInputs.ts";
+import {
+  normalizeCodexProjectStateV1, normalizeCodexTaskV1, normalizeNodeVersionListV1,
+  type CodexNodeStateV1, type CodexTaskStatusV1,
+} from "./wire.ts";
+
+vi.mock("./api.ts", () => ({
+  getCodexTask: vi.fn(), getNodeVersions: vi.fn(), restoreNodeVersion: vi.fn(),
+  setNodeExecutor: vi.fn(), cancelCodexTask: vi.fn(),
+  getFilm: vi.fn(), assembleFilm: vi.fn(),
+}));
+
+const state = normalizeCodexProjectStateV1(project);
+const [, completed, claimed, waiting, queued, blocked, failed] = state.nodes;
+const history = normalizeNodeVersionListV1(versions);
+const full = normalizeCodexTaskV1(claim.task);
+
+function nodeFor(entry: CodexNodeStateV1, output?: string): CanvasNodeV2 {
+  return {
+    workflow_id: state.workflow_id, node_id: entry.node_id,
+    node_type: entry.task?.node_type ?? "video", title: entry.task?.title ?? "Clip",
+    output_asset_version_id: output ?? null, structured_content: {}, execution_mode: "generative",
+  } as CanvasNodeV2;
+}
+
+function contextFor(entry: CodexNodeStateV1): CodexCanvas {
+  return {
+    ...emptyCodexCanvas,
+    state: { ...state, nodes: [entry] }, workflowId: state.workflow_id,
+    nodeTitles: new Map([[claimed.node_id, "First keyframe"]]), isCodex: true,
+    refresh: vi.fn(), reloadWorkflow: vi.fn(), onExecutorChanged: vi.fn(),
+  };
+}
+
+function badge(entry: CodexNodeStateV1, output?: string, locale: AppLocale = "en-US") {
+  render(
+    <LocaleProvider initialLocale={locale}>
+      <CodexCanvasContext.Provider value={contextFor(entry)}>
+        <CodexNodeBadge node={nodeFor(entry, output)} />
+      </CodexCanvasContext.Provider>
+    </LocaleProvider>,
+  );
+  return screen.getByRole("status");
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.resetAllMocks();
+});
+
+describe("Codex task badges", () => {
+  it.each<[CodexTaskStatusV1, string]>([
+    ["waiting", "Waiting"], ["claimed", "In progress"], ["publishing", "Saving"],
+    ["succeeded", "Completed"], ["blocked", "Blocked"], ["failed", "Failed"],
+    ["cancelled", "Cancelled"], ["superseded", "Superseded"],
+  ])("uses the task state %s independently of ordinary progress", (status, label) => {
+    const element = badge({ ...waiting, task: { ...waiting.task!, status } });
+    expect(element.getAttribute("data-task-status")).toBe(status);
+    expect(within(element).getByText(label)).toBeTruthy();
+    expect(element.textContent).not.toMatch(/%|ETA/);
+  });
+
+  it("identifies the actual agent, role, model, shot, stage and note", () => {
+    const value = badge(claimed).textContent;
+    for (const detail of ["Shot 1", "Image", "图片子代理 1", "gpt-6.3-astra", "Generating", "正在生成第 1 镜关键帧"]) {
+      expect(value).toContain(detail);
+    }
+  });
+
+  it("prefers the result's tool to the agent model and names the current version", () => {
+    const value = badge(completed, "version_product_1").textContent;
+    expect(value).toContain("image_gen.imagegen");
+    expect(value).toContain("v1");
+    expect(value).not.toContain("gpt-6.3-astra");
+  });
+
+  it("names the queued node's dependency, even if an older task ended", () => {
+    const value = badge({ ...queued, task: failed.task }).textContent;
+    expect(value).toContain("Waiting for First keyframe");
+    expect(value).not.toContain("Failed");
+  });
+
+  it("distinguishes a blocked redo from failure and explains which version is shown", () => {
+    const value = badge(blocked, "clip-older", "zh-CN").textContent;
+    for (const detail of ["重做受阻", "第 3 镜", "当前会话没有视频生成工具。", "仍显示上一个版本。", "clip-older"]) {
+      expect(value).toContain(detail);
+    }
+  });
+
+  it("retains the prior canvas picture when the redo is blocked even if runtime still says working", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Offline")));
+    const entry = {
+      ...claimed,
+      task: { ...claimed.task!, status: "blocked" as const, error: blocked.task!.error },
+    };
+    const version = history.versions[0];
+    const node = {
+      ...nodeFor(entry, version.version_id), status: "working" as const, creative_role: "general_image" as const,
+      output_asset_id: version.asset_id, metadata: {},
+    };
+    const asset = {
+      status: "ready", display_name: "Existing image", preview_url: version.preview_url,
+      version_id: version.version_id, asset_id: version.asset_id, media_type: "image",
+    } as ProjectAssetSummaryV2;
+    render(
+      <CodexCanvasContext.Provider value={contextFor(entry)}>
+        <AgentCanvasNodeCard node={node} asset={asset} />
+      </CodexCanvasContext.Provider>,
+    );
+    expect(screen.getByText("Redo blocked")).toBeTruthy();
+    expect(screen.queryByText("Waiting to generate")).toBeNull();
+    await waitFor(() => expect(screen.getByAltText("Existing image").getAttribute("src")).toBe(version.preview_url));
+  });
+
+  it("keeps provider nodes without Codex tasks unchanged", () => {
+    render(<CodexNodeBadge node={nodeFor(completed, "old")} />);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("does not credit the latest task's agent for an older restored result", () => {
+    const value = badge(completed, "restored-version").textContent;
+    expect(value).toContain("restored-version");
+    expect(value).not.toContain("image_gen.imagegen");
+  });
+
+  it("explains a dependency skip with no task instead of treating it as completion", () => {
+    const node = nodeFor(queued);
+    const context = contextFor({ ...queued, queued: null });
+    node.latest_attempt = {
+      status: "skipped_dependency", error: null, updated_at: state.updated_at,
+      created_at: state.updated_at, execution_id: "execution", member_id: "member",
+      run_intent_snapshot_id: null,
+    };
+    render(
+      <CodexCanvasContext.Provider value={context}>
+        <CodexNodeBadge node={node} />
+      </CodexCanvasContext.Provider>,
+    );
+    expect(screen.getByRole("status").textContent).toContain("Finish the missing inputs");
+  });
+});
+
+function openDetails(entry: CodexNodeStateV1, context: Partial<CodexCanvas> = {}, locale: AppLocale = "en-US") {
+  const node = nodeFor(entry);
+  const workflow = {
+    workflow_id: state.workflow_id, nodes: [node], assets: [], bindings: [],
+  } as AgentCanvasWorkflowV2;
+  const canvas = { ...contextFor(entry), ...context };
+  const onUpload = vi.fn();
+  const onRun = vi.fn();
+  render(
+    <LocaleProvider initialLocale={locale}>
+      <CodexCanvasContext.Provider value={canvas}>
+        <CodexNodeDetails node={node} workflow={workflow} onUpload={onUpload} onRun={onRun} />
+      </CodexCanvasContext.Provider>
+    </LocaleProvider>,
+  );
+  expect(getNodeVersions).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: locale === "zh-CN" ? "执行与版本" : "Execution and versions" }));
+  return { canvas, onUpload, onRun };
+}
+
+describe("Codex node details", () => {
+  beforeEach(() => {
+    vi.mocked(getCodexTask).mockResolvedValue(full);
+    vi.mocked(getNodeVersions).mockResolvedValue(history);
+  });
+
+  it("labels a saved input's provider only when the asset version still matches", () => {
+    const version = history.versions[0];
+    const input = version.inputs[0];
+    const asset = {
+      asset_id: input.asset_id, version_id: input.version_id, source_type: "generated", provider: "vendor",
+    } as ProjectAssetSummaryV2;
+    const workflow = { assets: [asset] } as AgentCanvasWorkflowV2;
+    expect(versionInputs(version, workflow)[0]).toMatchObject({
+      title: input.title, version_id: input.version_id, origin: "provider",
+    });
+    asset.version_id = "replacement";
+    expect(versionInputs(version, workflow)[0].origin).toBe("unknown");
+  });
+
+  it("reads the pinned task inputs on demand and cancels just this task", async () => {
+    vi.mocked(cancelCodexTask).mockResolvedValue({ ...full, status: "cancelled" });
+    const { canvas } = openDetails(claimed);
+    await screen.findByText("Uploaded Product Main");
+    expect(screen.getByText("v1 · User upload")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Run again/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel this task" }));
+    await waitFor(() => expect(canvas.refresh).toHaveBeenCalled());
+    expect(cancelCodexTask).toHaveBeenCalledWith(state.workflow_id, full.task_id);
+    expect(canvas.reloadWorkflow).toHaveBeenCalled();
+  });
+
+  it("shows the earlier file, actual maker, review and restores against the version seen", async () => {
+    const [current, earlier] = history.versions;
+    const restored = { ...earlier, version_id: "new", version_no: 3, is_current: true, restored_from_version_id: earlier.version_id };
+    vi.mocked(restoreNodeVersion).mockResolvedValue({
+      changed: true, versions: { ...history, versions: [restored, { ...current, is_current: false }, earlier] },
+    });
+    const { canvas } = openDetails({ ...completed, node_id: history.node_id, task: null }, {}, "zh-CN");
+    const preview = await screen.findByRole("img", { name: "预览 · v1" });
+    expect(preview.getAttribute("src")).toBe(earlier.preview_url);
+    expect(screen.getByText(/面条更细，构图不变/)).toBeTruthy();
+    expect(screen.getAllByText(/图片子代理 1.*image_gen.imagegen/)).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "恢复这个版本" }));
+    await screen.findByText("已恢复为新版本。");
+    expect(restoreNodeVersion).toHaveBeenCalledWith(state.workflow_id, history.node_id, earlier.version_id, current.version_id);
+    expect(screen.getByText("v3")).toBeTruthy();
+    expect(canvas.reloadWorkflow).toHaveBeenCalledOnce();
+  });
+
+  it("explains version conflicts, refreshes the workflow and reloads history without replaying", async () => {
+    vi.mocked(getNodeVersions).mockResolvedValueOnce(history).mockResolvedValue({
+      ...history, versions: [{ ...history.versions[0], version_no: 4 }],
+    });
+    vi.mocked(restoreNodeVersion).mockRejectedValue({ status: 409, code: "node_version_changed" });
+    const { canvas } = openDetails(completed);
+    fireEvent.click(await screen.findByRole("button", { name: "Restore this version" }));
+    await screen.findByText("v4");
+    expect(screen.getByRole("alert").textContent).toContain("current version changed");
+    expect(getNodeVersions).toHaveBeenCalledTimes(2);
+    expect(restoreNodeVersion).toHaveBeenCalledOnce();
+    expect(canvas.reloadWorkflow).toHaveBeenCalledOnce();
+  });
+
+  it("previews text and playable media at their own immutable versions", async () => {
+    const [current, earlier] = history.versions;
+    vi.mocked(getNodeVersions).mockResolvedValue({
+      ...history,
+      versions: [
+        { ...current, kind: "video" },
+        { ...earlier, kind: "audio" },
+        { ...earlier, version_no: 3, version_id: "text-version", kind: "text", text: "Earlier text" },
+      ],
+    });
+    openDetails(completed);
+    await screen.findByText("Earlier text");
+    for (const [tag, version] of [["video", current], ["audio", earlier]] as const) {
+      const media = screen.getByLabelText(`Preview · v${version.version_no}`);
+      expect(media.localName).toBe(tag);
+      expect(media.hasAttribute("controls")).toBe(true);
+      expect(media.getAttribute("src")).toBe(version.content_url);
+    }
+  });
+
+  it("requires a separate billing confirmation for a blocked video before enabling a provider", async () => {
+    const result = { workflow_id: state.workflow_id, node_id: blocked.node_id, choice: "provider", executor: "provider" } as const;
+    vi.mocked(setNodeExecutor).mockResolvedValue(result);
+    const { canvas } = openDetails(blocked);
+    await screen.findByText("Current version");
+    expect(screen.getByText(/with a video tool/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy instruction" })).toBeTruthy();
+    const button = screen.getByRole("button", { name: "Use a paid provider for this node" });
+    fireEvent.click(button);
+    expect(setNodeExecutor).not.toHaveBeenCalled();
+    expect(screen.getByText(/provider may charge/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(setNodeExecutor).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole("button", { name: "Allow provider charges" }));
+    await waitFor(() => expect(canvas.onExecutorChanged).toHaveBeenCalledWith(result));
+    expect(setNodeExecutor).toHaveBeenCalledWith(state.workflow_id, blocked.node_id, "provider", true);
+  });
+
+  it("also confirms a return to inherited paid billing", async () => {
+    const own = { ...blocked, executor_source: "node" as const };
+    openDetails(own, { isCodex: false });
+    await screen.findByText("Current version");
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "inherit" } });
+    expect(screen.getByText(/provider may charge/)).toBeTruthy();
+    expect(setNodeExecutor).not.toHaveBeenCalled();
+  });
+
+  it("can pin a node to Codex without enabling any provider billing", async () => {
+    const result = { workflow_id: state.workflow_id, node_id: blocked.node_id, choice: "codex", executor: "codex" } as const;
+    vi.mocked(setNodeExecutor).mockResolvedValue(result);
+    const { canvas } = openDetails({ ...blocked, executor: "provider", executor_source: "node" });
+    await screen.findByText("Current version");
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+    expect(select.value).toBe("provider");
+    fireEvent.change(select, { target: { value: "codex" } });
+    await waitFor(() => expect(canvas.onExecutorChanged).toHaveBeenCalledWith(result));
+    expect(setNodeExecutor).toHaveBeenCalledWith(state.workflow_id, blocked.node_id, "codex", false);
+  });
+
+  it("allows uploading a clip without changing the executor or running a task", async () => {
+    const { onUpload, onRun } = openDetails(blocked);
+    await screen.findByText("Current version");
+    fireEvent.click(screen.getByRole("button", { name: "Upload your own clip" }));
+    expect(onUpload).toHaveBeenCalledOnce();
+    expect(onRun).not.toHaveBeenCalled();
+    expect(setNodeExecutor).not.toHaveBeenCalled();
+  });
+
+  it("hands a new attempt to Codex without billing", async () => {
+    const { onRun } = openDetails(failed);
+    await screen.findByText("Current version");
+    fireEvent.click(screen.getByRole("button", { name: /Hand to Codex.*Run again/ }));
+    expect(onRun).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(setNodeExecutor).not.toHaveBeenCalled();
+  });
+});

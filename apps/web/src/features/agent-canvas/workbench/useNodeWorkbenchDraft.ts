@@ -15,6 +15,9 @@ import { canvasAuthoringErrorMessage } from "../canvas/canvasErrorMessage.ts";
 import type { AgentCanvasInlineWorkbenchProps } from "./workbenchTypes.ts";
 import { useNodePromptAutosave } from "./useNodePromptAutosave.ts";
 import { nodeDraftExpectedRevision } from "./nodeDraftRevision.ts";
+import { useUiLocale } from "../../../i18n/locale.tsx";
+import { useCodexNode } from "../codex/context.ts";
+import { codexErrorMessage } from "../codex/errors.ts";
 
 function defaultLibraryCategory(node: CanvasNodeV2): AgentCanvasImageLibraryCategoryV2 {
   const role = node.creative_role.toLocaleLowerCase();
@@ -72,8 +75,12 @@ export function useNodeWorkbenchDraft({
   | "onSaveImageToLibrary"
   | "onWorkflowRefresh"
 >) {
+  const { usesCodex, active } = useCodexNode(node.node_id);
+  const language = useUiLocale().startsWith("zh") ? "zh" : "en";
   const [title, setTitle] = useState(node.title);
-  const [prompt, setPrompt] = useState(node.generation_prompt ?? "");
+  const savedPrompt = usesCodex && !node.generation_prompt?.trim()
+    ? node.summary_prompt ?? "" : node.generation_prompt ?? "";
+  const [prompt, setPrompt] = useState(savedPrompt);
   const [textContent, setTextContent] = useState(structuredText(node));
   const [modelSelectionMode, setModelSelectionMode] = useState(
     node.model_selection_mode ?? "default",
@@ -98,7 +105,7 @@ export function useNodeWorkbenchDraft({
   const [librarySaved, setLibrarySaved] = useState(false);
   const [pending, setPending] = useState(false);
   const [running, setRunning] = useState(false);
-  const acceptedRunActive = nodeRunActivity(node) !== null;
+  const acceptedRunActive = active || nodeRunActivity(node) !== null;
   const runInFlightRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [errorAction, setErrorAction] = useState<WorkbenchErrorAction>(null);
@@ -134,17 +141,20 @@ export function useNodeWorkbenchDraft({
     || ["image", "video", "audio"].includes(node.node_type);
   const canAutosavePrompt = editsGenerationPrompt
     && ["draft", "failed", "ready", "working"].includes(effectiveStatus);
-  const usesProvider = !isWorldSetting && ["text", "script", "image", "video", "audio"].includes(node.node_type);
+  const usesProvider = !usesCodex && !isWorldSetting && ["text", "script", "image", "video", "audio"].includes(node.node_type);
+  const actionErrorState = useCallback((error: unknown) => usesCodex
+    ? { message: codexErrorMessage(error, language), action: null }
+    : errorState(error), [usesCodex, language]);
 
   const handlePromptConflict = useCallback(async () => {
     setError("This prompt was changed elsewhere. Review the refreshed workflow, then retry or discard your local text.");
     await onWorkflowRefresh?.();
   }, [onWorkflowRefresh]);
   const handlePromptError = useCallback((promptError: unknown) => {
-    const nextError = errorState(promptError);
+    const nextError = actionErrorState(promptError);
     setError(nextError.message);
     setErrorAction(nextError.action);
-  }, []);
+  }, [actionErrorState]);
   const promptAutosave = useNodePromptAutosave({
     nodeId: node.node_id,
     value: prompt,
@@ -158,7 +168,7 @@ export function useNodeWorkbenchDraft({
   const restoreFromNode = useCallback(() => {
     draftBaseRef.current = node;
     setTitle(node.title);
-    setPrompt(node.generation_prompt ?? "");
+    setPrompt(savedPrompt);
     setTextContent(structuredText(node));
     setModelSelectionMode(node.model_selection_mode ?? "default");
     setModelRef(node.model_ref);
@@ -173,7 +183,7 @@ export function useNodeWorkbenchDraft({
     setLibrarySaved(false);
     setError(null);
     setErrorAction(null);
-  }, [node]);
+  }, [node, savedPrompt]);
 
   useEffect(() => {
     const changedNode = draftNodeIdRef.current !== node.node_id;
@@ -186,11 +196,11 @@ export function useNodeWorkbenchDraft({
       || promptAutosave.status === "conflict"
       || promptAutosave.hasLocalChanges
     )) return;
-    if (!acceptAuthoritativePrompt(node.generation_prompt ?? "")) return;
+    if (!acceptAuthoritativePrompt(savedPrompt)) return;
     draftNodeIdRef.current = node.node_id;
     restoreFromNode();
     if (changedNode) setDirty(false);
-  }, [acceptAuthoritativePrompt, dirty, node, promptAutosave.hasLocalChanges, promptAutosave.lastSavedValue, promptAutosave.status, restoreFromNode]);
+  }, [acceptAuthoritativePrompt, dirty, node, promptAutosave.hasLocalChanges, promptAutosave.lastSavedValue, promptAutosave.status, restoreFromNode, savedPrompt]);
 
   useEffect(() => {
     const discardConflictDraft = (event: Event) => {
@@ -220,7 +230,7 @@ export function useNodeWorkbenchDraft({
       await action();
       return true;
     } catch (actionError) {
-      const nextError = errorState(actionError);
+      const nextError = actionErrorState(actionError);
       setError(nextError.message);
       setErrorAction(nextError.action);
       return false;
@@ -288,7 +298,7 @@ export function useNodeWorkbenchDraft({
     try {
       if (canAutosavePrompt && !(await promptAutosave.flush())) return;
       if (draftBaseRef.current.node_id !== node.node_id || draftBaseRef.current.workflow_id !== node.workflow_id) return;
-      if ((dirty || parameterMigrationRequired) && !(await save())) return;
+      if ((dirty || (usesProvider && parameterMigrationRequired)) && !(await save())) return;
       if (draftBaseRef.current.node_id !== node.node_id || draftBaseRef.current.workflow_id !== node.workflow_id) return;
       const runNode = editsGenerationPrompt
         ? { ...draftBaseRef.current, generation_prompt: prompt.trim() || null }
@@ -371,6 +381,8 @@ export function useNodeWorkbenchDraft({
     editsTextContent,
     editsGenerationPrompt,
     usesProvider,
+    usesCodex,
+    acceptedRunActive,
     perform,
     save,
     run,

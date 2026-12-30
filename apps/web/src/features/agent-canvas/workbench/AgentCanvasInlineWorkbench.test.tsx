@@ -17,6 +17,8 @@ import type {
   PresentationStreamEventV1,
 } from "../../../types-v2.ts";
 import { AgentCanvasInlineWorkbench } from "./AgentCanvasInlineWorkbench.tsx";
+import { CodexCanvasContext, emptyCodexCanvas } from "../codex/context.ts";
+import { hasPromptReadyDraft } from "../model/promptPreparation.ts";
 import { useNodeWorkbenchDraft } from "./useNodeWorkbenchDraft.ts";
 import * as presentationStreams from "../runtime/useAgentCanvasPresentationStreams.ts";
 import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
@@ -313,6 +315,53 @@ afterEach(() => {
 });
 
 describe("AgentCanvasInlineWorkbench", () => {
+  it.each(["image", "video", "audio", "text", "script"] as const)("hands %s to Codex without model or prompt preparation", async type => {
+    const node = makeNode(type);
+    node.prompt_preparation!.status = "queued";
+    node.parameters = { requested_duration_seconds: 4 };
+    const onRun = vi.fn().mockResolvedValue(undefined);
+    const patchNode = vi.fn();
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>
+      <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
+        patchNode={patchNode} onRun={onRun} onClose={vi.fn()} providerModelsError="Unavailable catalog" />
+    </CodexCanvasContext.Provider>);
+    expect(hasPromptReadyDraft([node], () => true)).toBe(true);
+    expect(hasPromptReadyDraft([node])).toBe(false);
+    expect(screen.getByText("Handled by Codex")).toBeTruthy();
+    expect(screen.queryByText("Unavailable catalog")).toBeNull();
+    expect(screen.queryByText("Prompt is being prepared...")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hand to Codex" }));
+    await waitFor(() => expect(onRun).toHaveBeenCalledOnce());
+    expect(patchNode).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("can redo a clip from its summary when a provider prompt has never been prepared", async () => {
+    const node = { ...makeNode("video", "ready"), generation_prompt: null, summary_prompt: "Pan to the bowl" };
+    const onRun = vi.fn().mockResolvedValue(undefined);
+    const patchNode = vi.fn();
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>
+      <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
+        patchNode={patchNode} onRun={onRun} onClose={vi.fn()} />
+    </CodexCanvasContext.Provider>);
+    expect(screen.getByDisplayValue("Pan to the bowl")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hand to Codex" }));
+    await waitFor(() => expect(onRun).toHaveBeenCalledOnce());
+    expect(patchNode).not.toHaveBeenCalled();
+  });
+
+  it("waits for enabled references instead of offering to skip missing inputs", () => {
+    const node = makeNode("video");
+    const workflow = makeReferenceWorkflow(node);
+    workflow.nodes[0].output_asset_id = null;
+    workflow.nodes[0].output_asset_version_id = null;
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>
+      <AgentCanvasInlineWorkbench workflow={workflow} node={node} patchNode={vi.fn()} onRun={vi.fn()} onClose={vi.fn()} />
+    </CodexCanvasContext.Provider>);
+    expect(screen.getByText("Waiting for Character board")).toBeTruthy();
+    expect(screen.queryByText(/will be skipped/)).toBeNull();
+  });
+
   it("disables Send for a persisted queued video and releases it after cancellation", () => {
     const node = makeNode("video");
     node.latest_attempt = {

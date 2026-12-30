@@ -1,18 +1,25 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { agentCanvasApi, V2ApiError } from "../../../api/agentCanvasApi.ts";
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import { AgentCanvasExecutionModeControl } from "./AgentCanvasExecutionModeControl.tsx";
-import { __resetExecutionSettingsReadsForTests } from "./useAgentCanvasExecutionSettings.ts";
+import { __resetExecutionSettingsReadsForTests, useAgentCanvasExecutionSettings } from "./useAgentCanvasExecutionSettings.ts";
 
 const manualSettings = {
   workflow_id: "workflow-1",
   media_execution_mode: "manual" as const,
+  generation_executor: "provider" as const,
   revision: 1,
   created_at: "2026-08-06T08:00:00Z",
   updated_at: "2026-08-06T08:00:00Z",
 };
+
+function Toolbar({ id = "workflow-1", revision = 0 }: { id?: string; revision?: number }) {
+  const execution = useAgentCanvasExecutionSettings(id, revision);
+  return <AgentCanvasExecutionModeControl execution={execution} />;
+}
 
 afterEach(() => {
   cleanup();
@@ -21,6 +28,59 @@ afterEach(() => {
 });
 
 describe("AgentCanvasExecutionModeControl", () => {
+  it("loads once the workflow exists and patches only the Codex executor without a billing flag", async () => {
+    const read = vi.spyOn(agentCanvasApi, "agentCanvasExecutionSettings").mockResolvedValue({
+      value: manualSettings, etag: '"1"',
+    });
+    const patch = vi.spyOn(agentCanvasApi, "patchAgentCanvasExecutionSettings").mockResolvedValue({
+      value: { ...manualSettings, generation_executor: "codex", revision: 2 }, etag: '"2"',
+    });
+    const { rerender } = render(<Toolbar id="" />);
+    expect(read).not.toHaveBeenCalled();
+    rerender(<Toolbar />);
+    fireEvent.click(screen.getByRole("button", { name: "Execution" }));
+    await waitFor(() => expect((screen.getByRole("radio", { name: /Use configured model services/ }) as HTMLInputElement).checked).toBe(true));
+    const radio = screen.getByRole("radio", { name: /Use Codex/ }) as HTMLInputElement;
+    fireEvent.click(radio);
+    await waitFor(() => expect(radio.checked).toBe(true));
+    expect(patch).toHaveBeenCalledWith("workflow-1", { generation_executor: "codex" }, 1);
+    expect(screen.queryByText("Allow provider charges")).toBeNull();
+  });
+
+  it("asks about costs before switching back and requires fresh consent after a 409", async () => {
+    const codex = { ...manualSettings, generation_executor: "codex" as const };
+    const read = vi.spyOn(agentCanvasApi, "agentCanvasExecutionSettings")
+      .mockResolvedValueOnce({ value: codex, etag: '"1"' })
+      .mockResolvedValueOnce({ value: { ...codex, revision: 2 }, etag: '"2"' });
+    const patch = vi.spyOn(agentCanvasApi, "patchAgentCanvasExecutionSettings")
+      .mockRejectedValueOnce(new V2ApiError({
+        status: 409, code: "provider_billing_confirmation_required", message: "Confirm billing.",
+        details: {}, violations: [], suggestedActions: [], payload: null,
+      }))
+      .mockResolvedValueOnce({ value: { ...manualSettings, revision: 3 }, etag: '"3"' });
+
+    render(<LocaleProvider initialLocale="zh-CN"><Toolbar /></LocaleProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "执行方式" }));
+    await waitFor(() => expect((screen.getByRole("radio", { name: /使用 Codex/ }) as HTMLInputElement).checked).toBe(true));
+    const provider = screen.getByRole("radio", { name: /使用已配置的模型服务/ });
+    fireEvent.click(provider);
+    const dialog = within(screen.getByRole("dialog", { name: /付费模型服务/ }));
+    expect(dialog.getByText(/图片、视频和音频生成收费/)).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "取消" }));
+    expect(patch).not.toHaveBeenCalled();
+    fireEvent.click(provider);
+    fireEvent.click(screen.getByRole("button", { name: "确认使用付费服务" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(patch).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "确认使用付费服务" }));
+    await waitFor(() => expect((provider as HTMLInputElement).checked).toBe(true));
+    expect(patch).toHaveBeenLastCalledWith("workflow-1", {
+      generation_executor: "provider", confirm_provider_billing: true,
+    }, 2);
+  });
+
   it("renders one Collaboration control without guidance or authority modes", async () => {
     vi.spyOn(agentCanvasApi, "agentCanvasExecutionSettings").mockResolvedValue({
       value: manualSettings,

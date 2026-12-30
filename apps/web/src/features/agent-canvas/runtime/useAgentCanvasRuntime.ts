@@ -20,6 +20,7 @@ import {
 } from "../model/normalizers.ts";
 import { isSourceOnlyNode } from "../model/nodeExecutionMode.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
+import { isRunnableDraft } from "../model/promptPreparation.ts";
 import { runnableDraftParameterMigrations } from "../model/providerModels.ts";
 import { AGENT_CANVAS_SSE_EVENT_TYPES } from "./eventTypes.ts";
 import {
@@ -76,6 +77,7 @@ export function useAgentCanvasRuntime(
   const [chatRevision, setChatRevision] = useState(0);
   const [chatEvents, setChatEvents] = useState<CanvasRuntimeEventV2[]>([]);
   const [settingsRevision, setSettingsRevision] = useState(0);
+  const [codexEvent, setCodexEvent] = useState<CanvasRuntimeEventV2 | null>(null);
   const [documentEvents, setDocumentEvents] = useState<CanvasRuntimeEventV2[]>([]);
   const [editingPreparationByNodeId, setEditingPreparationByNodeId] = useState<Record<
     string,
@@ -127,6 +129,7 @@ export function useAgentCanvasRuntime(
     setChatEvents([]);
     setChatRevision(0);
     setSettingsRevision(0);
+    setCodexEvent(null);
     setDocumentEvents([]);
     setEditingPreparationByNodeId({});
     setAutoRunNotice(null);
@@ -379,6 +382,7 @@ export function useAgentCanvasRuntime(
       setChatRevision((current) => current + 1);
     }
     if (policy.refreshSettings) setSettingsRevision((current) => current + 1);
+    if (policy.refreshCodex) setCodexEvent(event);
     if (policy.refreshDocuments) {
       setDocumentEvents((current) => [...current, event].slice(-50));
     }
@@ -577,12 +581,17 @@ export function useAgentCanvasRuntime(
     };
   }, [clearScheduledRuntimeRefresh, processEvent, refreshRuntime, refreshWorkflow, workflowId]);
 
-  const runAll = useCallback(async () => {
+  const runAll = useCallback(async (usesCodex?: (nodeId: string) => boolean, codexOnly = false) => {
     if (!workflowId || !workflow) return;
+    // "Hand to Codex" must never enqueue a paid provider override.
+    const selection = codexOnly ? workflow.nodes.filter(node =>
+      usesCodex?.(node.node_id) && isRunnableDraft(node, true)) : null;
+    if (selection && !selection.length) return;
     setRunPending(true);
     setRunAdmissionNotice(null);
     try {
-      const migrations = runnableDraftParameterMigrations(workflow);
+      const migrations = selection ? [] : runnableDraftParameterMigrations(workflow)
+        .filter(({ node_id }) => !usesCodex?.(node_id));
       const patchNode = patchNodeRef.current;
       if (migrations.length && !patchNode) {
         throw new Error("Global Run cannot migrate legacy provider parameters.");
@@ -592,7 +601,13 @@ export function useAgentCanvasRuntime(
           parameters: migration.parameters,
         });
       }
-      const accepted = await agentCanvasApi.runAgentCanvas(workflowId, {
+      const accepted = await agentCanvasApi.runAgentCanvas(workflowId, selection ? {
+        scope: "selected_nodes",
+        node_ids: selection.map(node => node.node_id),
+        expected_node_revisions: Object.fromEntries(selection.map(node => [node.node_id, node.revision])),
+        retry_failed: false,
+        source_action: "global_run",
+      } : {
         scope: "all_drafts",
         node_ids: [],
         retry_failed: false,
@@ -695,6 +710,7 @@ export function useAgentCanvasRuntime(
       chatRevision,
       chatEvents,
       settingsRevision,
+      codexEvent,
       documentEvents,
       editingPreparationByNodeId,
       autoRunNotice,

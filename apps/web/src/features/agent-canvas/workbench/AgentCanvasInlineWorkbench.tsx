@@ -11,6 +11,9 @@ import { useNodeWorkbenchDraft } from "./useNodeWorkbenchDraft.ts";
 import { useRejectedReference } from "./useRejectedReference.ts";
 import type { AgentCanvasInlineWorkbenchProps } from "./workbenchTypes.ts";
 import { promptPreparationForNode } from "../model/promptPreparation.ts";
+import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
+import { CodexNodeDetails } from "../codex/CodexNodeDetails.tsx";
+import { CodexWorkbench } from "./CodexWorkbench.tsx";
 import "./agent-canvas-inline-workbench.css";
 
 export function AgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProps) {
@@ -35,19 +38,29 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
     onOpenEditing,
   } = props;
   const draft = useNodeWorkbenchDraft(props);
+  const canvas = useCodexCanvas();
+  const { entry, active } = useCodexNode(node.node_id);
   const rejectedBindingId = useRejectedReference(workflow, node, runtime, props.inputManifest ?? null, draft.running);
   const promptEditorRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !event.defaultPrevented
+        && !(event.target instanceof Element && event.target.closest("dialog, [role=dialog]"))) onClose();
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
 
+  const showDetails = canvas.isCodex || draft.usesCodex || active || entry?.executor_source === "node";
+  const details = showDetails ? (
+    <CodexNodeDetails node={node} workflow={workflow}
+      onUpload={() => canvas.openClipPicker(node)}
+      onRun={draft.usesCodex && !draft.isWorldSetting && node.execution_mode !== "source_only" ? draft.run : undefined}
+      disabled={draft.pending || draft.acceptedRunActive || (draft.editsGenerationPrompt && !draft.prompt.trim())} />
+  ) : null;
   if (node.execution_mode === "source_only") {
-    return null;
+    return details;
   }
 
   const references = node.node_type === "editing" ? null : (
@@ -61,6 +74,15 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
       perform={draft.perform}
     />
   );
+  if (draft.usesCodex && !draft.isWorldSetting && node.node_type !== "editing") {
+    return (
+      <NodeWorkbenchShell nodeType={node.node_type}>
+        {references}
+        <CodexWorkbench node={node} draft={draft} details={details}
+          onOpenAssets={onOpenAssets} onUploadReferences={onUploadReferences} />
+      </NodeWorkbenchShell>
+    );
+  }
   const requiresPreparedPrompt = ["text", "script", "image", "video", "audio"].includes(node.node_type)
     && !(node.node_type === "text" && node.creative_role === "world_setting");
   const preparationStatus = promptPreparationForNode(node)?.status;
@@ -81,6 +103,7 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
     <NodeWorkbenchShell
       nodeType={node.node_type}
     >
+      {details}
       {references}
       {promptPreparing && node.node_type !== "image" && node.node_type !== "text" ? (
         <NodePromptPreparationState

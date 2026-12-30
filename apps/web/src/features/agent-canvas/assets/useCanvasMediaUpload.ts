@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
+import { useTranslation } from "../../../i18n/useTranslation.ts";
 
 import type { CanvasPositionV2 } from "../../../types-v2.ts";
 import { toProjectAssetBrowserItem, toSourceNodeSelection, type AgentAssetSourceNodeSelection } from "./assetSelection.ts";
@@ -12,6 +13,8 @@ interface CanvasMediaUploadOptions {
 /** One local file becomes one ready source node, using the Assets upload/Add node path. */
 export function useCanvasMediaUpload({ workflowId, createSourceNode }: CanvasMediaUploadOptions) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const t = useTranslation();
+  const videoOnly = useRef(false);
   const targetRef = useRef<CanvasPositionV2 | null>(null);
   const busyRef = useRef(false);
   const generationRef = useRef(0);
@@ -32,14 +35,16 @@ export function useCanvasMediaUpload({ workflowId, createSourceNode }: CanvasMed
     return () => { generationRef.current += 1; };
   }, [workflowId]);
 
-  function openPicker(position: CanvasPositionV2) {
+  const openPicker = useCallback((position: CanvasPositionV2, clip = false) => {
     if (!workflowId || busyRef.current) return;
     targetRef.current = position;
+    videoOnly.current = clip;
     if (inputRef.current) {
+      inputRef.current.accept = clip ? "video/*" : "image/*,video/*";
       inputRef.current.value = "";
       inputRef.current.click();
     }
-  }
+  }, [workflowId]);
 
   async function onFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
@@ -48,6 +53,10 @@ export function useCanvasMediaUpload({ workflowId, createSourceNode }: CanvasMed
     targetRef.current = null;
     if (!file || !position || !workflowId || busyRef.current) return;
     setError(null);
+    if (videoOnly.current && !file.type.startsWith("video/")) {
+      setError(t("Choose a video file."));
+      return;
+    }
     if (!/^(image|video)\//i.test(file.type)) {
       setError("Choose an image or video file.");
       return;

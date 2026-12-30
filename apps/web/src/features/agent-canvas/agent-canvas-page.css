@@ -73,6 +73,11 @@ body:has(.app-shell--workflow) {
   background: var(--workflow-shell);
 }
 
+.agent-canvas-page:has(> .codex-status-strip) {
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "rail status" "rail board";
+}
+
 .agent-canvas-board {
   position: relative;
   grid-area: board;

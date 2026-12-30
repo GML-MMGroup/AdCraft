@@ -153,6 +153,22 @@ describe("useAgentCanvasRuntime", () => {
     await waitFor(() => expect(result.current.state.runAdmissionNotice).toBeNull());
   });
 
+  it("hands only Codex drafts to a global Codex run, without migrating or running paid nodes", async () => {
+    const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
+    const draft = { node_id: "codex", revision: 2, node_type: "video", status: "draft",
+      summary_prompt: "Shot three", workflow_id: workflow.workflow_id } as CanvasNodeV2;
+    const nodes = [draft, { ...draft, node_id: "paid" }, { ...draft, status: "ready" as const, node_id: "done" }];
+    const mixed = { ...workflow, nodes };
+    const patch = vi.fn();
+    const { result } = renderHook(() => useAgentCanvasRuntime(mixed, callbacks, patch));
+    await result.current.actions.runAll(id => id !== "paid", true);
+    expect(api.runAgentCanvas).toHaveBeenCalledWith(workflow.workflow_id, {
+      scope: "selected_nodes", node_ids: ["codex"], expected_node_revisions: { codex: 2 },
+      retry_failed: false, source_action: "global_run",
+    }, expect.any(String));
+    expect(patch).not.toHaveBeenCalled();
+  });
+
   it("queues only the segment drafts and keeps the same operation on admission retry", async () => {
     const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
     const videos = [1, 2].map(i => ({

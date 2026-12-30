@@ -66,7 +66,7 @@ export function NodeWorkbenchError({ draft, executionError }: {
   }
   const message = draft.error ?? (executionError ? executionErrorMessage(executionError.message, t) : null);
   if (!message) {
-    return draft.promptSaveStatus === "saved" && draft.prompt.trim()
+    return !draft.usesCodex && draft.promptSaveStatus === "saved" && draft.prompt.trim()
       ? <p className="agent-node-workbench__prompt-saved" role="status">{t("Prompt ready · direct-ready")}</p>
       : null;
   }

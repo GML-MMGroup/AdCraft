@@ -1266,3 +1266,53 @@
 @media (prefers-reduced-motion: reduce) {
   .agent-node-workbench__prompt-caret { animation: none; }
 }
+
+.agent-node-workbench:has(.codex-workbench) {
+  width: min(460px, calc(100vw - var(--workflow-rail, 68px) - 32px));
+  min-height: 0;
+}
+.codex-workbench__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #c4cbd4;
+  font-size: 12px;
+}
+.codex-workbench .codex-workbench__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+.codex-workbench .codex-workbench__actions > button {
+  width: auto;
+  height: 34px;
+  padding: 0 13px;
+  font: 600 12px var(--font-workflow-ui, sans-serif);
+}
+.codex-workbench .codex-workbench__actions > button:last-child {
+  margin-left: auto;
+  color: #172122;
+  background: #c0eee4;
+}
+.codex-workbench .codex-workbench__actions > button:last-child:hover:not(:disabled) {
+  background: #d4fff6;
+  color: #152225;
+}
+.codex-workbench button:focus-visible {
+  outline: 2px solid #bceee4;
+  outline-offset: 2px;
+}
+.agent-node-workbench .codex-workbench .agent-node-workbench__prompt-editor {
+  height: 88px;
+  min-height: 0;
+}
+:root .agent-node-workbench .codex-workbench textarea:focus-visible {
+  outline: 1px solid #a4c9cf;
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+@media (max-width: 620px) {
+  .agent-node-workbench .codex-workbench .agent-node-workbench__prompt-editor { height: 66px; }
+}

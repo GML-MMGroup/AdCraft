@@ -20,6 +20,11 @@ import {
 import { PlayIcon } from "../../../icons.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
+import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
+import { CodexNodeBadge } from "../codex/CodexNodeBadge.tsx";
+import { CodexTaskSummary } from "../codex/CodexTaskSummary.tsx";
+import { CodexNodeToolbar } from "./CodexNodeToolbar.tsx";
+import { FilmExportLabel } from "../editing/FilmStatus.tsx";
 import type {
   CanvasNodeStatusV2,
   CanvasNodeTypeV2,
@@ -210,7 +215,7 @@ function NodeSurface({
     return <AgentCanvasAudioPlayer node={node} status={status} asset={asset} />;
   }
   if (node.node_type === "editing") {
-    return <EditingNodeSurface onOpenEditing={onOpenEditing ? () => onOpenEditing(node.node_id) : undefined} />;
+    return <EditingNodeSurface node={node} onOpenEditing={onOpenEditing ? () => onOpenEditing(node.node_id) : undefined} />;
   }
   return (
     <MediaSurface
@@ -238,20 +243,30 @@ export function AgentCanvasNodeCard({
 }: AgentCanvasNodeCardProps) {
   const t = useTranslation();
   const activity = nodeRunActivity(node);
-  const status = runPending || activity ? "working" : node.status;
-  const activityLabel = activity === "queued" ? t("Queued")
+  const { isCodex } = useCodexCanvas();
+  const editingExport = isCodex && node.node_type === "video"
+    && Boolean(node.metadata.source_export_id || asset?.source_type === "editing_export");
+  const { entry, usesCodex, active } = useCodexNode(node.node_id);
+  const codexStatus = entry?.queued ? "waiting" : entry?.task?.status;
+  const tracked = Boolean(codexStatus && (usesCodex || active));
+  const status = !tracked ? (runPending || activity ? "working" : node.status)
+    : active ? "working" : node.output_asset_id || codexStatus === "succeeded" ? "ready"
+    : codexStatus === "failed" ? "failed" : "draft";
+  const activityLabel = tracked ? undefined : activity === "queued" ? t("Queued")
     : activity === "waiting" ? t("Waiting to generate") : undefined;
   const previousNodeRef = useRef({
     nodeId: node.node_id, status, canonicalWorking: node.status === "working",
     outputAssetId: node.output_asset_id, outputVersionId: node.output_asset_version_id,
   });
   const [generationRevealNodeId, setGenerationRevealNodeId] = useState<string | null>(null);
-  const label = canvasNodeDisplayName(node, t);
+  const taskTitle = editingExport ? t("Exported video") : usesCodex || active ? entry?.queued?.title || entry?.task?.title
+    || (node.title !== NODE_TYPE_LABELS[node.node_type] ? node.title : undefined) : undefined;
+  const label = taskTitle || canvasNodeDisplayName(node, t);
   const resolvedMediaDimensions = mediaDimensions
     ?? (validAgentCanvasMediaDimensions(asset)
       ? { width: asset.width, height: asset.height }
       : null);
-  const generatingMediaType = status === "working"
+  const generatingMediaType = !tracked && status === "working"
     && (node.node_type === "image" || node.node_type === "video")
     ? node.node_type
     : null;
@@ -300,15 +315,18 @@ export function AgentCanvasNodeCard({
       data-testid={`agent-canvas-node-${node.node_id}`}
       data-node-type={node.node_type}
       data-node-status={status}
-      aria-label={`${label} node, ${activityLabel ?? NODE_STATUS_LABELS[status]}`}
+      aria-label={tracked ? label : `${label} node, ${activityLabel ?? NODE_STATUS_LABELS[status]}`}
     >
-      <AgentCanvasNodeHeader node={node} status={status} dimensions={resolvedMediaDimensions} activityLabel={activityLabel} />
+      <AgentCanvasNodeHeader node={node} status={status} dimensions={resolvedMediaDimensions}
+        activityLabel={activityLabel} taskTitle={taskTitle} />
       <div className="agent-canvas-node__surface">
-        {(!generatingMediaType || hasPriorMediaOutput) ? (
+        {tracked && entry && !asset && ["image", "video", "audio"].includes(node.node_type) ? (
+          <CodexTaskSummary entry={entry} />
+        ) : (!generatingMediaType || hasPriorMediaOutput) ? (
           <NodeSurface
             node={node}
             asset={asset}
-            status={status}
+            status={tracked && asset?.status === "ready" ? "ready" : tracked && active ? "draft" : status}
             label={label}
             revealToken={generationRevealToken}
             onOpenVideoPreview={onOpenVideoPreview}
@@ -324,13 +342,15 @@ export function AgentCanvasNodeCard({
             overMedia={hasPriorMediaOutput}
             statusLabel={activityLabel}
           />
-        ) : status === "working" && node.node_type !== "audio" ? (
+        ) : !tracked && status === "working" && node.node_type !== "audio" ? (
           <div className="agent-canvas-node__working" aria-label={`${node.node_type} node is working`}>
             <span className="agent-canvas-node__working-orbit" aria-hidden="true" />
             <span className="agent-canvas-node__working-sheen" aria-hidden="true" />
           </div>
         ) : null}
       </div>
+      {node.node_type !== "editing" && !editingExport && (usesCodex || active) && <CodexNodeBadge node={node} asset={asset} />}
+      {node.node_type === "video" && <FilmExportLabel node={node} editingExport={editingExport} />}
 
       {warning ? (
         <span className="agent-canvas-node__fallback-warning" role="status" title={warning}
@@ -351,6 +371,8 @@ function AgentCanvasNodeRendererComponent({
 }: AgentCanvasNodeRendererProps) {
   const t = useTranslation();
   const { onRendered } = data;
+  const { usesCodex, active } = useCodexNode(id);
+  const { isCodex } = useCodexCanvas();
   const workflowId = data.node.workflow_id;
   const shellRef = useRef<HTMLDivElement>(null);
   const updateNodeInternals = useUpdateNodeInternals();
@@ -444,7 +466,9 @@ function AgentCanvasNodeRendererComponent({
         mediaDimensions={validAgentCanvasMediaDimensions(assetDimensions) ? assetDimensions : null}
       />
       <CanvasNodeConnectionPulse workflowId={data.node.workflow_id} nodeId={id} width={nodeSize.width} height={nodeSize.height}/>
-      {workbench ? (
+      {workbench && (isCodex || usesCodex || active) ? (
+        <CodexNodeToolbar id={id}>{workbench}</CodexNodeToolbar>
+      ) : workbench ? (
         <NodeToolbar
           nodeId={id}
           isVisible

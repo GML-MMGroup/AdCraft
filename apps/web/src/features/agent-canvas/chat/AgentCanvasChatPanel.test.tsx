@@ -72,6 +72,7 @@ import type { BrandDecisionPanelV1 } from "../brand/brandDecisions.ts";
 import { normalizeBrandDecisionPanelV1 } from "../brand/brandDecisionNormalizers.ts";
 import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 import { LocaleProvider } from "../../../i18n/locale.tsx";
+import { CodexCanvasContext, emptyCodexCanvas } from "../codex/context.ts";
 import { LanguageSwitcher } from "../../../components/LanguageSwitcher.tsx";
 import { normalizeAgentCanvasChatTimelineV2 } from "../model/normalizers.ts";
 
@@ -2641,6 +2642,40 @@ describe("AgentCanvasChatPanel decision dock overlay", () => {
     );
     return { ...rendered, chat };
   }
+
+  it("keeps the history and open question readable but moves conversation to Codex", () => {
+    const chat = mockChatResult([{
+      item_type: "message", message_kind: "conversation", message_id: "history",
+      conversation_id: "conversation-1", speaker: "user", text: "Show the noodles up close.",
+      sequence: 1, linked_node_ids: [], script_node_id: null, proposal_id: null, capability_id: null,
+      created_at: "2026-11-11T00:00:00Z",
+    }]);
+    panelMocks.useAgentCanvasChat.mockReturnValue({
+      ...chat, state: { ...chat.state, guidedInteraction: openInteraction() },
+    });
+    const show = (isCodex: boolean) => (
+      <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex, projectName: "Noodles", projectId: "proj1" }}>
+        <AgentCanvasChatPanel workflow={roleMotionWorkflow} chatRevision={0} chatEvents={[]} onFocusNode={vi.fn()} />
+      </CodexCanvasContext.Provider>
+    );
+    const { rerender } = render(show(true));
+    expect(screen.getByText("Show the noodles up close.")).toBeTruthy();
+    expect(screen.getByText("How long should the ad be?")).toBeTruthy();
+    expect(screen.getByText("15 seconds")).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
+    expect(screen.getByText("$adcraft Continue the AdCraft project “Noodles” (proj1)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy instruction" })).toBeTruthy();
+    expect(panelMocks.useAgentCanvasChat).toHaveBeenCalledWith(expect.objectContaining({
+      brandMode: false, brandContextReady: false,
+    }));
+    rerender(show(false));
+    expect(screen.getByRole("textbox", { name: "Message AdCraft Video Agent" })).toBeTruthy();
+    expect(screen.queryByText("Continue in Codex")).toBeNull();
+    expect(chat.actions.submit).not.toHaveBeenCalled();
+    expect(chat.actions.submitGuidedInteraction).not.toHaveBeenCalled();
+  });
 
   function directionInteraction(): GuidedInteractionV1 {
     return {

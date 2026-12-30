@@ -8,6 +8,7 @@ import { mediaAssetPreviewPath } from "../../../workflow/mediaPreview.ts";
 import { StableMediaPreview } from "../../../workflow/StableMediaPreview.tsx";
 import { useUiLocale } from "../../../i18n/locale.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { useCodexNode } from "../codex/context.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
 import { outputReferenceNote } from "../model/outputReferenceNote.ts";
 import { REFERENCE_IMAGE_REJECTION_LABEL } from "./referenceImageRejection.ts";
@@ -82,6 +83,7 @@ export function NodeReferenceStrip({
 }) {
   const t = useTranslation("en-US");
   const locale = useUiLocale();
+  const { usesCodex } = useCodexNode(node.node_id);
   const inboundBindings = workflow.bindings
     .filter((binding) => binding.target_node_id === node.node_id)
     .sort((left, right) => left.order - right.order)
@@ -89,14 +91,17 @@ export function NodeReferenceStrip({
       const source = sourcePresentation(workflow, binding, runtimeSnapshot);
       const label = binding.label || source.name || `${t("Reference")} ${index + 1}`;
       const title = source.name || label;
-      const warning = source.willSkip ? t("{label} is not ready and will be skipped.", { label: title }) : null;
+      const warning = !source.willSkip ? null : usesCodex ? t("Waiting for {inputs}", { inputs: title })
+        : t("{label} is not ready and will be skipped.", { label: title });
       return { binding, label, title, previewUrl: source.previewUrl, warning };
     });
 
   const note = outputReferenceNote(workflow, node, locale);
   if (!inboundBindings.length && !note) return null;
   const missing = inboundBindings.filter(({ warning }) => warning);
-  const readinessNote = missing.length > 1
+  const readinessNote = usesCodex && missing.length
+    ? t("Waiting for {inputs}", { inputs: new Intl.ListFormat(locale).format(missing.map(item => item.title)) })
+    : missing.length > 1
     ? t("{labels} are not ready and will be skipped.", { labels: new Intl.ListFormat(locale).format(missing.map(item => item.title)) })
     : missing[0]?.warning;
 

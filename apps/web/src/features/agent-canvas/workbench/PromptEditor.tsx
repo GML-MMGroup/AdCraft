@@ -80,7 +80,8 @@ export function PromptEditor({
 
       event.preventDefault();
       const height = lineHeight();
-      const nextLine = Math.round(editor.scrollTop / height) + (event.deltaY > 0 ? VISIBLE_LINES : -VISIBLE_LINES);
+      const pageLines = editor.clientHeight ? Math.max(1, Math.floor(editor.clientHeight / height)) : VISIBLE_LINES;
+      const nextLine = Math.round(editor.scrollTop / height) + (event.deltaY > 0 ? pageLines : -pageLines);
       const nextScrollTop = nextLine * height;
       editor.scrollTop = Math.max(0, Math.min(maximumScroll, nextScrollTop));
     };

@@ -105,6 +105,9 @@ import { useMediaMentions, type ComposerDrop } from "./useMediaMentions.ts";
 import { compactVersion, emptyDraft, serializeMentions } from "./mediaMentions.ts";
 import { GuidedAnswerBubble } from "./GuidedAnswerBubble.tsx";
 import { GuidedQuestionBubble } from "./GuidedQuestionBubble.tsx";
+import { ReadOnlyDecisions, ReadOnlyInteraction } from "./ReadOnlyInteraction.tsx";
+import { CodexChatNotice } from "../codex/CodexStatusStrip.tsx";
+import { useCodexCanvas } from "../codex/context.ts";
 import { AgentThinkingBlock } from "./AgentThinkingBlock.tsx";
 import { LiveAssistantTurn } from "./LiveAssistantTurn.tsx";
 import { brandThinkingAnchor, thinkingAnchorForItem, streamHasTimelineTarget } from "./thinkingAnchors.ts";
@@ -251,6 +254,8 @@ export function AgentCanvasChatPanel({
   renderedCanvasNodeIds?: ReadonlySet<string>;
 }) {
   const t = useTranslation();
+  const { isCodex, settingsPending } = useCodexCanvas();
+  const readOnly = isCodex || settingsPending;
   const chat = useAgentCanvasChat({
     workflow,
     runtime,
@@ -260,9 +265,10 @@ export function AgentCanvasChatPanel({
     onWorkflowRefresh,
     onRuntimeRefresh,
     onAssetsRefresh,
-    brandMode,
+    // Both automatic brand questions and guided advances need the provider director.
+    brandMode: brandMode && !readOnly,
     brandStage,
-    brandContextReady,
+    brandContextReady: brandContextReady && !readOnly,
     brandContinuationPending: brandDecisions?.workflow_id === workflow.workflow_id
       && (brandDecisions.continuation?.status === "running" || brandDecisions.continuation?.status === "queued"),
     onBrandDecisionsRefresh,
@@ -359,7 +365,7 @@ export function AgentCanvasChatPanel({
   const mentions = useMediaMentions({
     workflow, onWorkflowRefresh, textarea: composerTextareaRef, dropRef: composerDropRef,
     guidedKey: conceptInteraction ? shownInteractionKey ?? undefined : undefined,
-    disabled: Boolean(conceptInteraction) || chat.state.sending, collapsed,
+    disabled: readOnly || Boolean(conceptInteraction) || chat.state.sending, collapsed,
   });
   const { context: composerContext, open: mentionOpen } = mentions;
   const { text: draft, bindings } = mentions.draft;
@@ -371,7 +377,7 @@ export function AgentCanvasChatPanel({
     : null;
   const inlineBrandForm = standaloneGuidedInteraction?.content.content_kind === "brand_form"
     ? standaloneGuidedInteraction.content : null;
-  const inlineChoice = conceptInteraction && conceptContent && (
+  const inlineChoice = !readOnly && conceptInteraction && conceptContent && (
     conceptContent.capability_id.startsWith("brand_hypothesis")
     || conceptContent.capability_id === "brand_creative-route"
     || (conceptContent.options.length >= 3 && !isBrandCustomInputCard(conceptInteraction))
@@ -614,7 +620,7 @@ export function AgentCanvasChatPanel({
       sequence: answer.sequence,
       answer,
     })),
-    ...projectPendingGuidedQuestions(currentProposalOwnsQuestion ? null : standaloneGuidedInteraction, chat.state.guidedAnswerBubbles)
+    ...projectPendingGuidedQuestions(readOnly || currentProposalOwnsQuestion ? null : standaloneGuidedInteraction, chat.state.guidedAnswerBubbles)
       .map((question, index): TimelineEntry => ({
         entry_type: "guided_question",
         key: question.bubble_id,
@@ -640,6 +646,7 @@ export function AgentCanvasChatPanel({
     chat.state.items,
     failedTurnsByMessageId,
     currentProposalOwnsQuestion,
+    readOnly,
     stageTimeline,
     standaloneGuidedInteraction,
   ]);
@@ -1087,8 +1094,8 @@ export function AgentCanvasChatPanel({
           compact={options.compactCapability}
           turn={chat.state.turnsById[item.turn_id] ?? null}
           retrying={Boolean(chat.state.retryingSourceTurnIds[item.turn_id])}
-          onRetry={() => void chat.actions.retryCapabilityActivity(item)}
-          onReviseRequest={() => {
+          onRetry={readOnly ? undefined : () => void chat.actions.retryCapabilityActivity(item)}
+          onReviseRequest={readOnly ? undefined : () => {
             setDraft(`Revise the ${item.capability_display_name} request: `);
             window.requestAnimationFrame(() => (mentions.editor.current ?? composerTextareaRef.current)?.focus());
           }}
@@ -1113,6 +1120,7 @@ export function AgentCanvasChatPanel({
       );
     }
     if (item.item_type === "command_plan") {
+      if (readOnly) return <GuidedQuestionBubble key={item.command_plan.plan_id} label={item.command_plan.target_summary || t("Confirm changes")} />;
       return (
         <CommandPlanCard
           key={`command-${item.command_plan.plan_id}`}
@@ -1149,6 +1157,7 @@ export function AgentCanvasChatPanel({
       return <TimelineHydrationSkeleton itemType="decision_bundle" />;
     }
     if (item.item_type === "decision_bundle") {
+      if (readOnly) return <ReadOnlyDecisions key={item.decision_bundle.bundle_id} bundle={item.decision_bundle} />;
       return (
         <DecisionBundleCard
           key={`decision-bundle-${item.decision_bundle.bundle_id}`}
@@ -1176,10 +1185,10 @@ export function AgentCanvasChatPanel({
             item.proposal.materialization
             && chat.state.retryingSourceTurnIds[item.proposal.materialization.turn_id]
           )}
-          onRetryMaterialization={item.proposal.materialization
+          onRetryMaterialization={!readOnly && item.proposal.materialization
             ? () => chat.actions.retryProposalMaterialization(item.proposal.materialization!)
             : undefined}
-          onRevise={(proposalId, action, instruction) => (
+          onRevise={readOnly ? undefined : (proposalId, action, instruction) => (
             chat.actions.reviseProposal(proposalId, action, instruction)
           )}
           readOnly
@@ -1291,7 +1300,7 @@ export function AgentCanvasChatPanel({
             {chat.state.loading && !chat.state.items.length ? (
               <div className="agent-chat__empty">{t("Loading conversation...")}</div>
             ) : null}
-            {!chat.state.loading && !showWorking
+            {!readOnly && !chat.state.loading && !showWorking
               && !timelineEntries.length && !inlineBrandForm && !finalVideoUrl && !idleStatus
               && !chat.state.currentSessionActions.length && !chat.actions.continueProduction ? (
               <div className="agent-chat__empty agent-chat__welcome">
@@ -1349,7 +1358,7 @@ export function AgentCanvasChatPanel({
                     <FailedTurnBubble
                       turn={entry.turn}
                       retrying={Boolean(chat.state.retryingSourceTurnIds[entry.turn.turn_id])}
-                      onRetry={() => void chat.actions.retryTurn(entry.turn)}
+                      onRetry={readOnly ? undefined : () => void chat.actions.retryTurn(entry.turn)}
                     />
                   );
                 }
@@ -1411,6 +1420,10 @@ export function AgentCanvasChatPanel({
                 );
               }}
             />
+            {readOnly ? (
+              standaloneGuidedInteraction?.status === "open" && !currentProposalOwnsQuestion
+                && <ReadOnlyInteraction interaction={standaloneGuidedInteraction} />
+            ) : <>
             {inlineBrandForm && standaloneGuidedInteraction?.status === "open" && !waitingForInteraction && (
               <div className="brand-deck-message" hidden={currentInteractionSubmitted}>
                 {interactionDockCollapsed && (
@@ -1452,6 +1465,7 @@ export function AgentCanvasChatPanel({
               ? <GuidanceAwaitingRow awaiting={awaiting} />
               : !showWorking && !standaloneGuidedInteraction && idleStatus
                 && <div className="agent-chat__activity" role="status">{t(idleStatus)}</div>}
+            </>}
             {chat.state.timelineRecovery ? (
               <ConversationRecoverySurface
                 recovery={chat.state.timelineRecovery}
@@ -1472,7 +1486,7 @@ export function AgentCanvasChatPanel({
             <ChevronDownIcon />
           </button>
         ) : null}
-        {standaloneGuidedInteraction && !inlineChoice && !inlineBrandForm && !currentInteractionOptimisticallyDismissed
+        {!readOnly && standaloneGuidedInteraction && !inlineChoice && !inlineBrandForm && !currentInteractionOptimisticallyDismissed
           && !waitingForInteraction
           && interactionDockCollapsed ? (
           <button
@@ -1490,7 +1504,7 @@ export function AgentCanvasChatPanel({
           </button>
         ) : null}
         {/* Keep the draft mounted while collapsed or waiting for submission to be accepted. */}
-        {standaloneGuidedInteraction && !inlineChoice && !inlineBrandForm && !waitingForInteraction ? (
+        {!readOnly && standaloneGuidedInteraction && !inlineChoice && !inlineBrandForm && !waitingForInteraction ? (
           <div
             hidden={interactionDockCollapsed || currentInteractionOptimisticallyDismissed}
             className={`agent-chat__current-interaction agent-chat__current-interaction--overlay${isBrandCustomInputCard(standaloneGuidedInteraction) ? ` agent-chat__current-interaction--brand-custom-input${standaloneGuidedInteraction.content.content_kind === "concept_choice" && standaloneGuidedInteraction.content.options.length > 3 ? " agent-chat__current-interaction--brand-custom-input-expanded" : ""}` : ""}`}
@@ -1511,6 +1525,7 @@ export function AgentCanvasChatPanel({
         ) : null}
       </div>
 
+      {isCodex ? <CodexChatNotice /> : !settingsPending && <>
       {skillSubmissionIssue ? (
         <section className="agent-chat__recovery is-interaction" role="alert">
           <p>{skillSubmissionIssue}</p>
@@ -1827,13 +1842,14 @@ export function AgentCanvasChatPanel({
           </div>
         ) : null}
       </div>
+      </>}
     </aside>
   );
 
   return (
     <>
-    {brandConfirmationToast}
-    {brandSkillPicker}
+    {!readOnly && brandConfirmationToast}
+    {!readOnly && brandSkillPicker}
     {collapsed && showCollapsedTrigger && <button
       className="agent-chat__collapsed-trigger"
       type="button"

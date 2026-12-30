@@ -1,0 +1,57 @@
+import type { FilmCheckV1, FilmProblemCodeV1 } from "../codex/wire.ts";
+
+const problems: Record<FilmProblemCodeV1, [string, string]> = {
+  no_shots: ["还没有镜头，请先连接视频或在 Codex 中安排分镜。", "Connect clips or plan the shots in Codex."],
+  clip_missing: ["还没有完成的视频。", "The clip is missing."],
+  clip_not_ready: ["视频还没准备好。", "The clip is not ready yet."],
+  clip_too_short: ["视频比计划短，请补足时长。", "The clip is too short. Use a longer take."],
+  clip_not_on_timeline: ["请把当前版本的视频放到时间线上。", "Place the current clip on the timeline."],
+  clip_length_wrong: ["请按计划调整片段时长。", "Adjust the clip to its planned length."],
+  clip_order_wrong: ["请按分镜顺序排列视频。", "Put the clips in shot order."],
+  timeline_gap: ["时间线上有空隙，请把片段接起来。", "Close the gap between clips on the timeline."],
+  timeline_length_wrong: ["时间线总时长与计划不符。", "The timeline length differs from the plan."],
+  music_missing: ["计划中的音乐还没有放好。", "The planned music still needs to be added."],
+  sound_missing: ["缺少声音，请补上音轨。", "Sound is missing. Add an audio track."],
+  clip_is_local_composition: ["本地合成的片段只供预览，请换成完成的视频。", "This local composition is for preview. Replace it with a finished clip."],
+  export_missing: ["还没有导出视频。", "The video has not been exported yet."],
+  export_outdated: ["素材或时间线有变化，请重新导出。", "The edit or clips changed. Export again."],
+  export_length_wrong: ["导出视频的时长与计划不符。", "The exported video differs from the planned length."],
+};
+
+function knownProblem(code: string): code is FilmProblemCodeV1 {
+  return Object.hasOwn(problems, code);
+}
+
+export function filmProblems(film: FilmCheckV1, zh: boolean): string[] {
+  const shot = (n: number) => zh ? `第 ${n} 镜` : `Shot ${n}`;
+  const messages = film.problems.map(({ code, shot_number, message }) => {
+    const prefix = shot_number ? shot(shot_number) + " · " : "";
+    if (code === "music_missing" && !film.sound.music_ready) {
+      return prefix + (zh ? "计划中的音乐还没完成。" : "The planned music is not ready yet.");
+    }
+    return prefix + (knownProblem(code)
+      ? problems[code][zh ? 0 : 1]
+      : (zh ? "请检查这段剪辑。" : "Check this edit. ") + message);
+  });
+  for (const number of film.missing_shot_numbers) {
+    if (!film.problems.some(item => item.shot_number === number && ["clip_missing", "clip_not_ready"].includes(item.code))) {
+      messages.push(shot(number) + " · " + problems.clip_missing[zh ? 0 : 1]);
+    }
+  }
+  if (film.sound.music_node_id && !film.sound.music_on_timeline && !film.problems.some(item => item.code === "music_missing")) {
+    messages.push(problems.music_missing[zh ? 0 : 1]);
+  }
+  return messages;
+}
+
+export function isFinalFilm(film: FilmCheckV1, assetId?: string | null, versionId?: string | null) {
+  const expected = film.target_seconds ?? film.planned_seconds;
+  const { seconds, frame_rate } = film.export ?? {};
+  if (expected && seconds && frame_rate && Math.abs(seconds - expected) * frame_rate > 1 + 1e-6) return false;
+  return film.state === "final" && film.export?.is_current === true &&
+    (!assetId || assetId === film.export.asset_id) && (!versionId || versionId === film.export.version_id) &&
+    !film.missing_shot_numbers.length && !film.problems.some(problem => problem.severity === "blocking") &&
+    (!film.sound.music_node_id || (film.sound.music_ready && film.sound.music_on_timeline && !film.sound.silent)) &&
+    film.shots.length > 0 && film.shots.every(shot =>
+      shot.clip_state === "ready" && shot.clip_method !== "local_composition");
+}

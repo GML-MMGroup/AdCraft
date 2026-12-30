@@ -70,6 +70,8 @@ export const AGENT_CANVAS_SSE_EVENT_TYPES = [
   "storyboard_sequence_planned",
   "editing_prepared",
   "agent_settings_updated",
+  "codex_task_updated",
+  "codex_state_updated",
   "agent_auto_run_requested",
   "agent_auto_run_submitted",
   "agent_auto_run_failed",

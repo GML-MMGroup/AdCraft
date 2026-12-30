@@ -1,17 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { agentCanvasApi, isV2ApiError } from "../../../api/agentCanvasApi.ts";
+import { useUiLocale } from "../../../i18n/locale.tsx";
+import { useTranslation } from "../../../i18n/useTranslation.ts";
 import type {
+  AgentExecutionSettingsPatchV2,
   AgentExecutionSettingsV2,
-  AgentMediaExecutionModeV2,
 } from "../../../types-v2.ts";
+import { codexErrorMessage } from "../codex/errors.ts";
 
 type SettingsConflict = {
-  desiredMode: AgentMediaExecutionModeV2;
+  patch: AgentExecutionSettingsPatchV2;
   message: string;
 };
 
 type SettingsRead = ReturnType<typeof agentCanvasApi.agentCanvasExecutionSettings>;
+
+function newestSettings(value: AgentExecutionSettingsV2) {
+  return (previous: AgentExecutionSettingsV2 | null) =>
+    previous?.workflow_id === value.workflow_id && previous.revision > value.revision ? previous : value;
+}
 
 const executionSettingsReads = new Map<string, {
   promise: SettingsRead;
@@ -41,114 +49,92 @@ export function __resetExecutionSettingsReadsForTests() {
   executionSettingsReads.clear();
 }
 
-function errorMessage(error: unknown): string {
-  if (isV2ApiError(error)) {
-    if (error.code === "agent_settings_precondition_required") {
-      return "The current execution setting must be reloaded before it can be changed.";
-    }
-    if (error.code === "agent_execution_mode_invalid") {
-      return "The selected execution mode is not supported.";
-    }
-    if (error.code === "workflow_not_found") return "This workflow no longer exists.";
-    if (error.code === "workflow_not_agent_canvas") return "Execution mode is unavailable for this workflow.";
-  }
-  return error instanceof Error && error.message.trim()
-    ? error.message
-    : "Execution mode could not be updated.";
-}
-
 export function useAgentCanvasExecutionSettings(
   workflowId: string,
   eventRevision: number,
 ) {
-  const [settings, setSettings] = useState<AgentExecutionSettingsV2 | null>(null);
-  const [loading, setLoading] = useState(true);
+  const t = useTranslation();
+  const language = useUiLocale() === "zh-CN" ? "zh" : "en";
+  const [saved, setSaved] = useState<AgentExecutionSettingsV2 | null>(null);
+  const [loadedWorkflowId, setLoadedWorkflowId] = useState<string | null>(null);
+  const loading = loadedWorkflowId !== workflowId;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState<SettingsConflict | null>(null);
   const activeWorkflowIdRef = useRef(workflowId);
+  const readSequence = useRef(0);
   activeWorkflowIdRef.current = workflowId;
+  const settings = saved?.workflow_id === workflowId ? saved : null;
 
-  const load = useCallback(async ({ force = false }: { force?: boolean } = {}) => {
-    setLoading(true);
+  const load = useCallback(async (force = true) => {
+    if (!workflowId) return;
+    const sequence = ++readSequence.current;
+    setLoadedWorkflowId(null);
     try {
-      const response = await readExecutionSettings(workflowId, force);
-      if (activeWorkflowIdRef.current !== workflowId) return null;
-      setSettings(response.value);
+      const { value } = await readExecutionSettings(workflowId, force);
+      if (activeWorkflowIdRef.current !== workflowId || sequence !== readSequence.current) return;
+      setSaved(newestSettings(value));
       setError(null);
-      return response.value;
-    } catch (loadError) {
-      if (activeWorkflowIdRef.current === workflowId) setError(errorMessage(loadError));
-      return null;
+    } catch {
+      if (activeWorkflowIdRef.current === workflowId && sequence === readSequence.current) {
+        setError(t("Execution settings could not be loaded. Try again."));
+      }
     } finally {
-      if (activeWorkflowIdRef.current === workflowId) setLoading(false);
+      if (activeWorkflowIdRef.current === workflowId && sequence === readSequence.current) setLoadedWorkflowId(workflowId);
     }
+  }, [t, workflowId]);
+
+  useEffect(() => {
+    setConflict(null);
+    setError(null);
+    setSaving(false);
+    setSaved(null);
   }, [workflowId]);
 
   useEffect(() => {
-    setSettings(null);
-    setConflict(null);
-    setError(null);
-    void load({ force: eventRevision > 0 });
+    void load(eventRevision > 0);
   }, [eventRevision, load]);
 
-  const commitMode = useCallback(async (
-    desiredMode: AgentMediaExecutionModeV2,
-    current: AgentExecutionSettingsV2,
-  ) => {
-    if (saving) return;
+  const update = async (patch: AgentExecutionSettingsPatchV2) => {
+    if (!settings || loading || saving) return;
     setSaving(true);
     setError(null);
     setConflict(null);
-    setSettings({ ...current, media_execution_mode: desiredMode });
     try {
-      const response = await agentCanvasApi.patchAgentCanvasExecutionSettings(
-        workflowId,
-        { media_execution_mode: desiredMode },
-        current.revision,
+      const { value } = await agentCanvasApi.patchAgentCanvasExecutionSettings(
+        workflowId, patch, settings.revision,
       );
-      if (activeWorkflowIdRef.current === workflowId) setSettings(response.value);
-    } catch (updateError) {
+      executionSettingsReads.delete(workflowId);
       if (activeWorkflowIdRef.current !== workflowId) return;
-      if (
-        isV2ApiError(updateError)
-        && (updateError.status === 412 || updateError.status === 428)
-      ) {
-        const latest = await load({ force: true });
-        setConflict({
-          desiredMode,
-          message: updateError.status === 412
-            ? "Execution mode changed in another session. Review the current value, then retry."
-            : "Execution mode was reloaded because its revision was missing. Retry the change explicitly.",
-        });
-        if (!latest) setSettings(current);
+      setSaved(newestSettings(value));
+    } catch (cause) {
+      if (activeWorkflowIdRef.current !== workflowId) return;
+      if (isV2ApiError(cause) && [409, 412, 428].includes(cause.status)) {
+        await load();
+        if (activeWorkflowIdRef.current === workflowId) {
+          const message = cause.status === 409 ? codexErrorMessage(cause, language)
+            : t(cause.status === 428
+              ? "Execution mode was reloaded because its revision was missing. Retry the change explicitly."
+              : "Execution mode changed in another session. Review the current value, then retry.");
+          setConflict({ patch, message });
+        }
+      } else if (isV2ApiError(cause) && (cause.code === "agent_execution_mode_invalid" || cause.code === "generation_executor_invalid")) {
+        setError(t("The selected execution mode is not supported."));
+      } else if (isV2ApiError(cause) && cause.code === "workflow_not_found") {
+        setError(t("This workflow no longer exists."));
+      } else if (isV2ApiError(cause) && cause.code === "workflow_not_agent_canvas") {
+        setError(t("Execution mode is unavailable for this workflow."));
       } else {
-        setSettings(current);
-        setError(errorMessage(updateError));
+        setError(codexErrorMessage(cause, language));
       }
     } finally {
       if (activeWorkflowIdRef.current === workflowId) setSaving(false);
     }
-  }, [load, saving, workflowId]);
-
-  const setMode = useCallback(async (mode: AgentMediaExecutionModeV2) => {
-    if (!settings || settings.media_execution_mode === mode) return;
-    await commitMode(mode, settings);
-  }, [commitMode, settings]);
-
-  const retryConflict = useCallback(async () => {
-    if (!conflict || !settings) return;
-    await commitMode(conflict.desiredMode, settings);
-  }, [commitMode, conflict, settings]);
+  };
 
   return {
-    settings,
-    loading,
-    saving,
-    error,
-    conflict,
-    setMode,
-    retryConflict,
+    settings, loading, saving, error, conflict, update,
+    reload: () => load(),
     dismissConflict: () => setConflict(null),
   };
 }

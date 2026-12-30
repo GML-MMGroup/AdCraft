@@ -24,6 +24,13 @@ function event(eventType: string, overrides: Partial<CanvasRuntimeEventV2> = {})
 }
 
 describe("runtimeEventPolicy", () => {
+  it.each(["codex_task_updated", "codex_state_updated"] as const)("routes %s to the Codex projection", type => {
+    expect(AGENT_CANVAS_SSE_EVENT_TYPES).toContain(type);
+    expect(runtimeEventPolicy(event(type))).toMatchObject({
+      refreshCodex: true, refreshChat: false, refreshWorkflow: type === "codex_state_updated",
+    });
+  });
+
   it.each(["agent_command_queued", "agent_command_completed", "agent_command_failed",
     "parent_derived_materialization_queued", "materialization_prompt_preparation_dependency_wait",
     "editing_export_queued", "editing_export_completed", "editing_export_failed", "editing_export_cancelled",

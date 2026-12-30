@@ -1,0 +1,118 @@
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
+import { LocaleProvider } from "../../../i18n/locale.tsx";
+import type { AgentCanvasWorkflowV2, CanvasNodeV2 } from "../../../types-v2.ts";
+import { CodexCanvasContext, emptyCodexCanvas } from "../codex/context.ts";
+import { normalizeFilmCheckV1 } from "../codex/wire.ts";
+import final from "../codex/fixtures/film.final.json";
+import incomplete from "../codex/fixtures/film.incomplete.json";
+import { EditingNodeSurface } from "../canvas/EditingNodeSurface.tsx";
+import { FilmExportLabel } from "./FilmStatus.tsx";
+import { FilmChecksContext, useFilmChecks } from "./useFilmChecks.ts";
+import { isFinalFilm } from "./filmMessages.ts";
+
+const node = { workflow_id: final.workflow_id, node_id: final.editing_node_id, node_type: "editing" } as CanvasNodeV2;
+const workflow = { workflow_id: node.workflow_id, nodes: [node], revision: 2 } as AgentCanvasWorkflowV2;
+const completed = normalizeFilmCheckV1(final);
+const reloadWorkflow = vi.fn();
+const openEditor = vi.fn();
+
+function Canvas({ codex = true, zh = false }: { codex?: boolean; zh?: boolean }) {
+  const films = useFilmChecks(workflow, codex);
+  return <LocaleProvider initialLocale={zh ? "zh-CN" : "en-US"}>
+    <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: codex, reloadWorkflow }}>
+      <FilmChecksContext.Provider value={films}>
+        <EditingNodeSurface node={node} onOpenEditing={openEditor} />
+        <FilmExportLabel node={node} exportAssetId={final.export.asset_id} />
+      </FilmChecksContext.Provider>
+    </CodexCanvasContext.Provider>
+  </LocaleProvider>;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+describe("Editing in a Codex project", () => {
+  it("names missing shots and sound, places available clips and refreshes the editing node", async () => {
+    const get = vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValue(normalizeFilmCheckV1(incomplete));
+    const assemble = vi.spyOn(agentCanvasApi, "assembleFilm").mockResolvedValue({
+      changed: true, film: { ...completed, state: "ready_to_export", export: null },
+    });
+    render(<Canvas zh />);
+    expect(await screen.findByText(/第 3 镜/)).toBeTruthy();
+    expect(get).toHaveBeenCalledWith(node.workflow_id, node.node_id, expect.any(AbortSignal));
+    expect(screen.getByText(/第 5 镜/)).toBeTruthy();
+    expect(screen.getByText(/音乐还没完成/)).toBeTruthy();
+    expect(screen.getByText("预览，未完成")).toBeTruthy();
+    fireEvent.click(screen.getByText("放入已完成的片段"));
+    expect(await screen.findByText("可以导出")).toBeTruthy();
+    expect(assemble).toHaveBeenCalledWith(node.workflow_id, node.node_id);
+    expect(reloadWorkflow).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "打开剪辑编辑器" }));
+    expect(openEditor).toHaveBeenCalledOnce();
+  });
+
+  it("labels the matching export final only when current, complete and made with finished clips", async () => {
+    vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValue(completed);
+    render(<Canvas />);
+    await waitFor(() => expect(screen.getAllByText("Finished film")).toHaveLength(2));
+    expect(isFinalFilm(completed, "older-asset")).toBe(false);
+    expect(isFinalFilm(completed, final.export.asset_id, "older-version")).toBe(false);
+    expect(isFinalFilm({ ...completed, state: "preview" })).toBe(false);
+    expect(isFinalFilm({ ...completed, export: { ...final.export, is_current: false } })).toBe(false);
+    expect(isFinalFilm({ ...completed, missing_shot_numbers: [3] })).toBe(false);
+    expect(isFinalFilm({ ...completed, shots: [] })).toBe(false);
+    expect(isFinalFilm({ ...completed, sound: { ...completed.sound, silent: true } })).toBe(false);
+    expect(isFinalFilm({ ...completed, export: { ...final.export, seconds: 30 + 1 / 24 } })).toBe(true);
+    expect(isFinalFilm({ ...completed, export: { ...final.export, seconds: 30.1 } })).toBe(false);
+    expect(isFinalFilm({ ...completed, shots: [{ ...completed.shots[0], clip_method: "local_composition" }] })).toBe(false);
+  });
+
+  it("rechecks a replaced clip even if only the node has advanced, ignoring layout changes", async () => {
+    const get = vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValueOnce(completed)
+      .mockResolvedValue(normalizeFilmCheckV1(incomplete));
+    const clip = { ...node, node_type: "video" as const, node_id: "clip", output_asset_version_id: "v1" };
+    const initialProps = { ...workflow, nodes: [node, clip] };
+    const view = renderHook(current => useFilmChecks(current, true), { initialProps });
+    await waitFor(() => expect(view.result.current.checks.get(node.node_id)).toBe(completed));
+    view.rerender({ ...initialProps, layout_revision: 10 });
+    expect(get).toHaveBeenCalledOnce();
+    view.rerender({ ...initialProps, nodes: [node, { ...clip, output_asset_version_id: "v2" }] });
+    expect(view.result.current.checks.size).toBe(0);
+    await waitFor(() => expect(view.result.current.checks.get(node.node_id)?.state).toBe("incomplete"));
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps older imported exports marked as previews without a matching film check", () => {
+    render(<LocaleProvider initialLocale="en-US">
+      <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>
+        <FilmExportLabel node={{ ...node, node_type: "video" }} editingExport />
+      </CodexCanvasContext.Provider>
+    </LocaleProvider>);
+    expect(screen.getByText("Preview, unfinished")).toBeTruthy();
+  });
+
+  it("keeps the editor usable after a film check error and names shots on a conflict", async () => {
+    vi.spyOn(agentCanvasApi, "getFilm").mockRejectedValueOnce({ status: 404 }).mockResolvedValue(completed);
+    vi.spyOn(agentCanvasApi, "assembleFilm").mockRejectedValue({ code: "film_shots_missing", details: { missing_shot_numbers: [3, 5] } });
+    render(<Canvas />);
+    fireEvent.click(await screen.findByText("Retry"));
+    fireEvent.click(await screen.findByText("Place finished clips"));
+    expect((await screen.findByRole("alert")).textContent).toContain("3, 5");
+    expect(screen.getByRole("button", { name: "Open editing editor" })).toHaveProperty("disabled", false);
+  });
+
+  it("keeps provider editing unchanged and never requests a film check", () => {
+    const get = vi.spyOn(agentCanvasApi, "getFilm");
+    render(<Canvas codex={false} />);
+    expect(get).not.toHaveBeenCalled();
+    expect(screen.queryByText("Film check")).toBeNull();
+    expect(screen.queryByText("Preview, unfinished")).toBeNull();
+    expect(screen.getByRole("button", { name: "Open editing editor" })).toBeTruthy();
+  });
+});

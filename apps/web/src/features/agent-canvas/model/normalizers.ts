@@ -168,7 +168,7 @@ import { isBrandCustomInputCapabilityId } from "./brandCustomInput.ts";
 
 type JsonRecord = Record<string, unknown>;
 
-const CANVAS_NODE_TYPES = new Set<CanvasNodeTypeV2>(["text", "script", "image", "video", "audio", "editing"]);
+export const CANVAS_NODE_TYPES = new Set<CanvasNodeTypeV2>(["text", "script", "image", "video", "audio", "editing"]);
 const COMMAND_NODE_TYPES = new Set<Exclude<CanvasNodeTypeV2, "editing">>(["text", "script", "image", "video", "audio"]);
 const CANVAS_NODE_STATUSES = new Set<CanvasNodeStatusV2>(["draft", "working", "ready", "failed"]);
 const CANVAS_NODE_EXECUTION_MODES = new Set<CanvasNodeExecutionModeV2>(["generative", "source_only"]);
@@ -223,7 +223,7 @@ const CANVAS_MODEL_AVAILABILITIES = new Set<CanvasModelSummaryV2["availability"]
   "unsupported",
   "deprecated",
 ]);
-const CANVAS_CREATIVE_ROLES = new Set<CanvasCreativeRoleV2>([
+export const CANVAS_CREATIVE_ROLES = new Set<CanvasCreativeRoleV2>([
   "creative_brief",
   "world_setting",
   "script",
@@ -240,7 +240,7 @@ const CANVAS_CREATIVE_ROLES = new Set<CanvasCreativeRoleV2>([
   "general_audio",
   "editing",
 ]);
-const CANVAS_BINDING_ROLES = new Set<CanvasBindingInputRoleV2>([
+export const CANVAS_BINDING_ROLES = new Set<CanvasBindingInputRoleV2>([
   "text_context",
   "image_reference",
   "video_reference",
@@ -505,6 +505,10 @@ const AGENT_MEDIA_EXECUTION_MODES = new Set<AgentExecutionSettingsV2["media_exec
   "manual",
   "automatic",
 ]);
+export const GENERATION_EXECUTORS = new Set<AgentExecutionSettingsV2["generation_executor"]>([
+  "provider",
+  "codex",
+]);
 const AGENT_WORKING_DOCUMENT_KINDS = new Set<AgentWorkingDocumentKindV2>([
   "anchor_registry",
   "storyboard_production_plan",
@@ -696,6 +700,19 @@ function expectTuple2Number(value: unknown, path: string, integer = false): [num
 function expectIsoDateTimeString(value: unknown, path: string) {
   return expectNonEmptyString(value, path);
 }
+
+export {
+  expectArray,
+  expectBoolean,
+  expectFiniteNumber,
+  expectLiteral,
+  expectNonNegativeInteger,
+  expectPositiveInteger,
+  expectRecord,
+  expectString,
+  fail,
+  forbidUnknownFields,
+};
 
 function normalizeCanvasPositionV2(value: unknown, path: string): CanvasPositionV2 {
   const record = expectRecord(value, path);
@@ -2049,7 +2066,7 @@ export function normalizeAgentExecutionSettingsV2(
   const record = expectRecord(value, path);
   forbidUnknownFields(
     record,
-    ["workflow_id", "media_execution_mode", "revision", "created_at", "updated_at"],
+    ["workflow_id", "media_execution_mode", "generation_executor", "revision", "created_at", "updated_at"],
     path,
   );
   return {
@@ -2059,6 +2076,10 @@ export function normalizeAgentExecutionSettingsV2(
       AGENT_MEDIA_EXECUTION_MODES,
       `${path}.media_execution_mode`,
     ),
+    // Older servers only support the configured providers.
+    generation_executor: record.generation_executor === undefined
+      ? "provider"
+      : expectLiteral(record.generation_executor, GENERATION_EXECUTORS, `${path}.generation_executor`),
     revision: expectPositiveInteger(record.revision, `${path}.revision`),
     created_at: expectIsoDateTimeString(record.created_at, `${path}.created_at`),
     updated_at: expectIsoDateTimeString(record.updated_at, `${path}.updated_at`),
