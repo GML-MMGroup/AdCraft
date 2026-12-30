@@ -31,7 +31,7 @@ from app.persistence.project_deletion_repository import (
     require_workflow_not_purged,
 )
 from app.schemas.agent_canvas import CanvasBindingV2, CanvasNodeV2
-from app.schemas.agent_canvas_codex import BriefPlanV1
+from app.schemas.agent_canvas_codex import BriefPlanV1, CodexTaskAgentV1
 from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.schemas.v2_persistence import V2EventInsert
 
@@ -115,6 +115,7 @@ def write_node(
     events: EventRepository,
     node: CanvasNodeV2,
     previous: CanvasNodeV2 | None,
+    agent: CodexTaskAgentV1 | None,
 ) -> None:
     values = _node_values(node)
     now = node.updated_at.isoformat()
@@ -157,7 +158,13 @@ def write_node(
             previous.updated_at.isoformat(),
         )
     save_text_version(
-        connection, node.workflow_id, node.node_id, node.structured_content, now, origin="codex"
+        connection,
+        node.workflow_id,
+        node.node_id,
+        node.structured_content,
+        now,
+        origin="codex",
+        agent=agent,
     )
     put_document(
         connection,

@@ -270,6 +270,9 @@ def test_trimmed_clip_with_gaps_and_bgm_keeps_frame_aligned_timeline(
         staging_path=tmp_path / "trimmed.mp4",
     )
     assert_cfr_media(result.output_path, ffprobe, fps=24, seconds=1.5)
+    for index, arg in enumerate(result.ffmpeg_command):
+        if arg == "-i":
+            assert result.ffmpeg_command[index - 2 : index] == ("-protocol_whitelist", "file")
 
 
 def test_fractional_cuts_keep_every_shot_on_its_cumulative_frame(

@@ -438,12 +438,13 @@ class EditingExportService:
             "Editing export cancellation is still pending with its current worker.",
         )
 
-    def resume_active(self) -> tuple[str, ...]:
+    def resume_active(self, *, expired_only: bool = False) -> tuple[str, ...]:
         resumed: list[str] = []
-        for runtime in self._exports.list_active():
+        expired_at = self._clock() if expired_only else None
+        for runtime in self._exports.list_active(expired_at=expired_at):
             self.resume(runtime.export_id)
             resumed.append(runtime.export_id)
-        if self._on_completed is not None:
+        if not expired_only and self._on_completed is not None:
             for runtime in self._exports.list_completed_all():
                 workflow_id, node_id = self._exports.identity(runtime.export_id)
                 self._run_completed_effect(workflow_id, node_id, runtime.export_id)
@@ -491,12 +492,14 @@ class EditingExportService:
         manifest: EditingManifestV2,
         resolved: ResolvedEditingInputs,
     ) -> bool:
-        """Compare the verified film snapshot with the export's version-bound receipt."""
+        """Match an active render or a complete delivery against the current cut."""
+        if runtime.status == "completed":
+            if runtime.skipped_inputs or resolved.skipped:
+                return False
+        elif runtime.status not in {"queued", "exporting"}:
+            return False
         return (
-            runtime.status == "completed"
-            and not runtime.skipped_inputs
-            and not resolved.skipped
-            and manifest.manifest_revision == runtime.manifest_revision
+            manifest.manifest_revision == runtime.manifest_revision
             and runtime.fingerprint
             == _fingerprint(
                 manifest.model_dump(mode="json"),

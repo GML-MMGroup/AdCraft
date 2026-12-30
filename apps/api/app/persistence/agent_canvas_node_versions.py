@@ -5,16 +5,22 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 
 from app.persistence.agent_canvas_codex_text import append_text_version
+from app.persistence.agent_canvas_node_media import (
+    PublicationTarget,
+    library_media,
+    publication_target,
+)
 from app.persistence.agent_canvas_node_revision_write import node_revision_values
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
 )
 from app.persistence.agent_canvas_repository import (
     invalidate_prompt_preparations_for_source_in_transaction,
+    node_output_versions,
 )
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -82,13 +88,12 @@ def _restore_text(
 
 def _restore_media(
     connection: Connection, node: RowMapping, version: NodeVersionV1, now: str
-) -> str:
-    asset_id = node["output_asset_id"]
-    require_asset_not_purged(connection, asset_id)
+) -> tuple[PublicationTarget, str]:
+    require_asset_not_purged(connection, version.asset_id)
     source = (
         connection.execute(
             select(AssetVersionRow).where(
-                AssetVersionRow.asset_id == asset_id,
+                AssetVersionRow.asset_id == version.asset_id,
                 AssetVersionRow.version_id == version.version_id,
                 AssetVersionRow.status == "ready",
             )
@@ -96,11 +101,14 @@ def _restore_media(
         .mappings()
         .one()
     )
-    number = connection.scalar(
-        select(func.max(AssetVersionRow.version_no)).where(AssetVersionRow.asset_id == asset_id)
-    )
+    current = node_output_versions(connection, [node]).get(node["node_id"])
+    target = publication_target(connection, node, now, current)
     restored_id = f"version_{uuid4().hex}"
+    if source["source_workflow_id"] not in (None, node["workflow_id"]):
+        source = library_media(source, node["title"])
     metadata = json.loads(source["metadata_json"])
+    if version.origin == "editing_export":
+        metadata["source_type"] = "editing_export"
     metadata["restored_from_version_id"] = version.version_id
     if version.task_id:
         metadata["codex_task_id"] = version.task_id
@@ -111,8 +119,9 @@ def _restore_media(
         insert(AssetVersionRow).values(
             {
                 **source,
+                "asset_id": target.asset_id,
                 "version_id": restored_id,
-                "version_no": number + 1,
+                "version_no": target.version_no,
                 "parent_version_id": version.version_id,
                 "source_workflow_id": node["workflow_id"],
                 "source_node_id": node["node_id"],
@@ -121,7 +130,7 @@ def _restore_media(
             }
         )
     )
-    return restored_id
+    return target, restored_id
 
 
 def restore_version(
@@ -134,6 +143,7 @@ def restore_version(
     workflow_id, node_id = node["workflow_id"], node["node_id"]
     require_workflow_not_purged(connection, workflow_id)
     values = dict(revision=node["revision"] + 1, updated_at=now, status="ready", error_json=None)
+    asset_id = None
     if version.kind == "text":
         restored_id, values["structured_content_json"] = _restore_text(
             connection, node, version.version_id, now
@@ -141,11 +151,9 @@ def restore_version(
         if not (version.text or "").strip():
             values["status"] = "draft"
     else:
-        restored_id = _restore_media(connection, node, version, now)
-        metadata = json.loads(node["metadata_json"])
-        if "source_version_id" in metadata:
-            metadata["source_version_id"] = restored_id
-            values["metadata_json"] = json.dumps(metadata)
+        target, restored_id = _restore_media(connection, node, version, now)
+        values["output_asset_id"] = asset_id = target.asset_id
+        values["metadata_json"] = target.node_metadata(restored_id)
     connection.execute(
         update(AgentCanvasNodeRow)
         .where(AgentCanvasNodeRow.node_id == node_id)
@@ -168,7 +176,7 @@ def restore_version(
     event_types = ["canvas_node_updated"]
     if values["status"] == "ready":
         event_types.extend(("node_output_published", "node_ready"))
-    if version.asset_id:
+    if asset_id:
         event_types.insert(0, "asset_published")
     for event_type in event_types:
         events.append_in_transaction(
@@ -176,14 +184,14 @@ def restore_version(
             V2EventInsert(
                 workflow_id=workflow_id,
                 node_id=node_id,
-                asset_id=version.asset_id,
+                asset_id=asset_id,
                 version_id=restored_id,
                 event_type=event_type,
                 created_at=now,
                 payload={
                     "revision": revision,
                     "node_revision": values["revision"],
-                    "asset_id": version.asset_id,
+                    "asset_id": asset_id,
                     "version_id": restored_id,
                     "restored_from_version_id": version.version_id,
                 },

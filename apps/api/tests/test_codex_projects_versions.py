@@ -246,12 +246,8 @@ def test_media_history_restores_bytes_provenance_and_current_version(project, tm
     pinned_url = f"{base}/nodes/{pinned.node_id}"
     assert client.get(pinned_url).json()["output_asset_version_id"] == asset["version_id"]
     pinned_result = _restore(client, f"{pinned_url}/versions", "version_2", asset["version_id"])
-    assert pinned_result.status_code == 200, pinned_result.text
-    restored_pin = pinned_result.json()["versions"]["versions"][0]
-    assert restored_pin["is_current"] and restored_pin["version_no"] == 6
-    restored_node = client.get(pinned_url).json()
-    assert restored_node["output_asset_version_id"] == restored_pin["version_id"]
-    assert restored_node["metadata"]["source_version_id"] == restored_pin["version_id"]
+    assert pinned_result.status_code == 404, pinned_result.text
+    assert client.get(f"{pinned_url}/versions").json()["versions"] == original
 
 
 @pytest.mark.parametrize("kind", ["text", "script"])

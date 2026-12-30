@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -14,6 +13,7 @@ from sqlalchemy import select
 
 from app.core.config import Settings
 from app.persistence.agent_canvas_codex_plan import active_plan_items, plan_settings
+from app.persistence.agent_canvas_node_media import editing_imports
 from app.persistence.agent_canvas_result_origin import media_origin
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.errors import V2PersistenceError
@@ -38,7 +38,11 @@ from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.services.agent_canvas_assets import _asset_summary
 from app.services.agent_canvas_editing import EditingInputResolver, EditingNodeService
 from app.services.agent_canvas_film_freshness import clip_submissions
-from app.services.v2_final_composition_renderer import V2MediaProbe, V2MediaProbeResult
+from app.services.v2_final_composition_renderer import (
+    V2MediaProbe,
+    V2MediaProbeResult,
+    local_media_input,
+)
 from app.services.v2_storage_adapter import StorageAdapter
 
 if TYPE_CHECKING:
@@ -75,8 +79,7 @@ def _audible(ffmpeg: str, path: Path, start: float, end: float | None) -> bool:
         command.extend(["-t", str(end - start)])
     command.extend(
         [
-            "-i",
-            str(path),
+            *local_media_input(path),
             "-map",
             "0:a:0",
             "-af",
@@ -114,6 +117,7 @@ class FilmSources:
         with runtime.database.engine.connect() as connection:
             self.workflow = runtime.workflows.get_workflow(workflow_id, connection=connection)
             plan = active_plan_items(connection, workflow_id)
+            self._editing_imports = editing_imports(connection, workflow_id)
             self.target, self.aspect_ratio = plan_settings(connection, workflow_id)
             self.task_states = dict(
                 connection.execute(
@@ -215,17 +219,21 @@ class FilmSources:
         if export and export.output_asset_id:
             asset_ids.add(export.output_asset_id)
         self._library = V2AssetLibraryRepository(runtime.database)
-        pinned = {
-            node.output_asset_id: node.output_asset_version_id
+        pinned = [
+            node
             for node in self.nodes.values()
             if node.node_id in selected and node.output_asset_id and node.output_asset_version_id
-        }
-        self.versions = self._library.find_latest_ready_versions(tuple(asset_ids - pinned.keys()))
-        exact = self._library.find_versions_by_id(tuple(pinned.values()))
-        for asset_id, version_id in pinned.items():
-            version = exact.get(version_id)
-            if version is not None and version.asset_id == asset_id and version.status == "ready":
-                self.versions[asset_id] = version
+        ]
+        self.versions = self._library.find_latest_ready_versions(
+            tuple(asset_ids - {node.output_asset_id for node in pinned})
+        )
+        self._pinned = self._library.find_versions_by_id(
+            tuple(node.output_asset_version_id for node in pinned)
+        )
+        for node in pinned:
+            version = self.version(node.node_id)
+            if version:
+                self.versions[version.asset_id] = version
         if self.editor and any(
             entry.timeline_start_seconds is None for entry in self.content.manifest.video_entries
         ):
@@ -237,7 +245,7 @@ class FilmSources:
             except V2PersistenceError:
                 # A missing or shortened source must surface as a shot problem.
                 pass
-        self.submissions = clip_submissions(runtime.database, workflow_id, self.versions.values())
+        self.submissions = clip_submissions(runtime.database, workflow_id, self._pinned.values())
 
     def _director_shot(self, number: int, node_id: str) -> ShotSource:
         node = self.nodes[node_id]
@@ -270,19 +278,31 @@ class FilmSources:
 
     def version(self, node_id: str | None) -> AssetVersionMetadataV2 | None:
         node = self.nodes.get(node_id)
-        return self.versions.get(node.output_asset_id) if node else None
-
-    def sound_made_at(self, node_id: str | None) -> datetime | None:
-        """Date the original recording even when a restored version was restored again."""
-        version = self.version(node_id)
-        if version is None:
+        if not node:
             return None
-        while source_id := version.metadata.get("restored_from_version_id"):
-            source = self._library.find_version(asset_id=version.asset_id, version_id=source_id)
-            if source is None or source.version_no >= version.version_no:
-                return None
-            version = source
-        return datetime.fromisoformat(version.created_at.replace("Z", "+00:00"))
+        if not node.output_asset_version_id:
+            return self.versions.get(node.output_asset_id)
+        version = self._pinned.get(node.output_asset_version_id)
+        if version and version.asset_id == node.output_asset_id and version.status == "ready":
+            return version
+        return None
+
+    def mixed_sound_hashes(self) -> set[str]:
+        """A restore gives the same recording a new version ID."""
+        track = self.version(self.track_id)
+        ids = track.metadata.get("codex_contains_version_ids") if track else None
+        if not isinstance(ids, list):
+            return set()
+        versions = self._library.find_versions_by_id(
+            tuple(key for key in ids if isinstance(key, str))
+        )
+        return {
+            version.sha256
+            for version in versions.values()
+            if version.source_workflow_id in (None, self.workflow_id)
+            and version.status == "ready"
+            and version.mime_type.startswith("audio/")
+        }
 
     def path(self, version: AssetVersionMetadataV2) -> Path:
         if version.version_id not in self._paths:
@@ -379,7 +399,13 @@ class FilmSources:
             clip_version_id=version.version_id if version else None,
             clip_seconds=seconds if seconds and seconds > 0 else None,
             clip_has_audio=has_audio,
-            clip_origin=media_origin(version.provider, version.metadata) if version else None,
+            clip_origin=(
+                "editing_export"
+                if (source.clip_id, version.version_id) in self._editing_imports
+                else media_origin(version.provider, version.metadata)
+            )
+            if version
+            else None,
             clip_method=self._method(version) if version else None,
             timeline_start_seconds=entry.timeline_start_seconds if entry else None,
             timeline_seconds=duration if duration and duration > 0 else None,
@@ -415,6 +441,14 @@ class FilmSources:
             return False
         return self.runtime.editing_exports.is_current(export, manifest, inputs)
 
+    def exporting(self) -> bool:
+        if not self.editor:
+            return False
+        active = self.runtime.editing_export_repository.find_active(
+            self.workflow_id, self.editor.node_id
+        )
+        return active is not None and self._is_current(active)
+
     def export(self) -> FilmExportV1 | None:
         export = self.content.last_successful_export
         if not export or not self.editor or not export.output_asset_id:
@@ -426,7 +460,11 @@ class FilmSources:
                     Commit.asset_id == export.output_asset_id,
                 )
             ).scalar_one_or_none()
-        version = self.versions.get(export.output_asset_id)
+        version = (
+            self.version(self.editor.node_id)
+            if self.editor.output_asset_id == export.output_asset_id
+            else self.versions.get(export.output_asset_id)
+        )
         if not version:
             return None
         try:
@@ -445,7 +483,9 @@ class FilmSources:
                 (
                     node.node_id
                     for node in self.nodes.values()
-                    if node.node_type == "video" and node.output_asset_id == version.asset_id
+                    if node.node_type == "video"
+                    and node.output_asset_id == version.asset_id
+                    and node.output_asset_version_id == version.version_id
                 ),
                 self.editor.node_id,
             ),

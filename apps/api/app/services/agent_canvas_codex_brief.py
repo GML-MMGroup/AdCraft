@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.persistence.agent_canvas_codex_plan import active_plan_items, plan_settings, plan_summary
 from app.persistence.agent_canvas_codex_text import latest_text_versions
+from app.persistence.agent_canvas_node_media import editing_imports
 from app.persistence.agent_canvas_conversation_repository import guidance_session_from_row
 from app.persistence.agent_canvas_requirement_repository import AgentCanvasRequirementRepository
 from app.persistence.agent_canvas_result_origin import media_origin
@@ -174,17 +175,18 @@ def _materials(
     connection: Connection, workflow: AgentCanvasWorkflowV2
 ) -> tuple[tuple[BriefMaterialV1, ...], dict[str, BriefMaterialV1]]:
     # A frozen image reference can point to an earlier version of a node's current asset.
-    outputs = {}
+    outputs = set()
+    imports = editing_imports(connection, workflow.workflow_id)
+    pinned_nodes = defaultdict(list)
     linked: set[str] = set()
     pins: set[tuple[str, str]] = set()
     for node in workflow.nodes:
         if not node.output_asset_id:
             continue
-        outputs[node.output_asset_id] = node
+        outputs.add(node.output_asset_id)
         if node.output_asset_version_id:
             pins.add((node.output_asset_id, node.output_asset_version_id))
-        else:
-            linked.add(node.output_asset_id)
+            pinned_nodes[node.output_asset_version_id].append(node)
     for binding in workflow.bindings:
         source = binding.source
         if binding.enabled and source.kind == "image_asset":
@@ -223,39 +225,45 @@ def _materials(
         )
         .order_by(Version.asset_id, Version.version_no.desc())
     ).mappings()
-    latest: dict[str, BriefMaterialV1] = {}
-    materials: dict[tuple[str, str], BriefMaterialV1] = {}
+    current = {}
+    materials = []
     for row in rows:
         asset_id, version_id = row["asset_id"], row["version_id"]
         metadata = json.loads(row["metadata_json"])
-        node = outputs.get(asset_id)
+        foreign = row["source_workflow_id"] not in (None, workflow.workflow_id)
         facts = metadata.get("published_media_facts") or metadata.get("measured_media_facts") or {}
         material = BriefMaterialV1(
             asset_id=asset_id,
             version_id=version_id,
             version_no=row["version_no"],
-            title=(node.title if node else row["display_name"])[:400],
+            title=row["display_name"][:400],
             media_type=row["media_type"],
-            origin=media_origin(row["provider"], metadata, row["source_type"]),
-            node_id=node.node_id if node else None,
-            creative_role=node.creative_role if node else metadata.get("source_semantic_role"),
+            origin="library"
+            if foreign
+            else media_origin(row["provider"], metadata, row["source_type"]),
+            creative_role=metadata.get("source_semantic_role") if not foreign else None,
             width=row["width"] or facts.get("width"),
             height=row["height"] or facts.get("height"),
             duration_seconds=row["duration_seconds"] or facts.get("duration_seconds"),
             content_url=f"/api/v2/assets/{quote(asset_id, safe='')}/content?v={quote(version_id, safe='')}",
         )
-        materials[asset_id, version_id] = material
-        latest.setdefault(asset_id, material)
-    current = {}
-    for node in workflow.nodes:
-        if asset_id := node.output_asset_id:
-            pin = node.output_asset_version_id
-            material = (
-                materials.get((asset_id, pin)) if isinstance(pin, str) else latest.get(asset_id)
+        owners = pinned_nodes.get(version_id, ())
+        if not owners:
+            materials.append(material)
+        for node in owners:
+            linked_material = material.model_copy(
+                update={
+                    "title": node.title[:400],
+                    "node_id": node.node_id,
+                    "creative_role": node.creative_role,
+                    "origin": "editing_export"
+                    if (node.node_id, version_id) in imports
+                    else material.origin,
+                }
             )
-            if material:
-                current[node.node_id] = material
-    return tuple(materials.values()), current
+            materials.append(linked_material)
+            current[node.node_id] = linked_material
+    return tuple(materials), current
 
 
 def _nodes(

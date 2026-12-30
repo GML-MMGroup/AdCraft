@@ -8,11 +8,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.persistence.agent_canvas_codex_text import pending_text_version
+from app.persistence.agent_canvas_node_media import editing_imports, library_media
 from app.persistence.agent_canvas_node_versions import get_node, restore_version
 from app.persistence.agent_canvas_repository import node_output_versions
 from app.persistence.agent_canvas_result_origin import is_own_file, media_origin, text_origin
@@ -204,6 +205,7 @@ def _media_version(
         preview_url=preview,
         provider=provider,
         model_id=model_id,
+        contains_version_ids=detail.get("codex_contains_version_ids", ()),
         **authorship,
     )
 
@@ -220,21 +222,58 @@ class AgentCanvasNodeVersionService:
         node: RowMapping,
         tasks: Mapping[str, RowMapping],
     ) -> tuple[NodeVersionV1, ...]:
+        if not node["output_asset_id"]:
+            return ()
+        current = node_output_versions(connection, [node]).get(node["node_id"])
+        metadata = json.loads(node["metadata_json"])
+        pin = metadata.get("initial_version_id") or metadata.get("source_version_id")
+        # A fork changes the asset, never the identity of earlier published takes.
+        seed = (
+            MediaVersion.version_id == pin
+            if pin
+            else (
+                (MediaVersion.asset_id == node["output_asset_id"])
+                & MediaVersion.source_node_id.is_(None)
+                & (MediaVersion.version_no == 1)
+            )
+        )
         rows = (
             connection.execute(
                 select(MediaVersion, AssetRow.media_type, AssetRow.source_type)
                 .join(AssetRow, MediaVersion.asset_id == AssetRow.asset_id)
                 .where(
-                    MediaVersion.asset_id == node["output_asset_id"], MediaVersion.status == "ready"
+                    MediaVersion.status == "ready",
+                    or_(
+                        (MediaVersion.source_workflow_id == node["workflow_id"])
+                        & (MediaVersion.source_node_id == node["node_id"]),
+                        seed,
+                        MediaVersion.version_id == current,
+                    ),
                 )
-                .order_by(MediaVersion.version_no.desc())
+                .order_by(MediaVersion.created_at.desc(), MediaVersion.version_no.desc())
             )
             .mappings()
             .all()
         )
         if not rows:
             return ()
-        current = node_output_versions(connection, [node]).get(node["node_id"])
+        imports = (
+            editing_imports(connection, node["workflow_id"])
+            if node["node_type"] == "video"
+            else set()
+        )
+        rows = [
+            row
+            if row["source_workflow_id"] in (None, node["workflow_id"])
+            else {
+                **row,
+                **library_media(row, node["title"]),
+                "prompt": None,
+                "provider": None,
+                "model_id": None,
+            }
+            for row in rows
+        ]
         details = {row["version_id"]: json.loads(row["metadata_json"]) for row in rows}
         reference_ids = {key for detail in details.values() for key in _reference_ids(detail)}
         references = {}
@@ -254,6 +293,8 @@ class AgentCanvasNodeVersionService:
                 continue
             key = row["version_id"]
             detail = details[key]
+            if (node["node_id"], key) in imports:
+                detail["source_type"] = "editing_export"
             task = by_version.get(key) or tasks.get(detail.get("codex_task_id"))
             versions.append(_media_version(row, detail, task, references, current))
         return tuple(versions)

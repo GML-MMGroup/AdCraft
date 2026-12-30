@@ -34,6 +34,7 @@ from app.schemas.agent_canvas_codex import (
     CodexPlanItemV1,
     CodexPlanRequestV1,
     CodexPlanResultV1,
+    CodexTaskAgentV1,
 )
 from app.schemas.agent_canvas_editing import EditingNodeContentV2, default_editing_content
 from app.services.agent_canvas_codex_plan_graph import PURPOSE, PlanGraph, invalid
@@ -360,11 +361,17 @@ def _validate_and_place(
     place_cards(nodes, fresh, shots, graph.dependencies())
 
 
-def _write_changes(graph: PlanGraph, changes: list[Change], revision: int, now: datetime) -> None:
+def _write_changes(
+    graph: PlanGraph,
+    changes: list[Change],
+    revision: int,
+    now: datetime,
+    agent: CodexTaskAgentV1 | None,
+) -> None:
     events = graph.runtime.event_repository
     for change in changes:
         if change.node != change.before:
-            store.write_node(graph.connection, events, change.node, change.before)
+            store.write_node(graph.connection, events, change.node, change.before, agent)
         if change.item_fields:
             store.write_item(
                 graph.connection,
@@ -420,7 +427,7 @@ def _apply(
         if settings_changed or not stored:
             store.write_settings(connection, workflow_id, target, ratio, now.isoformat())
         revision += 1
-        _write_changes(graph, changes, revision, now)
+        _write_changes(graph, changes, revision, now, body.agent)
     summary = store.plan_summary(connection, workflow_id)
     return CodexPlanResultV1(
         workflow_id=workflow_id,

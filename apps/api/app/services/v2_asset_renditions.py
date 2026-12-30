@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from app.persistence.errors import V2PersistenceError
 from app.services.v2_data_boundary import validate_v2_data_path
+from app.services.v2_final_composition_renderer import local_media_input
 
 
 @dataclass(frozen=True)
@@ -213,8 +214,7 @@ class V2AssetRenditionService:
                 "-hide_banner",
                 "-loglevel",
                 "error",
-                "-i",
-                source_path.as_posix(),
+                *local_media_input(source_path),
                 "-vf",
                 filters,
                 "-frames:v",
@@ -232,8 +232,7 @@ class V2AssetRenditionService:
                 "error",
                 "-ss",
                 "0",
-                "-i",
-                source_path.as_posix(),
+                *local_media_input(source_path),
                 "-frames:v",
                 "1",
                 "-vf",

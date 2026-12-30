@@ -529,7 +529,7 @@ def test_partial_plan_keeps_six_finished_shots_and_their_timeline(canvas, tmp_pa
     assert _get(canvas, "/outside-calls")["sent_count"] == 0
 
 
-def test_restored_sound_keeps_the_date_of_the_original_mix_and_voice(canvas, tmp_path):
+def test_restored_mix_tracks_the_current_voice_file(canvas, tmp_path):
     ids = _ids(
         _plan(
             canvas,
@@ -540,9 +540,9 @@ def test_restored_sound_keeps_the_date_of_the_original_mix_and_voice(canvas, tmp
         )
     )
 
-    def submit(node, path):
+    def submit(node, path, **fields):
         _run(canvas, ids[node])
-        return _submit(canvas, _claim(canvas, ids[node]), path)["version_id"]
+        return _submit(canvas, _claim(canvas, ids[node]), path, **fields)["version_id"]
 
     def restore(node, source, current):
         result = ok(
@@ -555,8 +555,8 @@ def test_restored_sound_keeps_the_date_of_the_original_mix_and_voice(canvas, tmp
 
     def voice_status():
         film = _get(canvas, "/film")
-        (issue,) = [p for p in film["problems"] if p["code"] == "voice_missing"]
-        return issue["severity"], film["state"]
+        issue = next((p for p in film["problems"] if p["code"] == "voice_missing"), None)
+        return issue and issue["severity"], film["state"]
 
     submit("clip1", make(tmp_path / "video.mp4", seconds=1))
     music, voice, mix = (tmp_path / f"{key}.wav" for key in ("music", "voice", "mix"))
@@ -567,19 +567,26 @@ def test_restored_sound_keeps_the_date_of_the_original_mix_and_voice(canvas, tmp
     line = submit("voice", voice)
     ok(canvas.client.post(canvas.url + "/film/assemble", json={}))
     assert voice_status() == ("blocking", "incomplete")
-    mixed = submit("music", mix)
-    assert voice_status() == ("notice", "ready_to_export")
+    mixed = submit(
+        "music",
+        mix,
+        contains_version_ids=[old, line],
+        execution={"agent": AGENT, "method": "local_composition", "tool": "FFmpeg"},
+    )
+    assert _versions(canvas, ids["music"])[0]["contains_version_ids"] == [old, line]
+    assert voice_status() == (None, "ready_to_export")
     restored = restore("music", old, mixed)
     assert voice_status() == ("blocking", "incomplete")
     restored_mix = restore("music", mixed, restored)
-    assert voice_status() == ("notice", "ready_to_export")
+    assert _versions(canvas, ids["music"])[0]["contains_version_ids"] == [old, line]
+    assert voice_status() == (None, "ready_to_export")
     twice = restore("music", restored, restored_mix)
     assert voice_status() == ("blocking", "incomplete")
     current_mix = restore("music", restored_mix, twice)
     newer = submit("voice", make(tmp_path / "new.wav", seconds=1))
     assert voice_status() == ("blocking", "incomplete")
     restore("voice", line, newer)
-    assert voice_status() == ("notice", "ready_to_export")
+    assert voice_status() == (None, "ready_to_export")
     _export(canvas, ids["film"])
     restore("music", twice, current_mix)
     _export(canvas, ids["film"], expected_state="preview")

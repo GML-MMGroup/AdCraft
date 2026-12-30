@@ -23,6 +23,7 @@ from app.services.agent_canvas_editing_timeline import TIMELINE_EPSILON
 from app.services.v2_final_composition_renderer import (
     V2MediaProbe,
     V2MediaProbeResult,
+    local_media_input,
 )
 from app.services.v2_media_toolchain_capabilities import V2MediaToolchainCapabilityService
 
@@ -197,9 +198,9 @@ class AgentCanvasCompositionRenderer:
         # FFmpeg otherwise waits for a standard input that the parent process is reading.
         command = [self._settings.ffmpeg_path, "-nostdin", "-y"]
         for item in inputs.videos:
-            command.extend(["-i", item.path.as_posix()])
+            command.extend(local_media_input(item.path))
         if inputs.bgm is not None:
-            command.extend(["-stream_loop", "-1", "-i", inputs.bgm.path.as_posix()])
+            command.extend(["-stream_loop", "-1", *local_media_input(inputs.bgm.path)])
         filters: list[str] = []
         video_inputs: list[str] = []
         audio_inputs: list[str] = []

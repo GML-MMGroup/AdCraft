@@ -132,6 +132,8 @@ class EditingDefaultExportCoordinator:
         self._probe = probe or V2MediaProbe()
 
     def run_once(self) -> None:
+        # On a quick restart the lost worker's lease can outlive startup recovery.
+        self._exports.resume_active(expired_only=True)
         self.repository.discover()
         for job in self.repository.pending():
             try:

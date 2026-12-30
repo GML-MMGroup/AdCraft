@@ -435,6 +435,77 @@ def test_adopt_script_keep_finished_then_replace_preserving_extra_keys(project):
         )
 
 
+def test_plan_text_versions_credit_only_the_agent_who_wrote_each_text(project):
+    client, _, workflow_id, _ = project
+    url = f"/api/v2/workflows/{workflow_id}/nodes"
+    writer = {"role": "storyboard", "label": "Script writer", "model": "writer-a"}
+    editor = {"role": "main", "label": "Editor", "model": "writer-b"}
+    script = item("script", "script", text="First draft")
+    note = item("note", "note", text="Use a single take.")
+    ids = apply_plan(client, workflow_id, [script, note], agent=writer)
+    apply_plan(
+        client,
+        workflow_id,
+        [dict(script, text="Final draft"), note],
+        agent=editor,
+        replace_finished=True,
+    )
+    path = f"{url}/{ids['script']}/versions"
+    current, first = ok(client.get(path))["versions"]
+    (unchanged,) = ok(client.get(f"{url}/{ids['note']}/versions"))["versions"]
+    for version, author in ((current, editor), (first, writer), (unchanged, writer)):
+        assert version["origin"] == "codex"
+        assert version["execution"] == {
+            "agent": author,
+            "method": "model_text",
+            "tool": None,
+            "model": None,
+        }
+    restored = ok(
+        client.post(
+            f"{path}/{first['version_id']}/restore",
+            json={"expected_current_version_id": current["version_id"]},
+        )
+    )
+    assert restored["versions"]["versions"][0]["execution"] == first["execution"]
+
+
+def test_script_history_distinguishes_boolean_from_numeric_edits(project):
+    client, _, workflow_id, _ = project
+    url = f"/api/v2/workflows/{workflow_id}"
+    script = _add(client, url, "script", structured_content={"content": "Draft", "flag": True})
+    node = script["node_id"]
+    apply_plan(
+        client,
+        workflow_id,
+        [item("script", "script", use_node_id=node, text="Ready")],
+        replace_finished=True,
+    )
+    path = f"{url}/nodes/{node}"
+    original = ok(client.get(f"{path}/versions"))["versions"][0]
+    for text in ("Editing", "Ready"):
+        ok(
+            client.patch(
+                path,
+                headers={"If-Match": client.get(url).headers["etag"]},
+                json={"structured_content": {"content": text, "flag": 1}},
+            )
+        )
+    assert type(ok(client.get(path))["structured_content"]["flag"]) is int
+    history = ok(client.get(f"{path}/versions"))["versions"]
+    assert history[0]["version_id"] != original["version_id"]
+    assert history[0]["origin"] == "unknown"
+    assert history[1]["version_id"] == original["version_id"]
+    restored = ok(
+        client.post(
+            f"{path}/versions/{original['version_id']}/restore",
+            json={"expected_current_version_id": history[0]["version_id"]},
+        )
+    )
+    assert restored["versions"]["versions"][1]["version_id"] == history[0]["version_id"]
+    assert ok(client.get(path))["structured_content"]["flag"] is True
+
+
 def test_delete_and_replan_shot(project):
     client, _, workflow_id, _ = project
     url = f"/api/v2/workflows/{workflow_id}"

@@ -85,6 +85,11 @@ class V2MediaProbeResult:
         )
 
 
+def local_media_input(path: Path) -> list[str]:
+    """Restrict each FFmpeg or ffprobe input, including references inside a container."""
+    return ["-protocol_whitelist", "file", "-i", path.as_posix()]
+
+
 class V2MediaProbe:
     def __init__(self, *, ffprobe_path: str = "ffprobe") -> None:
         self._ffprobe_path = ffprobe_path
@@ -98,7 +103,7 @@ class V2MediaProbe:
             "json",
             "-show_streams",
             "-show_format",
-            path.as_posix(),
+            *local_media_input(path),
         ]
         try:
             completed = subprocess.run(
@@ -107,7 +112,10 @@ class V2MediaProbe:
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=30,
             )
+        except subprocess.TimeoutExpired:
+            return V2MediaProbeResult(path=path, media_type=media_type, error="ffprobe timed out.")
         except FileNotFoundError as exc:
             return V2MediaProbeResult(
                 path=path,

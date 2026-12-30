@@ -16,7 +16,7 @@ from app.persistence.models import (
     AgentCanvasExecutionMemberRow as Member,
     AgentCanvasNodeTextVersionRow as TextVersion,
 )
-from app.schemas.agent_canvas_codex import CodexTaskV1
+from app.schemas.agent_canvas_codex import CodexTaskAgentV1, CodexTaskExecutionV1, CodexTaskV1
 
 
 def latest_text_versions(connection: Connection, node_ids: Sequence[str]) -> dict[str, RowMapping]:
@@ -59,7 +59,7 @@ def pending_text_version(
     # An untouched draft has no history. Clearing an existing result is an edit.
     if latest is None and (not isinstance(text, str) or not text.strip()):
         return None
-    if latest and json.loads(latest["content_json"]) == content:
+    if latest and latest["content_digest"] == digest(content):
         return None
     return _version_values(node_id, content, latest["version_no"] + 1 if latest else 1)
 
@@ -72,12 +72,16 @@ def save_text_version(
     now: str,
     *,
     origin: str = "user",
+    agent: CodexTaskAgentV1 | None = None,
 ) -> int:
-    """Preserve a manual edit once and return the resulting history length."""
+    """Preserve an edit once and return the resulting history length."""
     latest = latest_text_version(connection, node_id)
     pending = pending_text_version(node_id, content, latest)
     if not pending:
         return latest["version_no"] if latest else 0
+    if agent:
+        execution = CodexTaskExecutionV1(agent=agent, method="model_text")
+        pending["detail_json"] = json.dumps({"execution": execution.model_dump(mode="json")})
     connection.execute(
         insert(TextVersion).values(
             **pending, workflow_id=workflow_id, origin=origin, created_at=now

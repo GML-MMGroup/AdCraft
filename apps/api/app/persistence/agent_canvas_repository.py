@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.persistence.database import V2Database
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks
 from app.persistence.agent_canvas_executor_repository import executor_in_transaction
+from app.persistence.agent_canvas_node_media import pin_initial_media
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
     _parse_json_object,
@@ -624,6 +625,11 @@ class AgentCanvasWorkflowRepository:
             node.workflow_id,
             expected_revision,
         )
+        if (
+            node.output_asset_id
+            and executor_in_transaction(connection, node.workflow_id) == "codex"
+        ):
+            node = pin_initial_media(connection, node)
         connection.execute(insert(AgentCanvasNodeRow).values(**_node_values(node)))
         for binding in bindings:
             if binding.workflow_id != node.workflow_id or binding.target_node_id != node.node_id:
@@ -4280,6 +4286,8 @@ def node_output_versions(
             version.version_id,
             version.version_no,
             version.source_node_id,
+            version.source_workflow_id,
+            version.created_at,
             func.json_extract(version.metadata_json, "$.restored_from_version_id").label(
                 "restored"
             ),
@@ -4292,10 +4300,10 @@ def node_output_versions(
         )
         .order_by(version.version_no.desc(), version.version_id.desc())
     )
-    latest: dict[str, str] = {}
+    available = {}
     published: dict[tuple[str, str], tuple[str, int]] = {}
     for row in ready:
-        latest.setdefault(row.asset_id, row.version_id)
+        available.setdefault(row.asset_id, []).append(row)
         owner = row.source_node_id if row.restored else row.submitted_by
         if owner:
             published.setdefault((owner, row.asset_id), (row.version_id, row.version_no))
@@ -4309,8 +4317,23 @@ def node_output_versions(
             if newer and number is not None and newer[1] > number:
                 current = newer[0]
         else:
-            pin = json.loads(node["metadata_json"]).get("source_version_id")
-            current = pin if isinstance(pin, str) and pin else latest.get(asset_id)
+            metadata = json.loads(node["metadata_json"])
+            pin = metadata.get("source_version_id") or metadata.get("initial_version_id")
+            newer = published.get((node_id, asset_id))
+            if isinstance(pin, str) and pin:
+                current = newer[0] if newer else pin
+            else:
+                # Older imports had no pin. A later take by another project was
+                # never the version the user selected when creating this node.
+                current = next(
+                    (
+                        row.version_id
+                        for row in available.get(asset_id, ())
+                        if row.source_workflow_id in (None, node["workflow_id"])
+                        or row.created_at <= node["created_at"]
+                    ),
+                    None,
+                )
         if current:
             outputs[node_id] = current
     return outputs

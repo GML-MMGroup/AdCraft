@@ -230,28 +230,21 @@ def _check_sound(sources: FilmSources, sound: FilmSoundV1, problem: _Report) -> 
     elif (sources.track_id or sources.audio_mode == "bgm_only") and not sound.music_on_timeline:
         problem("music_missing", f"The planned music is {where}")
 
-    # A file made before another planned sound was finished cannot contain it.
     if not sources.mixed_sounds:
         return
-    track = sources.sound_made_at(sources.track_id)
-    for purpose, code in (("voice", "voice_missing"), ("music", "music_missing")):
-        others = [sources.sound_made_at(k) for k, v in sources.mixed_sounds.items() if v == purpose]
-        if not others:
+    contained = sources.mixed_sound_hashes() if sound.music_on_timeline else set()
+    track = sources.nodes[sources.track_id].title[:100]
+    for node_id, purpose in sources.mixed_sounds.items():
+        current = sources.version(node_id)
+        if current and current.sha256 in contained:
             continue
-        if None in others:
-            problem(code, f"A planned {purpose} is unfinished.")
-        elif not track or any(other >= track for other in others):
-            problem(
-                code,
-                "The timeline has one sound track, and its file is older than the planned "
-                f"{purpose}. Mix them into one file and submit it to node {sources.track_id}.",
-            )
-        else:
-            problem(
-                code,
-                f"The timeline has one sound track. Make sure that it contains the {purpose}.",
-                severity="notice",
-            )
+        title = sources.nodes[node_id].title[:100]
+        problem(
+            "voice_missing" if purpose == "voice" else "music_missing",
+            f'The current {purpose} "{title}" is missing from the soundtrack. '
+            f'Submit one mix to "{track}" that names both sounds and their current versions, '
+            "or remove the unwanted node.",
+        )
 
 
 def _check(sources: FilmSources) -> FilmCheckV1:
@@ -348,11 +341,14 @@ def _check(sources: FilmSources) -> FilmCheckV1:
             severity="blocking" if sources.sound_requested else "notice",
         )
 
+    exporting = sources.exporting()
     export = sources.export()
     if export:
         if not export.is_current:
             problem(
-                "export_outdated", "The export does not match the current cut and input versions."
+                "export_outdated",
+                "The export does not match the current cut and input versions.",
+                severity="notice" if exporting else "blocking",
             )
         if (
             not export.seconds
@@ -362,12 +358,17 @@ def _check(sources: FilmSources) -> FilmCheckV1:
                 "export_length_wrong",
                 "The export differs from the required length by more than one frame.",
             )
-        state = "preview" if any(p.severity == "blocking" for p in problems) else "final"
+        complete = export.is_current and not any(p.severity == "blocking" for p in problems)
+        state = "final" if complete else "preview"
     else:
         state = (
             "incomplete" if any(p.severity == "blocking" for p in problems) else "ready_to_export"
         )
-        problem("export_missing", "No finished export is available.")
+        problem(
+            "export_missing",
+            "No finished export is available.",
+            severity="notice" if exporting else "blocking",
+        )
     return FilmCheckV1(
         workflow_id=sources.workflow_id,
         editing_node_id=sources.editor.node_id if sources.editor else None,
@@ -380,4 +381,5 @@ def _check(sources: FilmSources) -> FilmCheckV1:
         sound=sound,
         problems=tuple(problems),
         export=export,
+        exporting=exporting,
     )

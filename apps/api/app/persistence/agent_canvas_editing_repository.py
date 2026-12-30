@@ -750,18 +750,21 @@ class AgentCanvasEditingExportRepository:
         )
         return _runtime(row) if row is not None else None
 
-    def list_active(self) -> tuple[EditingExportRuntimeV2, ...]:
+    def list_active(
+        self, *, expired_at: datetime | None = None
+    ) -> tuple[EditingExportRuntimeV2, ...]:
+        query = (
+            select(AgentCanvasEditingExportRow)
+            .where(AgentCanvasEditingExportRow.status.in_(("queued", "exporting")))
+            .order_by(AgentCanvasEditingExportRow.created_at.asc())
+        )
+        if expired_at is not None:
+            query = query.where(
+                AgentCanvasEditingExportRow.lease_expires_at <= expired_at.isoformat()
+            )
         try:
             with self._database.engine.connect() as connection:
-                rows = (
-                    connection.execute(
-                        select(AgentCanvasEditingExportRow)
-                        .where(AgentCanvasEditingExportRow.status.in_(("queued", "exporting")))
-                        .order_by(AgentCanvasEditingExportRow.created_at.asc())
-                    )
-                    .mappings()
-                    .all()
-                )
+                rows = connection.execute(query).mappings().all()
         except SQLAlchemyError as error:
             raise _error(
                 "editing_export_persistence_failed",

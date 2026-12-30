@@ -207,12 +207,12 @@ def test_redo_uses_the_nodes_visible_version_of_a_shared_asset(canvas, picture):
     other = response.json()["node"]["node_id"]
     canvas.run(other)
     shared = _publish(canvas, canvas.claim(_task(canvas, other)), png)
-    assert shared["asset_id"] == original["asset_id"] and shared["version_no"] == 2
+    assert shared["asset_id"] != original["asset_id"] and shared["version_no"] == 2
     canvas.run(first)
     redo = canvas.claim(_task(canvas, first))
     assert redo["task"]["brief"]["previous_result"]["version_id"] == original["version_id"]
     result = _publish(canvas, redo, picture("testsrc"))
-    assert result["asset_id"] == original["asset_id"] and result["version_no"] == 3
+    assert result["asset_id"] == original["asset_id"] and result["version_no"] == 2
     for node_id, version in ((first, result), (other, shared)):
         node = canvas.runtime.workflows.get_node(canvas.workflow_id, node_id)
         assert node.output_asset_version_id == version["version_id"]

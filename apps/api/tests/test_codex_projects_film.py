@@ -1,6 +1,6 @@
 """Film acceptance against the public API, real SQLite versions and local FFmpeg."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from itertools import accumulate
 import json
@@ -13,14 +13,17 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, insert, select, update
 
+from app.api.v2.endpoints.agent_canvas import create_agent_canvas_runtime
 from app.main import create_app
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
 from app.persistence.models import (
     AgentCanvasCodexPlanItemRow,
     AgentCanvasCodexTaskRow,
+    AgentCanvasEditingExportRow,
     AgentCanvasNodeRow,
     AssetVersionRow,
 )
+from app.schemas.agent_canvas_editing import EditingExportRequestV2
 from app.services.persistence_bootstrap import PersistenceBootstrapService
 from app.services import agent_canvas_film_sources
 from app.services import agent_canvas_asset_reference_resolver
@@ -64,7 +67,7 @@ def _clip(settings, folder, seconds, *, fps=25, color="red", audio=False):
     return path
 
 
-def _publish(runtime, wf, node_id, path: Path):
+def _publish(runtime, wf, node_id, path: Path, **metadata):
     node = runtime.workflows.get_node(wf, node_id)
     asset = runtime.assets.publish_generated_bytes(
         wf,
@@ -74,7 +77,7 @@ def _publish(runtime, wf, node_id, path: Path):
         mime_type="video/mp4" if path.suffix == ".mp4" else "audio/wav",
         content=path.read_bytes(),
         fingerprint=uuid4().hex,
-        publication_metadata={"provider": "codex", "model_id": "test-fixture"},
+        publication_metadata={"provider": "codex", "model_id": "test-fixture", **metadata},
     )
     runtime.workflows.update_node(
         node.model_copy(
@@ -537,9 +540,9 @@ def test_repeated_film_checks_use_immutable_facts(project, tmp_path, monkeypatch
     assert second_seconds <= first_seconds * 2 + 0.5
 
 
-def _tone(settings, folder, seconds=1):
+def _tone(settings, folder, seconds=1, *, frequency=440):
     path = folder / f"{uuid4().hex}.wav"
-    source = f"sine=frequency=440:duration={seconds}"
+    source = f"sine=frequency={frequency}:duration={seconds}"
     _tool(settings.ffmpeg_path, "-v", "error", "-f", "lavfi", "-i", source, str(path))
     return path
 
@@ -568,55 +571,180 @@ def _severity(film, code):
     return [problem["severity"] for problem in film["problems"] if problem["code"] == code]
 
 
+def _queue_export(runtime, wf, editor):
+    content = runtime.editing_nodes.content(wf, editor)
+    return runtime.editing_exports.start(
+        wf,
+        editor,
+        EditingExportRequestV2(expected_manifest_revision=content.manifest.manifest_revision),
+        idempotency_key=uuid4().hex,
+    ).export_id
+
+
+def test_exporting_requires_the_current_cut_and_never_promotes_an_old_export(project, tmp_path):
+    client, runtime, wf, settings = project
+    ids = _one_shot(client, wf)
+    _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1))
+    assert not _assemble(client, wf)["film"]["exporting"]
+    first = _queue_export(runtime, wf, ids["film"])
+    film = _get(client, wf)
+    assert film["exporting"] and _severity(film, "export_missing") == ["notice"]
+    runtime.editing_exports.resume(first)
+    film = _get(client, wf)
+    assert not film["exporting"] and film["state"] == "final"
+
+    _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1, color="lime"))
+    assert _severity(_get(client, wf), "export_outdated") == ["blocking"]
+    second = _queue_export(runtime, wf, ids["film"])
+    film = _get(client, wf)
+    assert film["exporting"] and _severity(film, "export_outdated") == ["notice"]
+    assert film["state"] == "preview" and not film["export"]["is_current"]
+
+    # The manifest revision is unchanged, but the queued job has the wrong source version.
+    _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1, color="blue"))
+    film = _get(client, wf)
+    assert not film["exporting"] and _severity(film, "export_outdated") == ["blocking"]
+    runtime.editing_exports.resume(second)
+    assert runtime.editing_export_repository.get(second).status == "failed"
+    assert not _get(client, wf)["exporting"]
+
+
+def test_restoring_an_editor_with_a_shared_export_keeps_the_imported_video(project, tmp_path):
+    client, runtime, wf, settings = project
+    ids = _one_shot(client, wf)
+    url = f"/api/v2/workflows/{wf}"
+    editor = f"{url}/nodes/{ids['film']}"
+    exports = []
+    for color in ("red", "lime"):
+        _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1, color=color))
+        _assemble(client, wf)
+        _export(client, runtime, wf, ids["film"])
+        exports.append(_get(client, wf)["export"])
+    first, second = exports
+    imported = client.post(
+        f"{editor}/import-export",
+        headers={"If-Match": client.get(url).headers["etag"], "Idempotency-Key": uuid4().hex},
+        json={"export_id": second["export_id"], "position": {"x": 400, "y": 0}},
+    )
+    assert imported.status_code == 201, imported.text
+    video = imported.json()["node"]["node_id"]
+    restored = client.post(
+        f"{editor}/versions/{first['version_id']}/restore",
+        json={"expected_current_version_id": second["version_id"]},
+    )
+    assert restored.status_code == 200, restored.text
+    current = next(v for v in restored.json()["versions"]["versions"] if v["is_current"])
+    assert current["kind"] == "video" and current["asset_id"] != second["asset_id"]
+    assert (
+        client.get(f"{url}/nodes/{video}").json()["output_asset_version_id"] == second["version_id"]
+    )
+    assert _get(client, wf)["state"] == "preview"
+
+
+def test_interrupted_export_recovers_after_its_lease_expires_after_restart(project, tmp_path):
+    client, runtime, wf, settings = project
+    ids = _one_shot(client, wf)
+    _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1))
+    _assemble(client, wf)
+    job = _queue_export(runtime, wf, ids["film"])
+    now = datetime.now(timezone.utc)
+    lease = runtime.editing_export_repository.claim_lease(
+        job, owner_id="interrupted", now=now, ttl=timedelta(hours=1)
+    )
+    reopened = create_agent_canvas_runtime(settings, bootstrap_model_policy=False)
+    try:
+        reopened.editing_exports.resume_active()
+        reopened.editing_default_exports.run_once()
+        reopened.editing_export_repository.assert_current_lease(lease, now=now)
+        running = _get(client, wf)
+        with runtime.database.engine.begin() as conn:
+            conn.execute(
+                update(AgentCanvasEditingExportRow)
+                .where(AgentCanvasEditingExportRow.export_id == job)
+                .values(lease_expires_at=(now - timedelta(seconds=1)).isoformat())
+            )
+        reopened.editing_default_exports.run_once()
+        assert reopened.editing_export_repository.get(job).status == "completed"
+        assert running["exporting"] and _severity(running, "export_missing") == ["notice"]
+        film = _get(client, wf)
+        assert not film["exporting"] and film["state"] == "final"
+    finally:
+        reopened.database.dispose()
+
+
 def test_voice_and_music_share_the_single_sound_track(project, tmp_path):
     client, runtime, wf, settings = project
-    ids = _one_shot(client, wf, voice="voice")
+    ids = _one_shot(client, wf, narration="voice")
     _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1.1, audio=True))
     film = _assemble(client, wf)["film"]
     # The clip's own sound does not replace the planned voice.
     assert film["sound"]["shots_with_sound"] == [1] and film["state"] == "incomplete"
     assert _severity(film, "voice_missing") == ["blocking"]
-    _publish(runtime, wf, ids["voice"], _tone(settings, tmp_path))
+    _publish(runtime, wf, ids["narration"], _tone(settings, tmp_path, frequency=937))
     film = _assemble(client, wf)["film"]
-    assert film["sound"]["music_node_id"] == ids["voice"]
+    assert film["sound"]["music_node_id"] == ids["narration"]
     assert film["sound"]["music_on_timeline"] and film["state"] == "ready_to_export"
 
-    ids = _one_shot(client, wf, voice="voice", music="music")
+    ids = _one_shot(client, wf, narration="voice", score="music")
     film = _assemble(client, wf)["film"]
-    assert film["sound"]["music_node_id"] == ids["music"]
+    assert film["sound"]["music_node_id"] == ids["score"]
     assert _severity(film, "music_missing") == ["blocking"]
     assert _severity(film, "voice_missing") == ["blocking"]
-    _publish(runtime, wf, ids["music"], _tone(settings, tmp_path))
-    film = _assemble(client, wf)["film"]
-    # A file that is newer than the voice may contain it. AdCraft cannot hear that.
-    assert _severity(film, "voice_missing") == ["notice"] and film["state"] == "ready_to_export"
-
-    _publish(runtime, wf, ids["voice"], _tone(settings, tmp_path))
-    film = _get(client, wf)
-    assert _severity(film, "voice_missing") == ["blocking"] and film["state"] == "incomplete"
-    assert any(ids["music"] in problem["message"] for problem in film["problems"])
-    _publish(runtime, wf, ids["music"], _tone(settings, tmp_path))
+    _publish(runtime, wf, ids["score"], _tone(settings, tmp_path, frequency=220))
     _assemble(client, wf)
     _export(client, runtime, wf, ids["film"])
     film = _get(client, wf)
-    assert film["state"] == "final" and _severity(film, "voice_missing") == ["notice"]
+    assert film["state"] == "preview" and _severity(film, "voice_missing") == ["blocking"]
+    message = next(p["message"] for p in film["problems"] if p["code"] == "voice_missing")
+    assert all(term in message for term in ("score", "narration", "mix", "remove"))
+    assert ids["score"] not in message and ids["narration"] not in message
 
 
-def test_several_voices_are_mixed_into_one_of_them(project, tmp_path):
+@pytest.mark.parametrize("kind", ["voice", "music"])
+def test_mix_has_to_name_the_other_planned_sound(project, tmp_path, kind):
     client, runtime, wf, settings = project
-    ids = _one_shot(client, wf, line1="voice", line2="voice")
+    ids = _one_shot(client, wf, line1=kind)
+    ids.update(
+        apply_plan(
+            client,
+            wf,
+            [
+                {
+                    "item_key": "line2",
+                    "purpose": kind,
+                    "title": "Line two",
+                    "prompt": "Hello",
+                    "seconds": 1,
+                }
+            ],
+        )
+    )
     _publish(runtime, wf, ids["clip"], _clip(settings, tmp_path, 1.1))
-    _publish(runtime, wf, ids["line1"], _tone(settings, tmp_path))
+    first = _publish(runtime, wf, ids["line1"], _tone(settings, tmp_path))
     film = _assemble(client, wf)["film"]
     assert film["sound"]["music_on_timeline"]
-    assert _severity(film, "voice_missing") == ["blocking"]
-    _publish(runtime, wf, ids["line2"], _tone(settings, tmp_path))
+    assert _severity(film, f"{kind}_missing") == ["blocking"]
+    second = _publish(runtime, wf, ids["line2"], _tone(settings, tmp_path, frequency=937))
     film = _assemble(client, wf)["film"]
     assert film["sound"]["music_node_id"] == ids["line1"]
-    assert _severity(film, "voice_missing") == ["blocking"]
-    _publish(runtime, wf, ids["line1"], _tone(settings, tmp_path))
+    assert _severity(film, f"{kind}_missing") == ["blocking"]
+    _publish(
+        runtime,
+        wf,
+        ids["line1"],
+        _tone(settings, tmp_path, frequency=330),
+        codex_contains_version_ids=[first.version_id],
+    )
+    assert _severity(_assemble(client, wf)["film"], f"{kind}_missing") == ["blocking"]
+    _publish(
+        runtime,
+        wf,
+        ids["line1"],
+        _tone(settings, tmp_path, frequency=660),
+        codex_contains_version_ids=[first.version_id, second.version_id],
+    )
     film = _assemble(client, wf)["film"]
-    assert _severity(film, "voice_missing") == ["notice"] and film["state"] == "ready_to_export"
+    assert not _severity(film, f"{kind}_missing") and film["state"] == "ready_to_export"
 
 
 def test_assembly_keeps_manual_settings_and_only_disables_other_clips(project, tmp_path):

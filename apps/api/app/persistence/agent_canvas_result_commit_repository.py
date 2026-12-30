@@ -18,6 +18,7 @@ from app.persistence.agent_canvas_codex_results import (
     redo_row,
 )
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
+from app.persistence.agent_canvas_node_media import publication_target
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
 )
@@ -212,17 +213,17 @@ class AgentCanvasResultCommitRepository:
                     prior_asset_id = cast(str | None, node["output_asset_id"])
                     commit_id = _commit_id(command.logical_result_key)
                     self._require_publication_intent(connection, command)
-                    # Without a prior commit, the node can follow the asset's newest
-                    # version. Capture its visible output before adding this attempt.
-                    prior_version_id = (
-                        node_output_versions(connection, [node]).get(command.node_id)
-                        if codex and prior_asset_id and command.outcome == "succeeded"
-                        else None
-                    )
+                    prior_version_id = target = None
+                    if codex and prior_asset_id and command.outcome == "succeeded":
+                        prior_version_id = node_output_versions(connection, [node]).get(
+                            command.node_id
+                        )
+                        target = publication_target(connection, node, timestamp, prior_version_id)
                     asset_id, version_id = self._register_asset(
                         connection,
                         command,
-                        stable_asset_id=prior_asset_id,
+                        stable_asset_id=target.asset_id if target else prior_asset_id,
+                        version_no=target.version_no if target else None,
                     )
                     self._fault("after_asset")
                     if codex:
@@ -259,6 +260,8 @@ class AgentCanvasResultCommitRepository:
                     if command.outcome == "succeeded" and prepared is not None:
                         if asset_id is not None:
                             node_values["output_asset_id"] = asset_id
+                        if target is not None:
+                            node_values["metadata_json"] = target.node_metadata(version_id)
                         if prepared.structured_content is not None:
                             node_values["structured_content_json"] = json.dumps(
                                 prepared.structured_content,
@@ -776,7 +779,9 @@ class AgentCanvasResultCommitRepository:
         if lease is None:
             raise _error("stale_execution_lease", "Execution lease ownership was lost.")
 
-    def _register_asset(self, connection, command, *, stable_asset_id: str | None):
+    def _register_asset(
+        self, connection, command, *, stable_asset_id: str | None, version_no: int | None
+    ):
         prepared = command.prepared_result
         if prepared is None or prepared.prepared_object is None:
             return None, None
@@ -799,6 +804,7 @@ class AgentCanvasResultCommitRepository:
             AssetVersionCreate(
                 version_id=prepared.version_id,
                 asset_id=asset_id,
+                version_no=version_no,
                 storage_key=content.storage_key,
                 sha256=content.sha256,
                 size_bytes=content.size_bytes,
