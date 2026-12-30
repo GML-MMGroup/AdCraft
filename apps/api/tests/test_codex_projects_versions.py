@@ -417,13 +417,13 @@ def test_uncommitted_provider_output_cannot_displace_commit_or_restore(image_gra
     assert newest not in {first, second, current, "staged_3", "staged_5"}
 
 
-def test_text_id_survives_publication_restore_and_late_claim(canvas):
+def _publish_over_edit(canvas, kind):
     response = canvas.client.post(
         f"{canvas.url}/nodes",
         headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
         json={
-            "node_type": "text",
-            "creative_role": "general_text",
+            "node_type": kind,
+            "creative_role": "script" if kind == "script" else "general_text",
             "title": "Draft",
             "generation_prompt": "Rewrite",
             "structured_content": {"content": "An edit"},
@@ -440,6 +440,46 @@ def test_text_id_survives_publication_restore_and_late_claim(canvas):
     version_id = published.json()["task"]["result"]["text_version_id"]
     history = canvas.client.get(path).json()["versions"]
     assert [v["version_id"] for v in history] == [version_id, pending]
+    return node, path, pending, version_id
+
+
+@pytest.mark.parametrize("kind", ["text", "script"])
+def test_restore_after_clearing_text_keeps_the_blank_edit_and_fences_stale_clients(canvas, kind):
+    node, path, first, second = _publish_over_edit(canvas, kind)
+    client = canvas.client
+    url = f"{canvas.url}/nodes/{node}"
+    cleared = client.patch(
+        url,
+        headers={"If-Match": client.get(canvas.url).headers["etag"]},
+        json={"structured_content": {}},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert client.get(url).json()["structured_content"] == {}
+    history = client.get(path).json()["versions"]
+    assert [v["is_current"] for v in history] == [True, False, False]
+    blank = history[0]["version_id"]
+    assert history[0]["text"] == ""
+    assert [v["version_id"] for v in history[1:]] == [second, first]
+    assert client.get(path).json()["versions"] == history
+    assert not client.get(f"{canvas.url}/codex/brief").json()["nodes"][0]["has_result"]
+
+    stale = _restore(client, path, first, second)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "node_version_changed"
+    restored = _restore(client, path, second, blank)
+    assert restored.status_code == 200, restored.text
+    versions = restored.json()["versions"]["versions"]
+    assert [v["text"] for v in versions] == ["Published", "", "Published", "An edit"]
+    assert versions[1]["version_id"] == blank
+    assert client.get(url).json()["structured_content"] == {"content": "Published"}
+    undo = _restore(client, path, blank, versions[0]["version_id"])
+    assert undo.status_code == 200, undo.text
+    assert undo.json()["versions"]["versions"][0]["is_current"]
+    draft = client.get(url).json()
+    assert draft["structured_content"] == {} and draft["status"] == "draft"
+
+
+def test_text_id_survives_publication_restore_and_late_claim(canvas):
+    node, path, pending, version_id = _publish_over_edit(canvas, "text")
     canvas.run(node)
     claim = canvas.claim(canvas.tasks()[0])
     restored = _restore(canvas.client, path, pending, version_id)

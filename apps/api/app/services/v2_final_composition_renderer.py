@@ -103,6 +103,7 @@ class V2MediaProbe:
         try:
             completed = subprocess.run(
                 args,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 check=False,

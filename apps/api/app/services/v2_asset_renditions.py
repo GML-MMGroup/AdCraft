@@ -245,6 +245,7 @@ class V2AssetRenditionService:
         try:
             completed = subprocess.run(
                 command,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 check=False,
                 timeout=30,

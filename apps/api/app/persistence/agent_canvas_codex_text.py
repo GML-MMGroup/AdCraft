@@ -56,7 +56,8 @@ def pending_text_version(
 ) -> dict | None:
     """Return the unsaved edit without making the read itself a publication."""
     text = content.get("content")
-    if not isinstance(text, str) or not text.strip():
+    # An untouched draft has no history. Clearing an existing result is an edit.
+    if latest is None and (not isinstance(text, str) or not text.strip()):
         return None
     if latest and json.loads(latest["content_json"]) == content:
         return None

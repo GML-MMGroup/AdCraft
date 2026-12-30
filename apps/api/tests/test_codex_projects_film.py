@@ -643,6 +643,32 @@ def test_assembly_keeps_manual_settings_and_only_disables_other_clips(project, t
     assert entry["volume"] == 0.3
 
 
+def test_assembly_preserves_a_manual_cut_to_the_end_of_the_clip(project, tmp_path):
+    client, runtime, wf, settings = project
+    ids = _plan(client, wf, [1])
+    _publish(runtime, wf, ids["clip-1"], _clip(settings, tmp_path, 2))
+    _assemble(client, wf)
+    path = f"/api/v2/workflows/{wf}"
+    editor = f"{path}/nodes/{ids['film']}"
+    manifest = client.get(editor).json()["structured_content"]["manifest"]
+    manifest["video_entries"][0].update(trim_start_seconds=1.0, trim_end_seconds=None)
+    changed = client.patch(
+        editor,
+        json={"structured_content": {"manifest": manifest}},
+        headers={"If-Match": client.get(path).headers["etag"]},
+    )
+    assert changed.is_success, changed.text
+    assert _get(client, wf)["state"] == "ready_to_export"
+    assert not _assemble(client, wf)["changed"]
+    entry = client.get(editor).json()["structured_content"]["manifest"]["video_entries"][0]
+    assert entry["trim_start_seconds"] == 1.0 and entry["trim_end_seconds"] is None
+
+    _publish(runtime, wf, ids["clip-1"], _clip(settings, tmp_path, 1.5))
+    assert _assemble(client, wf)["changed"]
+    entry = client.get(editor).json()["structured_content"]["manifest"]["video_entries"][0]
+    assert entry["trim_start_seconds"] == 0.0 and entry["trim_end_seconds"] == 1.0
+
+
 def test_silent_unrequested_film_can_be_final_with_a_notice(project, tmp_path):
     client, runtime, wf, settings = project
     ids = _plan(client, wf, [1])

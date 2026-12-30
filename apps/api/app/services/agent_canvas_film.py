@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
 from app.core.config import Settings
@@ -24,7 +23,6 @@ from app.schemas.agent_canvas_editing import (
     EditingManifestV2,
     EditingVideoEntryV2,
 )
-from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.services.agent_canvas_codex_plan import apply_plan
 from app.services.agent_canvas_editing import CODEX_CLIP_TOLERANCE
 from app.services.agent_canvas_editing_timeline import TIMELINE_EPSILON
@@ -114,12 +112,14 @@ def _place_clip(
             if sources.matches(shot.clip_node_id, e)
         ),
         None,
-    ) or EditingVideoEntryV2(**sources.reference(shot.clip_node_id))
+    ) or EditingVideoEntryV2(
+        **sources.reference(shot.clip_node_id), trim_end_seconds=shot.planned_seconds
+    )
     first, last = entry.trim_start_seconds, entry.trim_end_seconds
+    end = last or shot.clip_seconds
     if (
-        last is None
-        or abs(last - first - shot.planned_seconds) > TIMELINE_EPSILON
-        or last > shot.clip_seconds + tolerance
+        abs(end - first - shot.planned_seconds) > TIMELINE_EPSILON
+        or end > shot.clip_seconds + tolerance
     ):
         first, last = 0.0, shot.planned_seconds
     return entry.model_copy(
@@ -222,10 +222,6 @@ def _music(sources: FilmSources, shots_with_sound: list[int]) -> FilmSoundV1:
     )
 
 
-def _made_at(version: AssetVersionMetadataV2) -> datetime:
-    return datetime.fromisoformat(version.created_at.replace("Z", "+00:00"))
-
-
 def _check_sound(sources: FilmSources, sound: FilmSoundV1, problem: _Report) -> None:
     where = "unfinished, muted, silent or absent from the timeline."
     if sources.track_is_voice:
@@ -235,14 +231,16 @@ def _check_sound(sources: FilmSources, sound: FilmSoundV1, problem: _Report) -> 
         problem("music_missing", f"The planned music is {where}")
 
     # A file made before another planned sound was finished cannot contain it.
-    track = sources.version(sources.track_id)
+    if not sources.mixed_sounds:
+        return
+    track = sources.sound_made_at(sources.track_id)
     for purpose, code in (("voice", "voice_missing"), ("music", "music_missing")):
-        others = [sources.version(k) for k, v in sources.mixed_sounds.items() if v == purpose]
+        others = [sources.sound_made_at(k) for k, v in sources.mixed_sounds.items() if v == purpose]
         if not others:
             continue
         if None in others:
             problem(code, f"A planned {purpose} is unfinished.")
-        elif not track or any(_made_at(other) >= _made_at(track) for other in others):
+        elif not track or any(other >= track for other in others):
             problem(
                 code,
                 "The timeline has one sound track, and its file is older than the planned "

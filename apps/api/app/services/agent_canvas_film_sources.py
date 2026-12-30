@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -213,14 +214,14 @@ class FilmSources:
         export = self.content.last_successful_export
         if export and export.output_asset_id:
             asset_ids.add(export.output_asset_id)
-        library = V2AssetLibraryRepository(runtime.database)
+        self._library = V2AssetLibraryRepository(runtime.database)
         pinned = {
             node.output_asset_id: node.output_asset_version_id
             for node in self.nodes.values()
             if node.node_id in selected and node.output_asset_id and node.output_asset_version_id
         }
-        self.versions = library.find_latest_ready_versions(tuple(asset_ids - pinned.keys()))
-        exact = library.find_versions_by_id(tuple(pinned.values()))
+        self.versions = self._library.find_latest_ready_versions(tuple(asset_ids - pinned.keys()))
+        exact = self._library.find_versions_by_id(tuple(pinned.values()))
         for asset_id, version_id in pinned.items():
             version = exact.get(version_id)
             if version is not None and version.asset_id == asset_id and version.status == "ready":
@@ -270,6 +271,18 @@ class FilmSources:
     def version(self, node_id: str | None) -> AssetVersionMetadataV2 | None:
         node = self.nodes.get(node_id)
         return self.versions.get(node.output_asset_id) if node else None
+
+    def sound_made_at(self, node_id: str | None) -> datetime | None:
+        """Date the original recording even when a restored version was restored again."""
+        version = self.version(node_id)
+        if version is None:
+            return None
+        while source_id := version.metadata.get("restored_from_version_id"):
+            source = self._library.find_version(asset_id=version.asset_id, version_id=source_id)
+            if source is None or source.version_no >= version.version_no:
+                return None
+            version = source
+        return datetime.fromisoformat(version.created_at.replace("Z", "+00:00"))
 
     def path(self, version: AssetVersionMetadataV2) -> Path:
         if version.version_id not in self._paths:

@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import update
 
 from app.persistence.models import AgentCanvasNodeRow
-from test_codex_acceptance import clip, item, make, ok, refused
+from test_codex_acceptance import clip, item, make, ok, refused, tool
 from test_codex_tasks_helpers import AGENT, SESSION, canvas as canvas, report
 
 
@@ -67,7 +67,7 @@ def _versions(canvas, node):
     return _get(canvas, f"/nodes/{node}/versions")["versions"]
 
 
-def _export(canvas, editor):
+def _export(canvas, editor, expected_state="final"):
     manifest = _get(canvas, f"/nodes/{editor}")["structured_content"]["manifest"]
     job = ok(
         canvas.client.post(
@@ -78,7 +78,7 @@ def _export(canvas, editor):
     )
     assert not job["skipped_inputs"]
     film = _get(canvas, "/film")
-    assert film["state"] == "final", film["problems"]
+    assert film["state"] == expected_state, film["problems"]
     assert film["export"]["export_id"] == job["export_id"]
     return film
 
@@ -526,6 +526,63 @@ def test_partial_plan_keeps_six_finished_shots_and_their_timeline(canvas, tmp_pa
     same = ok(canvas.client.post(canvas.url + "/film/assemble", json={}))
     assert not same["changed"] and same["film"] == assembled["film"]
     assert _get(canvas, "/outside-calls")["sent_count"] == 0
+
+
+def test_restored_sound_keeps_the_date_of_the_original_mix_and_voice(canvas, tmp_path):
+    ids = _ids(
+        _plan(
+            canvas,
+            clip(1, 1),
+            item("music", "music", seconds=1),
+            item("voice", "voice", seconds=1),
+            item("film", "film", "clip1", "music", "voice"),
+        )
+    )
+
+    def submit(node, path):
+        _run(canvas, ids[node])
+        return _submit(canvas, _claim(canvas, ids[node]), path)["version_id"]
+
+    def restore(node, source, current):
+        result = ok(
+            canvas.client.post(
+                f"{canvas.url}/nodes/{ids[node]}/versions/{source}/restore",
+                json={"expected_current_version_id": current},
+            )
+        )
+        return result["versions"]["versions"][0]["version_id"]
+
+    def voice_status():
+        film = _get(canvas, "/film")
+        (issue,) = [p for p in film["problems"] if p["code"] == "voice_missing"]
+        return issue["severity"], film["state"]
+
+    submit("clip1", make(tmp_path / "video.mp4", seconds=1))
+    music, voice, mix = (tmp_path / f"{key}.wav" for key in ("music", "voice", "mix"))
+    for path, frequency in ((music, 220), (voice, 330)):
+        tool("ffmpeg", "-f", "lavfi", "-i", f"sine=frequency={frequency}:duration=1", path)
+    tool("ffmpeg", "-i", music, "-i", voice, "-filter_complex", "amix=inputs=2", mix)
+    old = submit("music", music)
+    line = submit("voice", voice)
+    ok(canvas.client.post(canvas.url + "/film/assemble", json={}))
+    assert voice_status() == ("blocking", "incomplete")
+    mixed = submit("music", mix)
+    assert voice_status() == ("notice", "ready_to_export")
+    restored = restore("music", old, mixed)
+    assert voice_status() == ("blocking", "incomplete")
+    restored_mix = restore("music", mixed, restored)
+    assert voice_status() == ("notice", "ready_to_export")
+    twice = restore("music", restored, restored_mix)
+    assert voice_status() == ("blocking", "incomplete")
+    current_mix = restore("music", restored_mix, twice)
+    newer = submit("voice", make(tmp_path / "new.wav", seconds=1))
+    assert voice_status() == ("blocking", "incomplete")
+    restore("voice", line, newer)
+    assert voice_status() == ("notice", "ready_to_export")
+    _export(canvas, ids["film"])
+    restore("music", twice, current_mix)
+    _export(canvas, ids["film"], expected_state="preview")
+    assert voice_status() == ("blocking", "preview")
 
 
 def test_muted_native_audio_respects_confirmed_requirements_and_shot_request(canvas, tmp_path):

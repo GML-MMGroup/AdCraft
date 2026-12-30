@@ -138,6 +138,8 @@ def restore_version(
         restored_id, values["structured_content_json"] = _restore_text(
             connection, node, version.version_id, now
         )
+        if not (version.text or "").strip():
+            values["status"] = "draft"
     else:
         restored_id = _restore_media(connection, node, version, now)
         metadata = json.loads(node["metadata_json"])
@@ -163,7 +165,9 @@ def restore_version(
         source_node_id=node_id,
         updated_at=now,
     )
-    event_types = ["canvas_node_updated", "node_output_published", "node_ready"]
+    event_types = ["canvas_node_updated"]
+    if values["status"] == "ready":
+        event_types.extend(("node_output_published", "node_ready"))
     if version.asset_id:
         event_types.insert(0, "asset_published")
     for event_type in event_types:

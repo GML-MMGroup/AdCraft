@@ -1,5 +1,7 @@
 """Exercise Editing's encoded timeline with the actual local FFmpeg toolchain."""
 
+from array import array
+from dataclasses import replace
 from fractions import Fraction
 from hashlib import sha256
 import json
@@ -11,6 +13,7 @@ import subprocess
 import pytest
 
 from app.core.config import Settings
+from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import ProjectAssetSummaryV2
 from app.schemas.agent_canvas_editing import (
     EditingBgmEntryV2,
@@ -30,6 +33,19 @@ def run_tool(command: list[str]) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
     assert result.returncode == 0, result.stderr
     return result
+
+
+def decode(ffmpeg: str, path: Path, *args: str) -> bytes:
+    return subprocess.run(
+        [ffmpeg, "-v", "error", "-i", str(path), *args, "-"],
+        capture_output=True,
+        check=True,
+        timeout=60,
+    ).stdout
+
+
+def pixels(ffmpeg: str, path: Path) -> bytes:
+    return decode(ffmpeg, path, "-an", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo")
 
 
 @pytest.fixture(scope="module")
@@ -201,26 +217,7 @@ def test_editing_export_preserves_complete_cfr_timeline(
     assert_cfr_media(result.output_path, ffprobe, fps=fps, seconds=15)
     # Every clip ends with exactly one red frame. A duplicate or black padding
     # can pass the timestamp checks while losing the actual end of the cut.
-    frames = subprocess.run(
-        [
-            ffmpeg,
-            "-v",
-            "error",
-            "-i",
-            str(result.output_path),
-            "-an",
-            "-vf",
-            "scale=1:1",
-            "-pix_fmt",
-            "rgb24",
-            "-f",
-            "rawvideo",
-            "-",
-        ],
-        capture_output=True,
-        check=True,
-        timeout=60,
-    ).stdout
+    frames = pixels(ffmpeg, result.output_path)
     red_frames = [index for index, red in enumerate(frames[::3]) if red > 200]
     clip_frames = fps * 15 // clip_count
     assert red_frames == list(range(clip_frames - 1, fps * 15, clip_frames))
@@ -275,6 +272,180 @@ def test_trimmed_clip_with_gaps_and_bgm_keeps_frame_aligned_timeline(
     assert_cfr_media(result.output_path, ffprobe, fps=24, seconds=1.5)
 
 
+def test_fractional_cuts_keep_every_shot_on_its_cumulative_frame(
+    tmp_path: Path,
+    media_tools: tuple[str, str],
+) -> None:
+    ffmpeg, ffprobe = media_tools
+    blue, green = tmp_path / "blue.mp4", tmp_path / "green.mp4"
+    create_source(ffmpeg, blue, fps=30, seconds=1)
+    run_tool(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=lime:s=64x64:r=24:d=1",
+            "-c:v",
+            "libx264",
+            str(green),
+        ]
+    )
+    videos = []
+    for i, item in enumerate(resolved_inputs(blue, clip_count=9).videos):
+        videos.append(
+            replace(
+                item,
+                path=green if i % 2 else blue,
+                allow_clip_padding=True,
+                video_entry=EditingVideoEntryV2(
+                    asset_id=item.asset.asset_id,
+                    timeline_start_seconds=i * 1.018,
+                    trim_end_seconds=1.018 if i < 8 else 0.1,
+                ),
+            )
+        )
+    result = AgentCanvasCompositionRenderer(
+        Settings(ffmpeg_path=ffmpeg, ffprobe_path=ffprobe), encoder="libx264"
+    ).render(
+        ResolvedEditingInputs(
+            videos=tuple(videos), bgm=None, skipped=(), timeline_duration_seconds=8.244
+        ),
+        EditingOutputSettingsV2(fps=30),
+        staging_path=tmp_path / "cut.mp4",
+    )
+    rgb = pixels(ffmpeg, result.output_path)
+    assert len(rgb) == 247 * 3
+    is_green = [g > 200 for g in rgb[1::3]]
+    assert [i for i in range(1, 247) if is_green[i] != is_green[i - 1]] == [
+        31,
+        61,
+        92,
+        122,
+        153,
+        183,
+        214,
+        244,
+    ]
+    assert min(rgb[-7::3]) > 200
+    audio = array("h", decode(ffmpeg, result.output_path, "-vn", "-ac", "1", "-f", "s16le"))
+    assert max(audio[243 * 1600 : 244 * 1600 - 200]) < 100
+    assert max(audio[244 * 1600 + 200 : 245 * 1600]) > 1000
+
+
+def test_one_frame_trim_of_last_picture_survives_fractional_gaps(
+    tmp_path: Path,
+    media_tools: tuple[str, str],
+) -> None:
+    ffmpeg, ffprobe = media_tools
+    source = tmp_path / "still.mp4"
+    create_source(ffmpeg, source, fps=1, seconds=1)
+    item = resolved_inputs(source, clip_count=1).videos[0]
+    video = replace(
+        item,
+        video_entry=EditingVideoEntryV2(
+            asset_id=item.asset.asset_id,
+            timeline_start_seconds=0.047,
+            trim_start_seconds=1 - 1 / 30,
+            trim_end_seconds=1,
+        ),
+    )
+    result = AgentCanvasCompositionRenderer(
+        Settings(ffmpeg_path=ffmpeg, ffprobe_path=ffprobe), encoder="libx264"
+    ).render(
+        ResolvedEditingInputs(
+            videos=(video,), bgm=None, skipped=(), timeline_duration_seconds=0.116
+        ),
+        EditingOutputSettingsV2(fps=30),
+        staging_path=tmp_path / "cut.mp4",
+    )
+    assert [red > 200 for red in pixels(ffmpeg, result.output_path)[::3]] == [False, True, False]
+
+
+def test_subframe_clip_is_refused_even_when_rounding_would_give_one_frame(
+    tmp_path: Path,
+    media_tools: tuple[str, str],
+) -> None:
+    ffmpeg, ffprobe = media_tools
+    source = tmp_path / "source.mp4"
+    create_source(ffmpeg, source, fps=30, seconds=1)
+    item = resolved_inputs(source, clip_count=1).videos[0]
+    video = replace(
+        item,
+        video_entry=EditingVideoEntryV2(
+            asset_id=item.asset.asset_id,
+            timeline_start_seconds=0,
+            trim_end_seconds=0.025,
+        ),
+    )
+    with pytest.raises(V2PersistenceError, match="one frame") as exc:
+        AgentCanvasCompositionRenderer(
+            Settings(ffmpeg_path=ffmpeg, ffprobe_path=ffprobe), encoder="libx264"
+        ).render(
+            ResolvedEditingInputs(
+                videos=(video,), bgm=None, skipped=(), timeline_duration_seconds=1
+            ),
+            EditingOutputSettingsV2(),
+            staging_path=tmp_path / "cut.mp4",
+        )
+    assert exc.value.code == "editing_timeline_duration_invalid"
+
+
+@pytest.mark.parametrize("use_bgm", [False, True], ids=["native", "soundtrack"])
+def test_trimmed_fade_starts_at_the_cut_for_picture_and_sound(
+    tmp_path: Path,
+    media_tools: tuple[str, str],
+    use_bgm: bool,
+) -> None:
+    ffmpeg, ffprobe = media_tools
+    source = tmp_path / "source.mp4"
+    create_source(ffmpeg, source, fps=30, seconds=2)
+    item = resolved_inputs(source, clip_count=1).videos[0]
+    video = replace(
+        item,
+        video_entry=EditingVideoEntryV2(
+            asset_id=item.asset.asset_id,
+            trim_start_seconds=1,
+            trim_end_seconds=2,
+            transition="fade",
+            transition_duration_seconds=0.2,
+            preserve_native_audio=not use_bgm,
+        ),
+    )
+    bgm = None
+    if use_bgm:
+        bgm = replace(
+            item,
+            video_entry=None,
+            bgm_entry=EditingBgmEntryV2(
+                asset_id="soundtrack",
+                trim_start_seconds=1,
+                trim_end_seconds=2,
+                volume=1,
+                fade_in_seconds=0.2,
+                fade_out_seconds=0.2,
+            ),
+        )
+    result = AgentCanvasCompositionRenderer(
+        Settings(ffmpeg_path=ffmpeg, ffprobe_path=ffprobe), encoder="libx264"
+    ).render(
+        ResolvedEditingInputs(videos=(video,), bgm=bgm, skipped=(), timeline_duration_seconds=1),
+        EditingOutputSettingsV2(fps=30),
+        staging_path=tmp_path / "cut.mp4",
+    )
+    rgb = pixels(ffmpeg, result.output_path)
+    assert len(rgb) == 30 * 3
+    assert min(rgb[2 : 24 * 3 : 3]) > 200
+    assert 0 < max(rgb[-3:]) < 80
+    samples = array("h", decode(ffmpeg, result.output_path, "-vn", "-ac", "1", "-f", "s16le"))
+    assert max(samples[12000:36000]) > 1500
+    assert max(samples[47000:48000]) < 1000
+    if use_bgm:
+        assert max(samples[:1000]) < 1000
+
+
 def test_cfr_renderer_invalidates_legacy_export_fingerprint(
     media_tools: tuple[str, str],
 ) -> None:
@@ -291,6 +462,6 @@ def test_cfr_renderer_invalidates_legacy_export_fingerprint(
     inputs = ResolvedEditingInputs(videos=(), bgm=None, skipped=(), timeline_duration_seconds=15)
     current = _fingerprint(manifest, inputs, payload)
     assert current == _fingerprint(manifest, inputs, payload)
-    for version in (2, 3):
+    for version in (2, 3, 4):
         legacy_payload = {**payload, "contract": f"agent-canvas-composition-renderer-v{version}"}
         assert current != _fingerprint(manifest, inputs, legacy_payload)

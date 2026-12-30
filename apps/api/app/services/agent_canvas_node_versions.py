@@ -94,6 +94,11 @@ def _reference_ids(detail: dict) -> list[str]:
     )
 
 
+def _version_text(content: Mapping[str, object]) -> str:
+    text = content.get("content")
+    return text[:CODEX_MAX_TEXT_CHARACTERS] if isinstance(text, str) else ""
+
+
 def _text_versions(
     connection: Connection,
     node: RowMapping,
@@ -122,7 +127,7 @@ def _text_versions(
                 kind="text",
                 is_current=True,
                 origin=text_origin("user", {}),
-                text=content.get("content", "")[:CODEX_MAX_TEXT_CHARACTERS],
+                text=_version_text(content),
                 created_at=node["updated_at"],
             )
         )
@@ -137,10 +142,10 @@ def _text_versions(
                 version_id=row["text_version_id"],
                 version_no=row["version_no"],
                 kind="text",
-                is_current=bool(str(content.get("content") or "").strip()) and not versions,
+                is_current=not versions,
                 origin=text_origin(row["origin"], detail),
                 created_at=row["created_at"],
-                text=json.loads(row["content_json"]).get("content", "")[:CODEX_MAX_TEXT_CHARACTERS],
+                text=_version_text(json.loads(row["content_json"])),
                 provider=detail.get("provider"),
                 model_id=detail.get("model_id"),
                 **authorship,

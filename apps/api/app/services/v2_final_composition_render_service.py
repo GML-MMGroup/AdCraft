@@ -483,6 +483,7 @@ class V2FinalCompositionRenderService:
         command = [*args[:-1], "-progress", "pipe:1", "-nostats", args[-1]]
         process = subprocess.Popen(
             command,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
