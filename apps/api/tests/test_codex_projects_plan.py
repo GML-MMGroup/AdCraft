@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from app.persistence.models import AgentCanvasIdempotencyRow, AgentCanvasNodeTextVersionRow
+from app.schemas.agent_canvas import CanvasBindingV2
 from codex_projects_helpers import apply_plan
 from codex_projects_helpers import project as project
 from test_codex_acceptance import ROOT, clip, item, make, ok
@@ -295,6 +296,28 @@ def test_plan_validates_editor_against_retained_and_proposed_inputs(project):
         input_role="audio_reference",
     )
     _invalid(client, url, item("film", "film", "second"), competing)
+
+
+def test_old_edges_of_other_nodes_do_not_block_a_plan(project):
+    client, runtime, workflow_id, _ = project
+    url = f"/api/v2/workflows/{workflow_id}"
+    editor = _add(client, url, "editing")["node_id"]
+    sound = _add(client, url, "audio")
+    # The current rules refuse this sound, but an older canvas can still hold the edge.
+    edge = CanvasBindingV2(
+        binding_id="binding_old",
+        workflow_id=workflow_id,
+        source={"kind": "node_output", "source_node_id": sound["node_id"]},
+        target_node_id=editor,
+        input_role="audio_reference",
+        order=0,
+        created_at=sound["created_at"],
+        updated_at=sound["created_at"],
+    )
+    revision = runtime.workflows.get_workflow(workflow_id).revision
+    runtime.workflows.add_binding(edge, expected_revision=revision)
+    apply_plan(client, workflow_id, [clip(1)])
+    _invalid(client, url, item("film", "film", use_node_id=editor))
 
 
 @pytest.mark.media

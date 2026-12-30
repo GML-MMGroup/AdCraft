@@ -150,11 +150,14 @@ class PlanGraph:
         return tuple(sorted(retained, key=lambda b: (b.order, b.binding_id)))
 
     def _validate_editing(self) -> None:
-        """Apply ordinary Editing input rules to retained and proposed edges together."""
-        for target, bindings in self.incoming.items():
+        """Apply ordinary Editing input rules to retained and proposed edges together.
+
+        Edges of nodes outside this request are not checked. An old one must not block a plan.
+        """
+        for target in self.ids.values():
             target_type = self.types[target][0]
             incoming = []
-            for binding in bindings:
+            for binding in self.incoming.get(target, ()):
                 if binding.source.kind != "node_output":
                     continue
                 source = binding.source.node_id
