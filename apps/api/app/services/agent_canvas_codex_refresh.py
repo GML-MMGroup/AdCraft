@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import Connection
 
-from app.persistence.agent_canvas_codex_assignment import ClaimDocuments, freeze_assignment
 from app.persistence.agent_canvas_codex_inputs import assignment_project, matching_text_version
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import CanvasNodeV2
@@ -18,26 +17,18 @@ from app.schemas.agent_canvas_runtime import (
     NodeRunIntentSnapshotV2,
 )
 from app.schemas.agent_canvas_video_parameters import VideoParameterCompilationSnapshotV2
-from app.services.agent_canvas_bindings import AgentCanvasBindingService
-from app.services.agent_canvas_codex_task_brief import (
-    build_brief,
-    codex_capability,
-    codex_resolution,
-)
+from app.services.agent_canvas_codex_task_brief import codex_capability
 from app.services.agent_canvas_codex_dispatch import codex_dependencies
 from app.services.agent_canvas_execution_parameters import AgentCanvasExecutionParameterResolver
-from app.services.agent_canvas_node_execution import NodeExecutionContext
 from app.services.agent_canvas_parameter_policy import provider_node_parameters
-from app.services.agent_canvas_resolved_inputs import AgentCanvasResolvedInputCompiler
 from app.services.agent_canvas_run_snapshots import AgentCanvasRunIntentSnapshotService
 from app.services.agent_canvas_video_parameter_compiler import build_direct_video_parameter_snapshot
-from app.services.agent_canvas_world_setting_context import WorldSettingContextResolverV2
 
 if TYPE_CHECKING:
     from app.api.v2.endpoints.agent_canvas import AgentCanvasRuntime
 
 
-def _parameters(
+def codex_parameters(
     node: CanvasNodeV2,
     snapshot: NodeRunIntentSnapshotV2,
     normalizations: tuple[str, ...],
@@ -147,84 +138,4 @@ def refresh_brief(
     ):
         return task.brief
 
-    snapshot = runtime.runtime_repository.snapshot_for_intent(
-        intent,
-        workflow_id=task.workflow_id,
-        execution_id=task.execution_id,
-        member_id=member.member_id,
-        created_at=now,
-    )
-    documents = ClaimDocuments(runtime.database, connection, now)
-    bindings = AgentCanvasBindingService(
-        runtime.workflows,
-        documents,
-        asset_resolver=runtime.assets.resolve_asset,
-        asset_version_resolver=runtime.assets.resolve_asset_version,
-    )
-    compiler = AgentCanvasResolvedInputCompiler(
-        bindings, world_settings=WorldSettingContextResolverV2(runtime.workflows)
-    )
-    manifest = compiler.compile(
-        workflow_id=task.workflow_id,
-        target_node_id=task.node_id,
-        execution_id=task.execution_id,
-        node_run_id=f"codex_{member.member_id}_{snapshot.snapshot_id}",
-        run_intent_snapshot_id=snapshot.snapshot_id,
-    )
-    node = CanvasNodeV2.model_validate(intent.frozen_node)
-    if documents.snapshot_id:
-        node = node.model_copy(update={"prompt_context_snapshot_id": documents.snapshot_id})
-    inputs = compiler.materialize_inputs(manifest)
-    world = manifest.world_setting_inputs[0].context if manifest.world_setting_inputs else None
-    parameters, video = _parameters(node, snapshot, intent.parameter_normalizations)
-    compiled = bundle = None
-    metadata = {
-        **member.prompt_metadata,
-        "frozen_node": node.model_dump(mode="json"),
-        "resolved_input_manifest": manifest.model_dump(mode="json"),
-        "model_resolution": codex_resolution(node).model_dump(mode="json"),
-    }
-    if parameters:
-        metadata["effective_parameters"] = parameters.model_dump(mode="json")
-        if video:
-            metadata["parameter_compilation_snapshot_id"] = video.snapshot_id
-        prepare = runtime.scheduler.media_context_preparer
-        if prepare:
-            compiled, bundle = prepare(
-                node, world, inputs, manifest.omitted_optional_inputs, codex=True
-            )
-        if compiled:
-            metadata["compiled_provider_prompt"] = compiled.model_dump(mode="json")
-            metadata.update(
-                compiled.model_dump(
-                    include={
-                        "prompt_registry_ref",
-                        "prompt_registry_digest",
-                        "render_context_digest",
-                        "prompt_digest",
-                        "reference_bundle_digest",
-                    }
-                )
-            )
-    brief = build_brief(
-        connection,
-        NodeExecutionContext(
-            execution_id=task.execution_id,
-            node=node,
-            inputs=inputs,
-            input_manifest=manifest,
-            compiled_prompt=compiled,
-            reference_bundle=bundle,
-            world_setting=world,
-            effective_parameters=parameters,
-        ),
-    )
-    freeze_assignment(
-        connection,
-        snapshot=snapshot,
-        manifest=manifest,
-        parameters=parameters,
-        video=video,
-        metadata=metadata,
-    )
-    return brief
+    return runtime.scheduler.prepare_codex_brief(connection, workflow, member, intent, now)

@@ -4200,18 +4200,30 @@ def start_canvas_run(
             idempotency_key=idempotency_key,
             expected_revision=_expected_revision(if_match, workflow_id),
         )
-        if accepted.accepted_node_ids or accepted.joined_node_ids:
-            background_tasks.add_task(
-                runtime.accepted_background.run,
-                AcceptedBackgroundWork(
-                    operation=AcceptedBackgroundOperation.CANVAS_RUN_RESUME,
-                    workflow_id=workflow_id,
-                    resource_type=AcceptedBackgroundResourceType.EXECUTION,
-                    resource_id=accepted.execution_id,
-                    callback=runtime.scheduler.resume,
-                    args=(accepted.execution_id,),
-                ),
-            )
+        admitted = set(accepted.accepted_node_ids or accepted.joined_node_ids)
+        if not admitted:
+            return accepted
+        members = runtime.runtime_repository.list_members(accepted.execution_id)
+        codex_only = admitted <= {
+            member.node_id
+            for member in members
+            if member.prompt_metadata.get("generation_executor") == "codex"
+        }
+        work = AcceptedBackgroundWork(
+            operation=AcceptedBackgroundOperation.CANVAS_RUN_RESUME,
+            workflow_id=workflow_id,
+            resource_type=AcceptedBackgroundResourceType.EXECUTION,
+            resource_id=accepted.execution_id,
+            callback=runtime.scheduler.resume,
+            args=(accepted.execution_id,),
+            kwargs=(("codex_only", codex_only),),
+        )
+        if codex_only:
+            # Local work: the conversation finds its tasks as soon as this request answers. The
+            # run is accepted by now, so a failure is left to the poll like in the background.
+            runtime.accepted_background.run(work)
+        else:
+            background_tasks.add_task(runtime.accepted_background.run, work)
         return accepted
     except V2PersistenceError as error:
         if error.code == "node_executor_changed":

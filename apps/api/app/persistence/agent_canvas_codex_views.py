@@ -9,11 +9,10 @@ import json
 from sqlalchemy import func, select
 from sqlalchemy.engine import Connection
 
-from app.persistence.agent_canvas_codex_sessions import CodexSessions
+from app.persistence.agent_canvas_codex_sessions import project_session
 from app.persistence.agent_canvas_codex_tasks import task_query, task_view, transaction
 from app.persistence.agent_canvas_executor_repository import executor_in_transaction
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
-from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
     AgentCanvasCodexPlanItemRow as Plan,
     AgentCanvasCodexTaskRow as Task,
@@ -105,12 +104,11 @@ def list_tasks(
 
 
 def project_state(
-    workflows: AgentCanvasWorkflowRepository, events: EventRepository, workflow_id: str
+    workflows: AgentCanvasWorkflowRepository, workflow_id: str
 ) -> CodexProjectStateV1:
     workflow = workflows.get_workflow(workflow_id)
-    sessions = CodexSessions(events).recent()
-    session = next((s for s in sessions if s.connected), next(iter(sessions), None))
     with transaction(workflows.database, write=False) as conn:
+        session = project_session(conn, workflow_id)
         project = conn.execute(
             select(ProjectRow.name, Workflow.updated_at)
             .join(Workflow, Workflow.project_id == ProjectRow.project_id)

@@ -5,16 +5,16 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
-from pathlib import Path
-from tempfile import mkstemp
 from typing import BinaryIO
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.engine import Connection, RowMapping
 
 from app.core.config import Settings
+from app.core.failure_summary import failure_summary
 from app.persistence.agent_canvas_codex_results import receipt_details, require_current_output
 from app.persistence.agent_canvas_codex_sessions import mark_seen
 from app.persistence.agent_canvas_codex_tasks import (
@@ -28,7 +28,7 @@ from app.persistence.agent_canvas_codex_tasks import (
 )
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
-from app.persistence.models import AssetVersionRow
+from app.persistence.models import AgentCanvasNodeRow, AssetRow, AssetVersionRow
 from app.schemas.agent_canvas_codex import (
     CODEX_MAX_FILE_BYTES,
     CodexSubmissionReceiptV1,
@@ -36,9 +36,12 @@ from app.schemas.agent_canvas_codex import (
     CodexTaskResultV1,
     CodexTaskSubmissionV1,
 )
-from app.services.agent_canvas_codex_files import handoff_path
+from app.services.agent_canvas_codex_files import handoff_path, temporary_handoff
 from app.services.agent_canvas_codex_recovery import CodexResultRecovery
-from app.services.agent_canvas_codex_validation import validate_result
+from app.services.agent_canvas_codex_validation import validate_execution, validate_result
+
+
+logger = logging.getLogger(__name__)
 
 
 def _invalid(problems: list[dict]) -> V2PersistenceError:
@@ -96,12 +99,54 @@ def _already_accepted(row: RowMapping, raw: dict, checksum: str) -> bool:
     return False
 
 
+def _check_contained_versions(
+    conn: Connection, workflow_id: str, version_ids: tuple[str, ...]
+) -> None:
+    # A sound from the library has no source project. It counts once a node uses it.
+    used = select(AgentCanvasNodeRow.output_asset_id).where(
+        AgentCanvasNodeRow.workflow_id == workflow_id,
+        AgentCanvasNodeRow.output_asset_id.is_not(None),
+    )
+    ready = set(
+        conn.scalars(
+            select(AssetVersionRow.version_id)
+            .join(AssetRow, AssetRow.asset_id == AssetVersionRow.asset_id)
+            .where(
+                AssetVersionRow.version_id.in_(version_ids),
+                or_(
+                    AssetVersionRow.source_workflow_id == workflow_id,
+                    AssetVersionRow.source_workflow_id.is_(None)
+                    & AssetVersionRow.asset_id.in_(used),
+                ),
+                AssetVersionRow.status == "ready",
+                AssetRow.media_type == "audio",
+                AssetRow.status == "active",
+            )
+        )
+    )
+    unknown = [version_id for version_id in version_ids if version_id not in ready]
+    if unknown:
+        raise _invalid(
+            [
+                {
+                    "code": "contained_version_unknown",
+                    "expected": "ready sound versions in this project",
+                    "actual": unknown,
+                }
+            ]
+        )
+
+
 def _duplicate_notice(
-    conn: Connection, checksum: str, node_id: str
+    conn: Connection, checksum: str, workflow_id: str, node_id: str
 ) -> tuple[CodexTaskErrorV1, ...]:
     duplicate = conn.scalar(
         select(AssetVersionRow.version_id)
-        .where(AssetVersionRow.sha256 == checksum, AssetVersionRow.source_node_id != node_id)
+        .where(
+            AssetVersionRow.sha256 == checksum,
+            AssetVersionRow.source_workflow_id == workflow_id,
+            AssetVersionRow.source_node_id != node_id,
+        )
         .limit(1)
     )
     if duplicate:
@@ -153,8 +198,51 @@ def submit_result(
             return _receipt(workflow_id, task_id, events=events, recovery=recovery, replayed=True)
     try:
         request = _submission(raw)
-        facts, content, notices = validate_result(settings, task, request, data)
+        execution = validate_execution(task, request, row["claim_tool"])
+        path = handoff_path(settings.media_data_dir, workflow_id, task_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with temporary_handoff(settings.media_data_dir, task_id) as temporary:
+            facts, notices = validate_result(settings, task, request, data, temporary)
+            with transaction(events.database) as conn:
+                current = get_row(conn, workflow_id, task_id)
+                replayed = _already_accepted(current, raw, checksum)
+                if not replayed:
+                    require_current_output(conn, task)
+                    if request.contains_version_ids:
+                        _check_contained_versions(conn, workflow_id, request.contains_version_ids)
+                    now = datetime.now(timezone.utc)
+                    mark_seen(conn, current["session_id"], now)
+                    if facts:
+                        notices += _duplicate_notice(conn, checksum, workflow_id, task.node_id)
+                    result = CodexTaskResultV1(
+                        execution=execution,
+                        contains_version_ids=request.contains_version_ids,
+                        review_note=request.review_note,
+                        submitted_at=now,
+                        media=facts,
+                        notices=notices,
+                    )
+                    change_task(
+                        conn,
+                        events,
+                        task_id,
+                        now,
+                        status="publishing",
+                        stage="submitting",
+                        stage_note=None,
+                        error_json=None,
+                        result_digest=checksum,
+                        result_json=result.model_dump_json(),
+                    )
+                    os.replace(temporary, path)
+    except OSError as error:
+        logger.error("Codex handoff %s failed: %s", task_id, failure_summary(error))
+        raise V2PersistenceError(
+            "execution_persistence_failed", "The submitted result could not be stored."
+        ) from None
     except V2PersistenceError as error:
+        if error.code == "node_version_changed" and recovery.supersede(task, error):
+            recovery.recover(workflow_id, task_id)
         if error.code != "codex_result_invalid":
             raise
         with transaction(events.database) as conn:
@@ -176,50 +264,5 @@ def submit_result(
             return _receipt(workflow_id, task_id, events=events, recovery=recovery, replayed=True)
         raise
 
-    path = handoff_path(settings.media_data_dir, workflow_id, task_id)
-    try:
-        with transaction(events.database) as conn:
-            current = get_row(conn, workflow_id, task_id)
-            replayed = _already_accepted(current, raw, checksum)
-            if not replayed:
-                require_current_output(conn, task)
-                now = datetime.now(timezone.utc)
-                mark_seen(conn, current["session_id"], now)
-                if facts:
-                    notices += _duplicate_notice(conn, checksum, task.node_id)
-                result = CodexTaskResultV1(
-                    execution=request.execution,
-                    review_note=request.review_note,
-                    submitted_at=now,
-                    media=facts,
-                    notices=notices,
-                )
-                change_task(
-                    conn,
-                    events,
-                    task_id,
-                    now,
-                    status="publishing",
-                    stage="submitting",
-                    stage_note=None,
-                    error_json=None,
-                    result_digest=checksum,
-                    result_json=result.model_dump_json(),
-                )
-                path.parent.mkdir(parents=True, exist_ok=True)
-                descriptor, name = mkstemp(prefix=task_id + ".", suffix=".tmp", dir=path.parent)
-                temporary = Path(name)
-                try:
-                    with os.fdopen(descriptor, "wb") as stream:
-                        stream.write(data if data is not None else json.dumps(content).encode())
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    os.replace(temporary, path)
-                finally:
-                    temporary.unlink(missing_ok=True)
-    except V2PersistenceError as error:
-        if error.code == "node_version_changed" and recovery.supersede(task, error):
-            recovery.recover(workflow_id, task_id)
-        raise
     del data
     return _receipt(workflow_id, task_id, events=events, recovery=recovery, replayed=replayed)

@@ -2875,6 +2875,7 @@ class AgentCanvasCodexSessionRow(Base):
 
     session_id: Mapped[str] = mapped_column(Text, primary_key=True)
     report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    workflow_ids_json: Mapped[str] = mapped_column(Text, nullable=False, server_default="[]")
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     last_seen_at: Mapped[str] = mapped_column(Text, nullable=False)
     ended_at: Mapped[str | None] = mapped_column(Text)
@@ -2924,6 +2925,8 @@ class AgentCanvasCodexTaskRow(Base):
     input_version: Mapped[str] = mapped_column(Text, nullable=False)
     brief_json: Mapped[str] = mapped_column(Text, nullable=False)
     claim_id: Mapped[str | None] = mapped_column(Text)
+    own_file: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
+    claim_tool: Mapped[str | None] = mapped_column(Text)
     session_id: Mapped[str | None] = mapped_column(Text)
     agent_json: Mapped[str | None] = mapped_column(Text)
     claimed_at: Mapped[str | None] = mapped_column(Text)

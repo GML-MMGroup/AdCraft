@@ -110,6 +110,12 @@ def codex_result(
                     AssetVersionRow.metadata_json, "$.source_type", "upload"
                 ),
             )
+        if result.contains_version_ids:
+            values["metadata_json"] = func.json_set(
+                values.get("metadata_json", AssetVersionRow.metadata_json),
+                "$.codex_contains_version_ids",
+                func.json(json.dumps(result.contains_version_ids)),
+            )
         connection.execute(
             update(AssetVersionRow).where(AssetVersionRow.version_id == version_id).values(values)
         )

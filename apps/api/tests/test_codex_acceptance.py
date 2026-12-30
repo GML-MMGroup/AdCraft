@@ -28,7 +28,7 @@ API = "/api/v2"
 SHOTS = (4, 4, 5, 6, 6, 5)
 COLOURS = ("de4040", "32b56e", "3876e4", "f1c52a", "b342cc", "26c8ce")
 MIME = {"png": "image/png", "mp4": "video/mp4", "wav": "audio/wav"}
-MAKER = "FFmpeg acceptance fixture"
+MAKER = "Acceptance fixture made with FFmpeg"
 NO_VIDEO = "This scripted session has no video tool."
 
 

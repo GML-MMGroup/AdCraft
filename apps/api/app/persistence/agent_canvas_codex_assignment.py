@@ -1,4 +1,4 @@
-"""Keep the refreshed member's snapshots in the same transaction as its first claim."""
+"""Store member snapshots together with task creation and first-claim refresh."""
 
 from __future__ import annotations
 
@@ -24,19 +24,28 @@ from app.schemas.agent_canvas_runtime import (
 from app.schemas.agent_canvas_video_parameters import VideoParameterCompilationSnapshotV2
 
 
-class ClaimDocuments(AgentCanvasDocumentRepository):
-    """Use the claim's writer when the input compiler captures a new text snapshot."""
+class AssignmentDocuments(AgentCanvasDocumentRepository):
+    """Capture the assignment's prompt context through the scheduler or claim writer."""
 
     def __init__(self, database: V2Database, connection: Connection, now: datetime) -> None:
         super().__init__(database)
         self._connection = connection
         self._now = now
-        self.snapshot_id: str | None = None
+        self.snapshot: AgentCanvasPromptContextSnapshotV2 | None = None
+
+    def find_prompt_context_snapshot(
+        self, *, workflow_id: str, target_node_id: str, operation: str
+    ) -> AgentCanvasPromptContextSnapshotV2 | None:
+        # A second connection cannot see the snapshot just written by this assignment.
+        if self.snapshot and self.snapshot.operation == operation:
+            return self.snapshot
+        return super().find_prompt_context_snapshot(
+            workflow_id=workflow_id, target_node_id=target_node_id, operation=operation
+        )
 
     def put_prompt_context_snapshot(self, **fields: object) -> AgentCanvasPromptContextSnapshotV2:
-        self.snapshot_id = f"snapshot_{uuid4().hex}"
         snapshot = AgentCanvasPromptContextSnapshotV2(
-            snapshot_id=self.snapshot_id, created_at=self._now, **fields
+            snapshot_id=f"snapshot_{uuid4().hex}", created_at=self._now, **fields
         )
         values = snapshot.model_dump(mode="json")
         for field in ("inputs", "target_asset_ids", "binding_ids", "skill_refs"):
@@ -45,8 +54,9 @@ class ClaimDocuments(AgentCanvasDocumentRepository):
         self._connection.execute(
             update(AgentCanvasNodeRow)
             .where(AgentCanvasNodeRow.node_id == snapshot.target_node_id)
-            .values(prompt_context_snapshot_id=self.snapshot_id)
+            .values(prompt_context_snapshot_id=snapshot.snapshot_id)
         )
+        self.snapshot = snapshot
         return snapshot
 
 

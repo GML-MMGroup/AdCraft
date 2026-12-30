@@ -11,8 +11,10 @@ from pathlib import Path
 import re
 from time import monotonic, sleep
 
+from filelock import Timeout
 from sqlalchemy import select, update
 
+from app.core.failure_summary import failure_summary
 from app.persistence.agent_canvas_codex_tasks import (
     change_task,
     get_row,
@@ -41,7 +43,12 @@ from app.schemas.agent_canvas_runtime_authority import (
 from app.services.agent_canvas_execution_result_commit import (
     AgentCanvasExecutionResultCommitService,
 )
-from app.services.agent_canvas_codex_files import MEDIA_SUFFIX, handoff_path, media_object_key
+from app.services.agent_canvas_codex_files import (
+    MEDIA_SUFFIX,
+    handoff_path,
+    media_object_key,
+    staging_lock,
+)
 from app.services.agent_canvas_fenced_lease import NodeLeaseService
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
@@ -83,6 +90,11 @@ class CodexResultRecovery:
                 if not re.fullmatch(r"cxt_[a-f0-9]{32}", task_id) or path.resolve() != path:
                     continue
                 try:
+                    if path.parent == runs / "codex" and path.suffix in {".tmp", ".lock"}:
+                        temporary = path.with_suffix(".tmp")
+                        with staging_lock(temporary):
+                            temporary.unlink(missing_ok=True)
+                        continue
                     with transaction(self.runtime.database) as conn:
                         row = conn.execute(
                             select(Task.workflow_id, Task.status).where(Task.task_id == task_id)
@@ -94,8 +106,12 @@ class CodexResultRecovery:
                             target.parent.mkdir(parents=True, exist_ok=True)
                             if not target.exists():
                                 path.replace(target)
-                except OSError:
-                    logger.warning("Cannot recover Codex handoff %s", task_id)
+                except Timeout:
+                    continue
+                except OSError as error:
+                    logger.warning(
+                        "Codex handoff %s recovery failed: %s", task_id, failure_summary(error)
+                    )
         with transaction(self.runtime.database, write=False) as conn:
             cancelled = conn.scalars(
                 select(Task.task_id).where(
@@ -219,7 +235,9 @@ class CodexResultRecovery:
             if isinstance(failure, V2PersistenceError) and failure.code == "node_version_changed":
                 superseded = self.supersede(task, failure)
             else:
-                logger.exception("Codex result pending publication for %s", task_id)
+                logger.error(
+                    "Codex result pending publication for %s: %s", task_id, failure_summary(failure)
+                )
             if not superseded:
                 return False
         finally:
@@ -283,8 +301,8 @@ class CodexResultRecovery:
                 path.unlink(missing_ok=True)
                 for copy in path.parent.glob(f"{task_id}.*.tmp"):
                     copy.unlink(missing_ok=True)
-        except OSError:
-            logger.warning("Could not remove the completed Codex handoff for %s", task_id)
+        except OSError as error:
+            logger.warning("Codex handoff %s cleanup failed: %s", task_id, failure_summary(error))
 
     def _prepare(
         self, task: CodexTaskV1, member: CanvasExecutionMembershipV2, fingerprint: str

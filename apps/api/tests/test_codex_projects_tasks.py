@@ -48,11 +48,12 @@ def _claim(canvas, node):
 
 
 def _submit(canvas, claim, path=None, **fields):
+    text = claim["task"]["kind"] == "text"
     submission = {
         "execution": {
             "agent": AGENT,
-            "method": "native_tool",
-            "tool": "FFmpeg",
+            "method": "model_text" if text else "native_tool",
+            "tool": None if text else "Offline generator",
             "model": "offline fixture",
         },
         "review_note": "Checked the numbered shot.",
@@ -265,7 +266,7 @@ def test_real_assignments_track_only_the_replaced_keyframe_and_clip(canvas, tmp_
     assert version["version_id"] == clips[2]["version_id"]
     assert version["execution"] == clips[2]["execution"]
     assert version["execution"]["agent"]["label"] == AGENT["label"]
-    assert version["execution"]["tool"] == "FFmpeg"
+    assert version["execution"]["tool"] == "Offline generator"
     assert version["execution"]["model"] == "offline fixture"
     assert version["review_note"] == "Checked the numbered shot."
     assert version["inputs"] == [

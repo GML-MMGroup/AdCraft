@@ -201,7 +201,11 @@ class Canvas:
         submission = {
             "claim_id": claim["claim_id"],
             "input_version": task["input_version"],
-            "execution": {"agent": AGENT, "tool": "offline.tool", "method": "native_tool"},
+            "execution": {
+                "agent": AGENT,
+                "tool": "offline.tool",
+                "method": "model_text" if task["kind"] == "text" else "native_tool",
+            },
             "review_note": "Reviewed",
             **fields,
         }

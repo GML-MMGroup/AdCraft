@@ -6,9 +6,11 @@ from collections.abc import Iterator
 from fractions import Fraction
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
-from tempfile import TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryFile
 
 from pydantic import Field, ValidationError
 
@@ -20,6 +22,7 @@ from app.schemas.agent_canvas_codex import (
     CodexMediaFactsV1,
     CodexOutputSpecV1,
     CodexTaskErrorV1,
+    CodexTaskExecutionV1,
     CodexTaskSubmissionV1,
     CodexTaskV1,
 )
@@ -41,6 +44,16 @@ _DEMUXER = {
     "audio/mpeg": "mp3",
     "audio/wav": "wav",
 }
+_METHODS = {
+    "text": ("model_text", "user_file"),
+    "image": ("native_tool", "user_file"),
+    "video": ("native_tool", "user_file", "local_composition"),
+    "audio": ("native_tool", "user_file", "local_composition"),
+}
+_LOCAL_EDITOR = re.compile(
+    r"(?:local|python|py|script|using|with)*"
+    r"(?:ffmpeg|moviepy|remotion|opencv|cv2|imagemagick|magick|manim|pillow|localcomposition)"
+)
 _Problems = list[dict[str, object]]
 
 
@@ -55,6 +68,41 @@ def _invalid(problems: _Problems) -> V2PersistenceError:
         stage="codex_submission",
         details={"problems": problems},
     )
+
+
+def _local_editor(name: str | None) -> bool:
+    # "ffmpeg.exe" and "FFmpeg (zoompan)" edit. A generator may name an editor after itself.
+    return bool(_LOCAL_EDITOR.match(re.sub(r"[\W_]+", "", (name or "").casefold())))
+
+
+def validate_execution(
+    task: CodexTaskV1, submission: CodexTaskSubmissionV1, claim_tool: str | None
+) -> CodexTaskExecutionV1:
+    execution = submission.execution
+    allowed = ("user_file",) if task.claim and task.claim.own_file else _METHODS[task.kind]
+    if execution.method == "native_tool" and (
+        _local_editor(execution.tool) or _local_editor(claim_tool)
+    ):
+        execution = execution.model_copy(update={"method": "local_composition"})
+    if execution.method not in allowed:
+        raise _invalid([_problem("method_not_allowed", list(allowed), execution.method)])
+    if submission.contains_version_ids and task.kind in {"text", "image"}:
+        raise _invalid(
+            [
+                _problem(
+                    "contained_version_unknown",
+                    "file with audio",
+                    list(submission.contains_version_ids),
+                )
+            ]
+        )
+    if (
+        task.kind == "audio"
+        and execution.method == "local_composition"
+        and not submission.contains_version_ids
+    ):
+        raise _invalid([_problem("contained_version_unknown", "at least one sound version", [])])
+    return execution
 
 
 def _text(
@@ -85,16 +133,28 @@ def _text(
     return dict(structured)
 
 
+def _write_handoff(path: Path, data: bytes) -> None:
+    with path.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def validate_result(
     settings: Settings,
     task: CodexTaskV1,
     submission: CodexTaskSubmissionV1,
     data: bytes | None,
-) -> tuple[CodexMediaFactsV1 | None, dict[str, object] | None, tuple[CodexTaskErrorV1, ...]]:
+    path: Path,
+) -> tuple[CodexMediaFactsV1 | None, tuple[CodexTaskErrorV1, ...]]:
+    """Probe the same file the acceptance transaction will rename."""
     if task.kind == "text":
-        return None, _text(task, submission, data), ()
+        _write_handoff(path, json.dumps(_text(task, submission, data)).encode())
+        return None, ()
     assert task.brief is not None
     spec = task.brief.output
+    if task.kind == "video" and submission.contains_version_ids:
+        spec = spec.model_copy(update={"needs_audio": True})
     problems: _Problems = []
     if submission.text is not None or submission.structured_content is not None:
         problems.append(_problem("unexpected_text", task.kind, "text"))
@@ -120,11 +180,9 @@ def validate_result(
     ):
         problems.append(_problem("media_decode_failed", "complete image", "truncated"))
         raise _invalid(problems)
+    _write_handoff(path, data)
     try:
-        with TemporaryDirectory(dir=settings.media_data_dir) as directory:
-            path = Path(directory) / "result"
-            path.write_bytes(data)
-            facts = _measure(settings, path, mime, checksum, spec, problems)
+        facts = _measure(settings, path, mime, checksum, spec, problems)
     except (ValueError, ZeroDivisionError, OSError, subprocess.SubprocessError) as error:
         problems.append(_problem("media_decode_failed", "fully decodable media", "decode failed"))
         raise _invalid(problems) from error
@@ -141,7 +199,7 @@ def validate_result(
             problems.append(_problem("duration_too_long", maximum, facts.duration_seconds))
     if problems:
         raise _invalid(problems)
-    return facts, None, notices
+    return facts, notices
 
 
 def _measure(

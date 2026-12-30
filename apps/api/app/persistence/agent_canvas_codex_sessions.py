@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 from uuid import uuid4
 from collections.abc import Callable
 
-from sqlalchemy import select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection, RowMapping
 
@@ -27,6 +28,7 @@ from app.persistence.models import (
 )
 from app.schemas.agent_canvas_codex import (
     CODEX_CLAIM_TTL_SECONDS,
+    CODEX_OPEN_TASK_STATUSES,
     CODEX_SESSION_TTL_SECONDS,
     CodexSessionReportV1,
     CodexSessionV1,
@@ -53,6 +55,35 @@ def _session(row: RowMapping, now: datetime) -> CodexSessionV1:
         last_seen_at=last,
         ended_at=row["ended_at"],
     )
+
+
+def project_session(connection: Connection, workflow_id: str) -> CodexSessionV1 | None:
+    """Prefer a connected owner, retaining the last known one beyond the recent list."""
+    now = datetime.now(timezone.utc)
+    connected = Session.ended_at.is_(None) & (
+        Session.last_seen_at > (now - _SESSION_TTL).isoformat()
+    )
+    projects = func.json_each(Session.workflow_ids_json).table_valued("value")
+    claims = select(Task.session_id).where(
+        Task.workflow_id == workflow_id, Task.status.in_(CODEX_OPEN_TASK_STATUSES)
+    )
+    row = (
+        connection.execute(
+            select(Session)
+            .where(
+                or_(
+                    func.json_extract(Session.report_json, "$.workflow_id").is_(None),
+                    select(projects.c.value).where(projects.c.value == workflow_id).exists(),
+                    Session.session_id.in_(claims),
+                )
+            )
+            .order_by(connected.desc(), Session.last_seen_at.desc(), Session.session_id)
+            .limit(1)
+        )
+        .mappings()
+        .first()
+    )
+    return _session(row, now) if row else None
 
 
 def _lookup(connection: Connection, session_id: str, now: datetime) -> CodexSessionV1:
@@ -90,6 +121,8 @@ def _release(
         stage=None,
         stage_note=note,
         claim_id=None,
+        own_file=False,
+        claim_tool=None,
         claimed_at=None,
         claim_expires_at=None,
         session_id=None,
@@ -99,12 +132,12 @@ def _release(
 
 
 def _check_abilities(
-    session: CodexSessionV1, task: CodexTaskV1, brief: CodexTaskBriefV1
+    session: CodexSessionV1, task: CodexTaskV1, brief: CodexTaskBriefV1, *, own_file: bool
 ) -> CodexTaskErrorV1 | None:
-    required = [task.kind]
-    if any(item.media_type != "text" for item in brief.inputs):
+    required = [] if own_file else [task.kind]
+    if not own_file and any(item.media_type != "text" for item in brief.inputs):
         required.append("reference_input")
-    if task.kind != "text":
+    if own_file or task.kind != "text":
         required.append("file_return")
     for state in ("unknown", "unavailable"):
         for name in required:
@@ -135,6 +168,15 @@ class CodexSessions:
             values = dict(
                 report_json=request.model_dump_json(), last_seen_at=now.isoformat(), ended_at=None
             )
+            if request.workflow_id:
+                stored = conn.scalar(
+                    select(Session.workflow_ids_json).where(
+                        Session.session_id == request.session_id
+                    )
+                )
+                projects = set(json.loads(stored or "[]"))
+                projects.add(request.workflow_id)
+                values["workflow_ids_json"] = json.dumps(sorted(projects))
             conn.execute(
                 insert(Session)
                 .values(session_id=request.session_id, created_at=now.isoformat(), **values)
@@ -200,14 +242,17 @@ class CodexSessions:
                     "Another session holds the claim.",
                     details={"claimed_by": claim.session_id, "expires_at": row["claim_expires_at"]},
                 )
-            brief = refresh(conn, task, now) if not row["claim_count"] else task.brief
+            brief = task.brief
+            frozen = {}
+            if not row["claim_count"]:
+                brief = refresh(conn, task, now)
+                frozen = dict(
+                    brief_json=brief.model_dump_json(),
+                    input_version=digest(brief.model_dump(mode="json")),
+                )
             assert brief is not None
-            error = _check_abilities(session, task, brief)
+            error = _check_abilities(session, task, brief, own_file=request.own_file)
             mark_seen(conn, session.session_id, now)
-            frozen = dict(
-                brief_json=brief.model_dump_json(),
-                input_version=digest(brief.model_dump(mode="json")),
-            )
             if error:
                 change_task(
                     conn,
@@ -230,6 +275,8 @@ class CodexSessions:
                 stage_note=None,
                 session_id=request.session_id,
                 claim_id=claim_id,
+                own_file=request.own_file,
+                claim_tool=session.abilities[task.kind].tool,
                 claim_count=row["claim_count"] + 1,
                 claimed_at=now.isoformat(),
                 claim_expires_at=(now + _CLAIM_TTL).isoformat(),

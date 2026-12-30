@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import hashlib
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import cast
 from uuid import uuid4
@@ -1107,94 +1108,92 @@ class AgentCanvasRuntimeRepository:
         ttl: timedelta,
         generation_limits: dict[str, int] | None = None,
         total_limit: int | None = None,
+        connection: Connection | None = None,
     ) -> NodeExecutionLeaseV2 | None:
         if (generation_limits is None) != (total_limit is None):
             raise ValueError("Generation limits and total capacity must be supplied together.")
         timestamp = now.isoformat()
         expires_at = (now + ttl).isoformat()
         try:
-            with self._database.engine.connect() as connection:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
-                try:
-                    execution = self._execution_in_transaction(connection, execution_id)
-                    codex = generation_limits is not None and dispatches_to_codex(
-                        connection, execution.workflow_id, execution_id, node_id
+            with (
+                nullcontext(connection) if connection is not None else self._database.engine.begin()
+            ) as writer:
+                if connection is None:
+                    writer.exec_driver_sql("BEGIN IMMEDIATE")
+                connection = writer
+                execution = self._execution_in_transaction(connection, execution_id)
+                codex = generation_limits is not None and dispatches_to_codex(
+                    connection, execution.workflow_id, execution_id, node_id
+                )
+                if generation_limits is not None and (
+                    execution.status not in _ACTIVE_EXECUTION_STATES
+                    or execution.cancel_requested
+                    or not has_generation_capacity(
+                        connection,
+                        execution_id=execution_id,
+                        node_id=node_id,
+                        now=now,
+                        limits=generation_limits,
+                        total_limit=cast(int, total_limit),
+                        codex=codex,
                     )
-                    if generation_limits is not None and (
-                        execution.status not in _ACTIVE_EXECUTION_STATES
-                        or execution.cancel_requested
-                        or not has_generation_capacity(
-                            connection,
-                            execution_id=execution_id,
-                            node_id=node_id,
-                            now=now,
-                            limits=generation_limits,
-                            total_limit=cast(int, total_limit),
-                            codex=codex,
+                ):
+                    return None
+                row = (
+                    connection.execute(
+                        select(AgentCanvasNodeLeaseRow).where(
+                            AgentCanvasNodeLeaseRow.execution_id == execution_id,
+                            AgentCanvasNodeLeaseRow.node_id == node_id,
                         )
-                    ):
-                        connection.rollback()
-                        return None
-                    row = (
-                        connection.execute(
-                            select(AgentCanvasNodeLeaseRow).where(
-                                AgentCanvasNodeLeaseRow.execution_id == execution_id,
-                                AgentCanvasNodeLeaseRow.node_id == node_id,
-                            )
-                        )
-                        .mappings()
-                        .one_or_none()
                     )
-                    if (
-                        row is not None
-                        and str(row["state"]) == "claimed"
-                        and datetime.fromisoformat(str(row["expires_at"])) > now
-                    ):
-                        connection.rollback()
-                        return None
-                    generation = int(row["generation"]) + 1 if row is not None else 1
-                    if codex:
-                        member = AgentCanvasExecutionMemberRow
-                        connection.execute(
-                            update(member)
-                            .where(member.execution_id == execution_id, member.node_id == node_id)
-                            .values(
-                                prompt_metadata_json=func.json_set(
-                                    member.prompt_metadata_json, "$.dispatch_executor", "codex"
-                                )
+                    .mappings()
+                    .one_or_none()
+                )
+                if (
+                    row is not None
+                    and str(row["state"]) == "claimed"
+                    and datetime.fromisoformat(str(row["expires_at"])) > now
+                ):
+                    return None
+                generation = int(row["generation"]) + 1 if row is not None else 1
+                if codex:
+                    member = AgentCanvasExecutionMemberRow
+                    connection.execute(
+                        update(member)
+                        .where(member.execution_id == execution_id, member.node_id == node_id)
+                        .values(
+                            prompt_metadata_json=func.json_set(
+                                member.prompt_metadata_json, "$.dispatch_executor", "codex"
                             )
                         )
-                    values = {
-                        "workflow_id": execution.workflow_id,
-                        "execution_id": execution_id,
-                        "node_id": node_id,
-                        "owner_id": owner_id,
-                        "generation": generation,
-                        "state": "claimed",
-                        "heartbeat_at": timestamp,
-                        "expires_at": expires_at,
-                    }
-                    if row is None:
-                        connection.execute(
-                            insert(AgentCanvasNodeLeaseRow).values(
-                                lease_id=f"lease_{uuid4().hex}",
-                                **values,
-                            )
+                    )
+                values = {
+                    "workflow_id": execution.workflow_id,
+                    "execution_id": execution_id,
+                    "node_id": node_id,
+                    "owner_id": owner_id,
+                    "generation": generation,
+                    "state": "claimed",
+                    "heartbeat_at": timestamp,
+                    "expires_at": expires_at,
+                }
+                if row is None:
+                    connection.execute(
+                        insert(AgentCanvasNodeLeaseRow).values(
+                            lease_id=f"lease_{uuid4().hex}",
+                            **values,
                         )
-                    else:
-                        connection.execute(
-                            update(AgentCanvasNodeLeaseRow)
-                            .where(
-                                AgentCanvasNodeLeaseRow.execution_id == execution_id,
-                                AgentCanvasNodeLeaseRow.node_id == node_id,
-                                AgentCanvasNodeLeaseRow.generation == int(row["generation"]),
-                            )
-                            .values(**values)
+                    )
+                else:
+                    connection.execute(
+                        update(AgentCanvasNodeLeaseRow)
+                        .where(
+                            AgentCanvasNodeLeaseRow.execution_id == execution_id,
+                            AgentCanvasNodeLeaseRow.node_id == node_id,
+                            AgentCanvasNodeLeaseRow.generation == int(row["generation"]),
                         )
-                    connection.commit()
-                except BaseException:
-                    connection.rollback()
-                    raise
+                        .values(**values)
+                    )
         except SQLAlchemyError as error:
             raise _error("execution_persistence_failed", "Lease storage is unavailable.") from error
         return NodeExecutionLeaseV2(
@@ -1283,6 +1282,7 @@ class AgentCanvasRuntimeRepository:
 
     def park_codex_task(
         self,
+        connection: Connection,
         lease: NodeExecutionLeaseV2,
         *,
         build_brief: Callable[[Connection], CodexTaskBriefV1],
@@ -1294,8 +1294,8 @@ class AgentCanvasRuntimeRepository:
         node = AgentCanvasNodeRow
         timestamp = now.isoformat()
         try:
-            with self._database.engine.begin() as connection:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            # Keep a failed member's lease available for the normal failure commit.
+            with connection.begin_nested():
                 execution = self._execution_in_transaction(connection, lease.execution_id)
                 if execution.cancel_requested or execution.status not in _ACTIVE_EXECUTION_STATES:
                     return

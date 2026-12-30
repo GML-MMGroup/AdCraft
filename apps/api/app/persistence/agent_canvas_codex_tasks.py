@@ -229,8 +229,17 @@ def task_view(row: RowMapping, *, include_brief: bool = True) -> CodexTaskV1:
             expires_at=expires,
             count=row["claim_count"],
             expired=expires <= as_of,
+            own_file=row["own_file"],
         )
     brief = CodexTaskBriefV1.model_validate_json(row["brief_json"])
+    if include_brief and claim and claim.own_file:
+        # Keep claimant-specific instructions out of the frozen assignment.
+        instruction = (
+            "请使用 user_file 提交用户自己的文件，无需生成新文件。"
+            if brief.language == "zh"
+            else "Return the user's own file using user_file. No generation is needed."
+        )
+        brief = brief.model_copy(update={"full_prompt": instruction})
     return CodexTaskV1(
         **{
             key: row[key]

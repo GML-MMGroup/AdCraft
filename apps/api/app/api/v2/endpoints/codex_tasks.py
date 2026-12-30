@@ -95,7 +95,7 @@ def end_session(session_id: str, runtime: Runtime) -> None:
 
 @router.get(_PROJECT)
 def get_project_state(workflow_id: str, runtime: Runtime) -> CodexProjectStateV1:
-    return project_state(runtime.workflows, runtime.event_repository, workflow_id)
+    return project_state(runtime.workflows, workflow_id)
 
 
 @router.get(_PROJECT + "/tasks")
