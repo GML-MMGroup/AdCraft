@@ -2969,6 +2969,20 @@ class AgentCanvasOutsideCallRow(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class AgentCanvasCodexPlanRow(Base):
+    """What a Codex storyboard plan says about the whole film."""
+
+    __tablename__ = "agent_canvas_codex_plans"
+
+    workflow_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_canvas_workflows.workflow_id", ondelete="CASCADE"), primary_key=True
+    )
+    target_seconds: Mapped[float | None] = mapped_column(Float)
+    aspect_ratio: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
 class AgentCanvasCodexPlanItemRow(Base):
     """The canvas node behind one stable key of a Codex storyboard plan."""
 

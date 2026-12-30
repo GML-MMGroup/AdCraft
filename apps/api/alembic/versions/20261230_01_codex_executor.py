@@ -1,8 +1,8 @@
 """Let a project be carried out by the user's own Codex conversation.
 
 Adds the project and node executor choice, the tasks a Codex conversation claims,
-the abilities it reports, the record of calls to outside model providers, the
-stable keys of a Codex storyboard plan, and earlier versions of text results.
+the abilities it reports, the record of calls to outside model providers, a Codex
+storyboard plan with its stable keys, and earlier versions of text results.
 """
 
 from alembic import op
@@ -16,6 +16,7 @@ depends_on = None
 _NEW_TABLES = (
     "agent_canvas_node_text_versions",
     "agent_canvas_codex_plan_items",
+    "agent_canvas_codex_plans",
     "agent_canvas_outside_calls",
     "agent_canvas_codex_tasks",
     "agent_canvas_codex_sessions",
@@ -153,6 +154,20 @@ def upgrade() -> None:
         "ix_agent_canvas_outside_calls_workflow",
         "agent_canvas_outside_calls",
         ["workflow_id", "created_at"],
+    )
+
+    op.create_table(
+        "agent_canvas_codex_plans",
+        sa.Column(
+            "workflow_id",
+            sa.Text(),
+            sa.ForeignKey("agent_canvas_workflows.workflow_id", ondelete="CASCADE"),
+            primary_key=True,
+        ),
+        sa.Column("target_seconds", sa.Float(), nullable=True),
+        sa.Column("aspect_ratio", sa.Text(), nullable=True),
+        sa.Column("created_at", sa.Text(), nullable=False),
+        sa.Column("updated_at", sa.Text(), nullable=False),
     )
 
     op.create_table(

@@ -117,7 +117,7 @@ def test_tables_match_their_models(app):
                 "agent_canvas_node_text_versions",
             }
         ]
-        assert len(names) == 7
+        assert len(names) == 8
         for name in names:
             table = Base.metadata.tables[name]
             migrated = {
