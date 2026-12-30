@@ -516,7 +516,7 @@ def test_scripted_requests_and_tampered_download(isolated_settings, tmp_path):
     from app.schemas import agent_canvas_codex as wire
 
     stub = FastAPI()
-    example = ROOT / "docs/superpowers/codex-executor/examples/claim.json"
+    example = ROOT / "plugins/adcraft-dev/fixtures/codex/claim.json"
     claim = json.loads(example.read_bytes())
     task = claim["task"]
     (source,) = task["brief"]["inputs"]

@@ -58,7 +58,7 @@ test("every tool accepts a minimal input and applies its declared defaults", () 
 test("the workbench accepts wire examples and requires all six abilities and explicit consent flags", async () => {
   const { readFile } = await import("node:fs/promises");
   const example = async name => JSON.parse(await readFile(
-    new URL("../../../docs/superpowers/codex-executor/examples/" + name + ".request.json", import.meta.url)));
+    new URL("../fixtures/codex/" + name + ".request.json", import.meta.url)));
   const { session_id, ...report } = await example("session-report");
   const plan = await example("plan");
   assert.equal(input("plan", plan).items.length, 16);

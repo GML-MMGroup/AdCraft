@@ -1,0 +1,18 @@
+{
+  "claim_id": "cxc_1",
+  "input_version": "9a7100794fb76740bcf302148103fad9be10d18606fcad17f1976bfcba30d816",
+  "execution": {
+    "agent": {
+      "role": "image",
+      "label": "图片子代理 1",
+      "model": "gpt-6.3-astra"
+    },
+    "method": "native_tool",
+    "tool": "image_gen.imagegen",
+    "model": null
+  },
+  "review_note": "单独一碗燃面，没有边框、文字和拼图。",
+  "file_sha256": "2cea274d0bedc39ec4ab6ba9e59ec889e3ed6fb56a1cf088a64d9b383378dc97",
+  "text": null,
+  "structured_content": null
+}

@@ -1,0 +1,406 @@
+{
+  "request_key": "plan-example-1",
+  "target_seconds": 30.0,
+  "aspect_ratio": "16:9",
+  "items": [
+    {
+      "item_key": "script",
+      "purpose": "script",
+      "title": "30 秒分镜脚本",
+      "prompt": null,
+      "text": "第 1 镜（4 秒）……\n第 2 镜（4 秒）……\n第 3 镜（5 秒）……\n第 4 镜（6 秒）……\n第 5 镜（6 秒）……\n第 6 镜（5 秒）……",
+      "shot": null,
+      "aspect_ratio": null,
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [],
+      "use_node_id": null
+    },
+    {
+      "item_key": "product-main",
+      "purpose": "product_main",
+      "title": "产品主图",
+      "prompt": "一碗宜宾燃面的产品主图，面条细圆、红油发亮，深色木桌，侧逆光。",
+      "text": null,
+      "shot": null,
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": null,
+          "node_id": "node_upload",
+          "asset_id": null,
+          "version_id": null,
+          "instruction": "只参考食物本身。这是三联截图，不要复制边框、界面文字和三联布局。"
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "keyframe-1",
+      "purpose": "keyframe",
+      "title": "第 1 镜关键帧",
+      "prompt": "第 1 镜的画面……",
+      "text": null,
+      "shot": {
+        "number": 1,
+        "seconds": 4.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "product-main",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "clip-1",
+      "purpose": "clip",
+      "title": "第 1 镜视频",
+      "prompt": "第 1 镜的动作和运镜……",
+      "text": null,
+      "shot": {
+        "number": 1,
+        "seconds": 4.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "keyframe-1",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "keyframe-2",
+      "purpose": "keyframe",
+      "title": "第 2 镜关键帧",
+      "prompt": "第 2 镜的画面……",
+      "text": null,
+      "shot": {
+        "number": 2,
+        "seconds": 4.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "product-main",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "clip-2",
+      "purpose": "clip",
+      "title": "第 2 镜视频",
+      "prompt": "第 2 镜的动作和运镜……",
+      "text": null,
+      "shot": {
+        "number": 2,
+        "seconds": 4.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "keyframe-2",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "keyframe-3",
+      "purpose": "keyframe",
+      "title": "第 3 镜关键帧",
+      "prompt": "第 3 镜的画面……",
+      "text": null,
+      "shot": {
+        "number": 3,
+        "seconds": 5.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "product-main",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "clip-3",
+      "purpose": "clip",
+      "title": "第 3 镜视频",
+      "prompt": "第 3 镜的动作和运镜……",
+      "text": null,
+      "shot": {
+        "number": 3,
+        "seconds": 5.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "keyframe-3",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "keyframe-4",
+      "purpose": "keyframe",
+      "title": "第 4 镜关键帧",
+      "prompt": "第 4 镜的画面……",
+      "text": null,
+      "shot": {
+        "number": 4,
+        "seconds": 6.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "product-main",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "clip-4",
+      "purpose": "clip",
+      "title": "第 4 镜视频",
+      "prompt": "第 4 镜的动作和运镜……",
+      "text": null,
+      "shot": {
+        "number": 4,
+        "seconds": 6.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "keyframe-4",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "keyframe-5",
+      "purpose": "keyframe",
+      "title": "第 5 镜关键帧",
+      "prompt": "第 5 镜的画面……",
+      "text": null,
+      "shot": {
+        "number": 5,
+        "seconds": 6.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "product-main",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "clip-5",
+      "purpose": "clip",
+      "title": "第 5 镜视频",
+      "prompt": "第 5 镜的动作和运镜……",
+      "text": null,
+      "shot": {
+        "number": 5,
+        "seconds": 6.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "keyframe-5",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "keyframe-6",
+      "purpose": "keyframe",
+      "title": "第 6 镜关键帧",
+      "prompt": "第 6 镜的画面……",
+      "text": null,
+      "shot": {
+        "number": 6,
+        "seconds": 5.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "product-main",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "clip-6",
+      "purpose": "clip",
+      "title": "第 6 镜视频",
+      "prompt": "第 6 镜的动作和运镜……",
+      "text": null,
+      "shot": {
+        "number": 6,
+        "seconds": 5.0
+      },
+      "aspect_ratio": "16:9",
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "keyframe-6",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    },
+    {
+      "item_key": "music",
+      "purpose": "music",
+      "title": "背景音乐",
+      "prompt": "温暖、有节奏的川味氛围，30 秒，无人声。",
+      "text": null,
+      "shot": null,
+      "aspect_ratio": null,
+      "seconds": 30.0,
+      "needs_audio": null,
+      "inputs": [],
+      "use_node_id": null
+    },
+    {
+      "item_key": "film",
+      "purpose": "film",
+      "title": "30 秒成片",
+      "prompt": null,
+      "text": null,
+      "shot": null,
+      "aspect_ratio": null,
+      "seconds": null,
+      "needs_audio": null,
+      "inputs": [
+        {
+          "item_key": "clip-1",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        },
+        {
+          "item_key": "clip-2",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        },
+        {
+          "item_key": "clip-3",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        },
+        {
+          "item_key": "clip-4",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        },
+        {
+          "item_key": "clip-5",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        },
+        {
+          "item_key": "clip-6",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        },
+        {
+          "item_key": "music",
+          "node_id": null,
+          "asset_id": null,
+          "version_id": null,
+          "instruction": null
+        }
+      ],
+      "use_node_id": null
+    }
+  ],
+  "replace_finished": false
+}

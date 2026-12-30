@@ -1,0 +1,99 @@
+{
+  "project_id": "proj_example",
+  "workflow_id": "adwf_v2_example",
+  "project_name": "宜宾燃面",
+  "workflow_revision": 12,
+  "language": "zh",
+  "generation_executor": "codex",
+  "media_execution_mode": "manual",
+  "target_seconds": 30.0,
+  "aspect_ratio": "16:9",
+  "facts": [
+    {
+      "key": "goal",
+      "label": "目标",
+      "value": "30 秒宜宾燃面广告",
+      "decided_by": "user"
+    },
+    {
+      "key": "duration_seconds",
+      "label": "时长",
+      "value": "30 秒",
+      "decided_by": "user"
+    },
+    {
+      "key": "world_setting",
+      "label": "创意方向",
+      "value": "通感转译：把味道和香气变成看得见的光与温暖颗粒。",
+      "decided_by": "accepted_proposal"
+    }
+  ],
+  "open_question": {
+    "interaction_id": "interaction_1",
+    "question": "选择一个广告概念",
+    "options": [
+      "清晨第一碗",
+      "一根面的旅程"
+    ]
+  },
+  "materials": [
+    {
+      "asset_id": "asset_upload",
+      "version_id": "version_upload_1",
+      "version_no": 1,
+      "title": "Uploaded Product Main",
+      "media_type": "image",
+      "origin": "user_upload",
+      "node_id": "node_upload",
+      "creative_role": "product",
+      "width": 1041,
+      "height": 330,
+      "duration_seconds": null,
+      "content_url": "/api/v2/assets/asset_upload/content?v=version_upload_1"
+    }
+  ],
+  "nodes": [
+    {
+      "node_id": "node_upload",
+      "item_key": null,
+      "node_type": "image",
+      "creative_role": "product",
+      "title": "Uploaded Product Main",
+      "status": "ready",
+      "executor": "codex",
+      "shot_number": null,
+      "shot_seconds": null,
+      "has_result": true,
+      "asset_id": "asset_upload",
+      "version_id": "version_upload_1",
+      "origin": "user_upload",
+      "input_node_ids": [],
+      "excerpt": null
+    },
+    {
+      "node_id": "node_keyframe_1",
+      "item_key": "keyframe-1",
+      "node_type": "image",
+      "creative_role": "general_image",
+      "title": "第 1 镜关键帧",
+      "status": "working",
+      "executor": "codex",
+      "shot_number": 1,
+      "shot_seconds": 4.0,
+      "has_result": false,
+      "asset_id": null,
+      "version_id": null,
+      "origin": null,
+      "input_node_ids": [
+        "node_product_main"
+      ],
+      "excerpt": "整碗燃面推近，热气里浮起温暖颗粒。"
+    }
+  ],
+  "plan": {
+    "exists": true,
+    "item_count": 16,
+    "shot_count": 6,
+    "planned_seconds": 30.0
+  }
+}

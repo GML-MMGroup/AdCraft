@@ -1,0 +1,62 @@
+{
+  "session_id": "cxs_example0001",
+  "label": "宜宾燃面 · 主代理",
+  "client_version": "codex 0.180.0",
+  "abilities": {
+    "text": {
+      "state": "available",
+      "tool": null,
+      "model": "gpt-6.3-astra",
+      "runs_in": "both",
+      "reason": null
+    },
+    "reference_input": {
+      "state": "available",
+      "tool": "image_gen.imagegen",
+      "model": null,
+      "runs_in": "both",
+      "reason": null
+    },
+    "image": {
+      "state": "available",
+      "tool": "image_gen.imagegen",
+      "model": null,
+      "runs_in": "both",
+      "reason": null
+    },
+    "video": {
+      "state": "unavailable",
+      "tool": null,
+      "model": null,
+      "runs_in": null,
+      "reason": "当前会话没有视频生成工具。"
+    },
+    "audio": {
+      "state": "available",
+      "tool": "sound.generate_audio",
+      "model": null,
+      "runs_in": "both",
+      "reason": null
+    },
+    "file_return": {
+      "state": "available",
+      "tool": "adcraft_submit",
+      "model": null,
+      "runs_in": "main",
+      "reason": null
+    }
+  },
+  "agent_model": {
+    "requested": "gpt-6.3-astra",
+    "used": "gpt-6.3-astra",
+    "available": [
+      "gpt-6.3-astra",
+      "gpt-6.2-sol"
+    ],
+    "reason": null
+  },
+  "connected": true,
+  "created_at": "2026-12-30T10:00:00Z",
+  "last_seen_at": "2026-12-30T10:05:42Z",
+  "ended_at": null
+}

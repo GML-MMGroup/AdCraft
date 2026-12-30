@@ -1,0 +1,9 @@
+{
+  "session_id": "cxs_example0001",
+  "agent": {
+    "role": "image",
+    "label": "图片子代理 1",
+    "model": "gpt-6.3-astra"
+  },
+  "take_over": false
+}

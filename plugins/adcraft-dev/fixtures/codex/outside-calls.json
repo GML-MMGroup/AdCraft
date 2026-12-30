@@ -1,0 +1,32 @@
+{
+  "workflow_id": "adwf_v2_example",
+  "sent_count": 1,
+  "refused_count": 1,
+  "sent_under_codex_count": 0,
+  "calls": [
+    {
+      "call_id": "call_2",
+      "node_id": "node_product_main",
+      "kind": "image",
+      "operation": "generate",
+      "provider": "volcengine",
+      "model_id": "volcengine:seedream",
+      "decision": "refused",
+      "reason": "The project is carried out by Codex.",
+      "executor": "codex",
+      "created_at": "2026-12-30T10:02:10Z"
+    },
+    {
+      "call_id": "call_1",
+      "node_id": null,
+      "kind": "text",
+      "operation": "director_chat",
+      "provider": "volcengine",
+      "model_id": "volcengine:doubao",
+      "decision": "sent",
+      "reason": null,
+      "executor": "provider",
+      "created_at": "2026-12-30T10:00:00Z"
+    }
+  ]
+}

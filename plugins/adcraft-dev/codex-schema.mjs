@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 export function example(name) {
-  const url = new URL("../../docs/superpowers/codex-executor/examples/" + name + ".json", import.meta.url);
+  const url = new URL("fixtures/codex/" + name + ".json", import.meta.url);
   return JSON.parse(readFileSync(url, "utf8"));
 }
 

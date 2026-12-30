@@ -1,0 +1,81 @@
+{
+  "replayed": false,
+  "task": {
+    "task_id": "cxt_1",
+    "project_id": "proj_example",
+    "workflow_id": "adwf_v2_example",
+    "execution_id": "exec_1",
+    "node_id": "node_product_main",
+    "attempt_no": 1,
+    "kind": "image",
+    "node_type": "image",
+    "creative_role": "product",
+    "title": "产品主图",
+    "shot_number": null,
+    "status": "succeeded",
+    "stage": null,
+    "stage_note": null,
+    "claim": {
+      "session_id": "cxs_example0001",
+      "agent": {
+        "role": "image",
+        "label": "图片子代理 1",
+        "model": "gpt-6.3-astra"
+      },
+      "claimed_at": "2026-12-30T10:02:10Z",
+      "expires_at": "2026-12-30T10:32:10Z",
+      "expired": false,
+      "count": 1
+    },
+    "input_version": "9a7100794fb76740bcf302148103fad9be10d18606fcad17f1976bfcba30d816",
+    "result": {
+      "execution": {
+        "agent": {
+          "role": "image",
+          "label": "图片子代理 1",
+          "model": "gpt-6.3-astra"
+        },
+        "method": "native_tool",
+        "tool": "image_gen.imagegen",
+        "model": null
+      },
+      "review_note": "单独一碗燃面，没有边框、文字和拼图。",
+      "asset_id": "asset_product",
+      "version_id": "version_product_1",
+      "version_no": 1,
+      "text_version_id": null,
+      "media": {
+        "mime_type": "image/png",
+        "size_bytes": 2583338,
+        "sha256": "2cea274d0bedc39ec4ab6ba9e59ec889e3ed6fb56a1cf088a64d9b383378dc97",
+        "width": 1672,
+        "height": 941,
+        "duration_seconds": null,
+        "frame_rate": null,
+        "has_audio": null
+      },
+      "notices": [
+        {
+          "code": "image_size_differs",
+          "message": "Returned 1672x941 instead of the preferred 2560x1440.",
+          "retryable": false,
+          "details": {
+            "width": 1672,
+            "height": 941
+          }
+        }
+      ],
+      "submitted_at": "2026-12-30T10:05:42Z"
+    },
+    "error": null,
+    "brief": null,
+    "revision": 5,
+    "created_at": "2026-12-30T10:00:00Z",
+    "updated_at": "2026-12-30T10:02:10Z",
+    "finished_at": "2026-12-30T10:05:42Z"
+  },
+  "released_node_ids": [
+    "node_keyframe_1",
+    "node_keyframe_2"
+  ]
+}
