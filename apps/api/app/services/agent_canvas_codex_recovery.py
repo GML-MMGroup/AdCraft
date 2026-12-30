@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 from time import monotonic, sleep
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.persistence.agent_canvas_codex_tasks import (
     change_task,
@@ -26,8 +26,10 @@ from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
     AgentCanvasCodexTaskRow as Task,
     AgentCanvasExecutionMemberRow as Member,
+    AgentCanvasExecutionRow as Execution,
     AgentCanvasNodeLeaseRow as Lease,
 )
+from app.persistence.project_deletion_repository import storage_key_is_referenced
 from app.schemas.agent_canvas import CanvasNodeErrorV2, CanvasNodeV2, ResolvedNodeInputManifestV2
 from app.schemas.agent_canvas_ad_media import CompiledProviderPromptV2
 from app.schemas.agent_canvas_codex import CodexTaskErrorV1, CodexTaskV1
@@ -39,6 +41,7 @@ from app.schemas.agent_canvas_runtime_authority import (
 from app.services.agent_canvas_execution_result_commit import (
     AgentCanvasExecutionResultCommitService,
 )
+from app.services.agent_canvas_codex_files import MEDIA_SUFFIX, handoff_path, media_object_key
 from app.services.agent_canvas_fenced_lease import NodeLeaseService
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
@@ -46,24 +49,12 @@ from app.services.agent_canvas_node_execution import (
     NodeExecutionOutcome,
 )
 from app.services.agent_canvas_output_preparation import AgentCanvasOutputPreparationService
+from app.services.v2_storage_adapter import StorageAdapter
 
 logger = logging.getLogger(__name__)
 
-_SUFFIX = {
-    "video/mp4": "mp4",
-    "audio/wav": "wav",
-    "audio/mpeg": "mp3",
-    "image/png": "png",
-    "image/jpeg": "jpg",
-}
 _PENDING = ("publishing", "failed", "blocked", "cancelled", "superseded")
 _PUBLICATION_WAIT_SECONDS = 10
-
-
-def handoff_path(data_dir: Path, task_id: str) -> Path:
-    if not re.fullmatch(r"cxt_[a-f0-9]{32}", task_id):
-        raise ValueError("Invalid Codex handoff identity.")
-    return data_dir / "v2" / "runs" / "codex" / task_id
 
 
 class CodexResultRecovery:
@@ -76,12 +67,43 @@ class CodexResultRecovery:
         resume: Callable[[str], None],
         events: EventRepository,
     ) -> None:
-        self.data_dir = data_dir
+        self.data_dir = data_dir.resolve()
         self.runtime = runtime
         self.preparer = preparer
         self.committer = committer
         self.resume = resume
         self.events = events
+
+    def sweep_handoffs(self) -> None:
+        """Recover legacy accepted handoffs and reap both sides of interrupted renames."""
+        runs = self.data_dir / "v2" / "runs"
+        for pattern in ("codex/cxt_*", "*/codex/cxt_*"):
+            for path in runs.glob(pattern):
+                task_id = path.name.split(".", 1)[0]
+                if not re.fullmatch(r"cxt_[a-f0-9]{32}", task_id) or path.resolve() != path:
+                    continue
+                try:
+                    with transaction(self.runtime.database) as conn:
+                        row = conn.execute(
+                            select(Task.workflow_id, Task.status).where(Task.task_id == task_id)
+                        ).first()
+                        if not row or row.status != "publishing":
+                            path.unlink(missing_ok=True)
+                        elif path.parent == runs / "codex" and not path.suffix:
+                            target = handoff_path(self.data_dir, row.workflow_id, task_id)
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            if not target.exists():
+                                path.replace(target)
+                except OSError:
+                    logger.warning("Cannot recover Codex handoff %s", task_id)
+        with transaction(self.runtime.database, write=False) as conn:
+            cancelled = conn.scalars(
+                select(Task.task_id).where(
+                    Task.status.in_(("cancelled", "superseded")), Task.result_json.is_not(None)
+                )
+            ).all()
+        for task_id in cancelled:
+            self._discard(task_id)
 
     def recover_due_tasks(self) -> tuple[str, ...]:
         # A task parked for the conversation never claims a lease or enters this list.
@@ -89,7 +111,12 @@ class CodexResultRecovery:
             pending = conn.execute(
                 select(Task.workflow_id, Task.task_id)
                 .join(Member, Member.provider_task_id == Task.task_id)
-                .where(Task.status.in_(_PENDING), Member.state == "running")
+                .join(Execution, Execution.execution_id == Member.execution_id)
+                .where(
+                    Task.status.in_(_PENDING),
+                    Member.state == "running",
+                    ~Execution.cancel_requested,
+                )
             ).all()
         return tuple(
             task_id for workflow_id, task_id in pending if self.recover(workflow_id, task_id)
@@ -215,8 +242,6 @@ class CodexResultRecovery:
                 task.task_id,
                 datetime.now(timezone.utc),
                 status="superseded",
-                result_json=None,
-                result_digest=None,
                 error_json=error.model_dump_json(),
             )
             return True
@@ -233,7 +258,31 @@ class CodexResultRecovery:
 
     def _discard(self, task_id: str) -> None:
         try:
-            handoff_path(self.data_dir, task_id).unlink(missing_ok=True)
+            with transaction(self.runtime.database) as conn:
+                task = conn.execute(
+                    select(Task.workflow_id, Task.status, Task.result_json).where(
+                        Task.task_id == task_id
+                    )
+                ).first()
+                if not task or task.status == "publishing":
+                    return
+                if task.status in {"cancelled", "superseded"} and task.result_json:
+                    # Preserve cleanup authority until the object is gone or has another owner.
+                    key = media_object_key(task.result_json)
+                    if key and not storage_key_is_referenced(conn, key):
+                        storage = StorageAdapter(self.data_dir)
+                        target = storage.resolve_local_path(key)
+                        if target == self.data_dir / key:
+                            target.unlink(missing_ok=True)
+                    conn.execute(
+                        update(Task)
+                        .where(Task.task_id == task_id)
+                        .values(result_json=None, result_digest=None)
+                    )
+                path = handoff_path(self.data_dir, task.workflow_id, task_id)
+                path.unlink(missing_ok=True)
+                for copy in path.parent.glob(f"{task_id}.*.tmp"):
+                    copy.unlink(missing_ok=True)
         except OSError:
             logger.warning("Could not remove the completed Codex handoff for %s", task_id)
 
@@ -293,7 +342,7 @@ class CodexResultRecovery:
             execution_mode=effective.execution_mode if effective else "manual_prompt_direct",
             semantic_extraction=effective.semantic_extraction if effective else "not_required",
         )
-        data = handoff_path(self.data_dir, task.task_id).read_bytes()
+        data = handoff_path(self.data_dir, task.workflow_id, task.task_id).read_bytes()
         media = None
         if result.media:
             if hashlib.sha256(data).hexdigest() != result.media.sha256:
@@ -302,7 +351,7 @@ class CodexResultRecovery:
                 )
             mime = result.media.mime_type
             media = GeneratedMediaPayload(
-                content=data, mime_type=mime, filename=f"{task.node_id}.{_SUFFIX[mime]}"
+                content=data, mime_type=mime, filename=f"{task.node_id}.{MEDIA_SUFFIX[mime]}"
             )
         return self.preparer.prepare(
             context,

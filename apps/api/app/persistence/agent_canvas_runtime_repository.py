@@ -687,19 +687,21 @@ class AgentCanvasRuntimeRepository:
     def list_members(self, execution_id: str) -> tuple[CanvasExecutionMembershipV2, ...]:
         try:
             with self._database.engine.connect() as connection:
-                rows = (
-                    connection.execute(
-                        select(AgentCanvasExecutionMemberRow)
-                        .where(AgentCanvasExecutionMemberRow.execution_id == execution_id)
-                        .order_by(AgentCanvasExecutionMemberRow.member_order.asc())
-                    )
-                    .mappings()
-                    .all()
-                )
+                return self._members_in_transaction(connection, execution_id)
         except SQLAlchemyError as error:
             raise _error(
                 "execution_persistence_failed", "Execution storage is unavailable."
             ) from error
+
+    @staticmethod
+    def _members_in_transaction(
+        connection: Connection, execution_id: str
+    ) -> tuple[CanvasExecutionMembershipV2, ...]:
+        rows = connection.execute(
+            select(AgentCanvasExecutionMemberRow)
+            .where(AgentCanvasExecutionMemberRow.execution_id == execution_id)
+            .order_by(AgentCanvasExecutionMemberRow.member_order.asc())
+        ).mappings()
         return tuple(_member(row) for row in rows)
 
     def update_member(
@@ -941,16 +943,32 @@ class AgentCanvasRuntimeRepository:
     def set_execution_status(
         self,
         execution_id: str,
-        status: str,
+        status: str | Callable[[tuple[CanvasExecutionMembershipV2, ...]], str],
         *,
         now: datetime,
-        event_type: str,
+        event_type: str = "execution_reconciled",
         payload: dict[str, object] | None = None,
     ) -> CanvasExecutionRecordV2:
         timestamp = now.isoformat()
         try:
             with self._database.engine.begin() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
                 execution = self._execution_in_transaction(connection, execution_id)
+                if execution.status in _TERMINAL_EXECUTION_STATES:
+                    return execution
+                if callable(status):
+                    if execution.cancel_requested:
+                        return execution
+                    # A member can be rearmed between the idle check and this write.
+                    status = status(self._members_in_transaction(connection, execution_id))
+                    event_type = {
+                        "completed": "execution_completed",
+                        "partial_completed": "execution_partial_completed",
+                        "failed": "execution_failed",
+                    }.get(status, event_type)
+                    payload = {"before_status": execution.status, "after_status": status}
+                if execution.status == status:
+                    return execution
                 connection.execute(
                     update(AgentCanvasExecutionRow)
                     .where(AgentCanvasExecutionRow.execution_id == execution_id)

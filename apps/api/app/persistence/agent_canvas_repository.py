@@ -16,6 +16,7 @@ from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.persistence.database import V2Database
+from app.persistence.agent_canvas_codex_tasks import cancel_tasks
 from app.persistence.agent_canvas_executor_repository import executor_in_transaction
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
@@ -1705,6 +1706,7 @@ class AgentCanvasWorkflowRepository:
         timestamp = updated_at.isoformat()
         try:
             with self._database.engine.begin() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
                 current = (
                     connection.execute(
                         select(AgentCanvasNodeRow).where(
@@ -1717,6 +1719,8 @@ class AgentCanvasWorkflowRepository:
                 )
                 if current is None:
                     raise _node_not_found_error()
+                if _row_is_deleted(current):
+                    return _node_from_row(current)
                 if str(current["status"]) == "ready" and status not in {"ready", "working"}:
                     return _node_from_row(current)
                 changed = connection.execute(
@@ -2129,6 +2133,13 @@ class AgentCanvasWorkflowRepository:
                             .where(AgentCanvasExecutionRow.execution_id.in_(active_execution_ids))
                             .values(cancel_requested=True, updated_at=now)
                         )
+                        for execution_id in active_execution_ids:
+                            cancel_tasks(
+                                connection,
+                                self._events,
+                                execution_id=execution_id,
+                                now=_parse_datetime(now),
+                            )
                     _advance_workflow_revision(
                         connection,
                         workflow_id=workflow_id,

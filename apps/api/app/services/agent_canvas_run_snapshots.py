@@ -141,7 +141,11 @@ class AgentCanvasRunIntentSnapshotService:
             raise _bound_asset_revise_error(error) from error
         intents: list[CanvasExecutionMemberIntentV2] = []
         for member_order, node in enumerate(nodes):
-            frozen_node, normalizations = self._execution_parameters.freeze_node(node)
+            # Preserve the authored duration across executor changes. Provider
+            # preflight and dispatch independently require whole seconds.
+            frozen_node, normalizations = self._execution_parameters.freeze_node(
+                node, allow_fractional_duration=True
+            )
             binding_snapshots = binding_snapshots_by_node[node.node_id]
             mode = classify_canvas_execution_mode(
                 frozen_node,
@@ -222,7 +226,9 @@ class AgentCanvasRunIntentSnapshotService:
                     "Execution member references a missing Node.",
                     stage="agent_canvas_run_snapshots",
                 )
-            frozen_node, normalizations = self._execution_parameters.freeze_node(node)
+            frozen_node, normalizations = self._execution_parameters.freeze_node(
+                node, allow_fractional_duration=True
+            )
             if self._bindings is not None:
                 self._bindings.capture_prompt_context_snapshot(
                     member.workflow_id,

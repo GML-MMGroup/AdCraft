@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
+from app.persistence.agent_canvas_codex_tasks import get_row, transaction
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.errors import V2PersistenceError
 from app.persistence.project_deletion_repository import (
@@ -45,6 +47,7 @@ from app.schemas.v2_asset_library import (
     AssetVersionMetadataV2,
 )
 from app.services.v2_storage_adapter import StorageAdapter
+from app.services.agent_canvas_codex_files import handoff_path
 from app.services.v2_asset_renditions import V2AssetRenditionService
 from app.services.agent_canvas_asset_reference_resolver import (
     AgentCanvasAssetReferenceResolver,
@@ -505,16 +508,21 @@ class AgentCanvasAssetService:
         )
         if before_object_publish is not None:
             before_object_publish(planned)
-        staging = (
-            self._data_dir
-            / "v2"
-            / "runs"
-            / workflow_id
-            / "staging"
-            / f"{asset_id}.{extension}.part"
-        )
-        staging.parent.mkdir(parents=True, exist_ok=True)
-        staging.write_bytes(content)
+        task_id = metadata.get("provider_task_id")
+        codex = isinstance(task_id, str) and fingerprint == f"codex-task:{task_id}"
+        if codex:
+            staging = handoff_path(self._data_dir, workflow_id, task_id)
+        else:
+            staging = (
+                self._data_dir
+                / "v2"
+                / "runs"
+                / workflow_id
+                / "staging"
+                / f"{asset_id}.{extension}.part"
+            )
+            staging.parent.mkdir(parents=True, exist_ok=True)
+            staging.write_bytes(content)
         facts = self._probe_generated_media(
             staging,
             mime_type=mime_type,
@@ -522,7 +530,19 @@ class AgentCanvasAssetService:
             size_bytes=len(content),
             require_native_audio=require_native_audio,
         )
-        published_storage_key = self._storage.publish_verified_file(staging, checksum, extension)
+
+        @contextmanager
+        def guard_handoff() -> Iterator[None]:
+            # A cancellation can release the publication lease during the probe or copy.
+            with transaction(self._assets.database) as connection:
+                row = get_row(connection, workflow_id, task_id)
+                if row["status"] != "publishing" or row["result_digest"] != checksum:
+                    raise V2PersistenceError("codex_task_closed", "The Codex attempt has ended.")
+                yield
+
+        published_storage_key = self._storage.publish_verified_file(
+            staging, checksum, extension, handoff_guard=guard_handoff() if codex else None
+        )
         if published_storage_key != storage_key:
             raise V2PersistenceError(
                 "v2_storage_key_invalid",

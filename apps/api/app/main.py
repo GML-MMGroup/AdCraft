@@ -285,6 +285,8 @@ def _recover_agent_canvas_executions(
 
     runtime = (runtime_factory or create_agent_canvas_runtime)(settings)
     try:
+        if codex := getattr(runtime.provider_recovery, "codex", None):
+            codex.sweep_handoffs()
         runtime.provider_recovery.recover_due_tasks()
         runtime.post_ready_effects.run_once()
         state_machine = AgentCanvasExecutionStateMachine()

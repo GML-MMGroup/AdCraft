@@ -8,7 +8,12 @@ import subprocess
 import pytest
 
 from app.core.config import get_settings
+from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas_codex import CODEX_MAX_FILE_BYTES, CODEX_MAX_TEXT_CHARACTERS
+from app.services.agent_canvas_codex_task_brief import codex_capability
+from app.services.agent_canvas_execution_parameters import AgentCanvasExecutionParameterResolver
+from codex_projects_helpers import apply_plan
+from test_codex_acceptance import clip, item
 from test_codex_tasks_helpers import canvas as canvas
 
 
@@ -151,6 +156,49 @@ def test_video_decodes_to_the_end_and_requires_moving_visible_content(canvas, me
     result = _accepted(canvas, claim, video)
     assert result["media"]["duration_seconds"] == pytest.approx(1.5)
     assert result["media"]["has_audio"] and result["media"]["frame_rate"] == 20
+
+
+@pytest.mark.parametrize(
+    ("purpose", "seconds"),
+    [("clip", 1.5), ("clip", 0.5), ("music", 28.5), ("voice", 28.5)],
+)
+def test_fractional_plan_survives_freezing_first_claim_and_publication(
+    canvas, media, purpose, seconds
+):
+    planned = clip(1, seconds) if purpose == "clip" else item(purpose, purpose, seconds=seconds)
+    (node_id,) = apply_plan(
+        canvas.client, canvas.workflow_id, [planned], target_seconds=seconds
+    ).values()
+    node = canvas.runtime.workflows.get_node(canvas.workflow_id, node_id)
+    resolver = AgentCanvasExecutionParameterResolver()
+    if purpose == "clip":
+        provider = codex_capability(node).model_copy(update={"provider": "configured"})
+        with pytest.raises(V2PersistenceError, match="positive integer"):
+            resolver.resolve_direct_video(
+                node,
+                binding_snapshots=(),
+                capability=provider,
+                model_defaults=provider.default_parameters,
+            )
+    elif purpose == "music":
+        with pytest.raises(V2PersistenceError, match="positive integer"):
+            resolver.freeze_node(node)
+
+    execution = canvas.run(node_id)["execution_id"]
+    (member,) = canvas.runtime.runtime_repository.list_members(execution)
+    assert member.state == "running", member.error
+    assert member.effective_parameters.effective["duration_seconds"] == seconds
+    (task,) = canvas.tasks()
+    apply_plan(canvas.client, canvas.workflow_id, [dict(planned, prompt="Revised request")])
+    canvas.executor("provider")
+    claim = canvas.claim(task)
+    brief = claim["task"]["brief"]
+    assert brief["request"] == "Revised request"
+    assert brief["parameters"]["duration_seconds"] == brief["output"]["duration_seconds"] == seconds
+    assert brief["output"]["minimum_duration_seconds"] == pytest.approx(seconds - 0.05)
+    extension, pattern = ("mp4", "testsrc2=s=160x90:r=20") if purpose == "clip" else ("wav", "sine")
+    result = _accepted(canvas, claim, media(extension, pattern, seconds=seconds))
+    assert result["media"]["duration_seconds"] == pytest.approx(seconds)
 
 
 def test_video_uses_the_planned_length_with_fifty_milliseconds_tolerance(canvas, media):

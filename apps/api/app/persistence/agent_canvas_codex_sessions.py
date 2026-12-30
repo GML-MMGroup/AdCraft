@@ -310,7 +310,5 @@ class CodexSessions:
                     now,
                     status="cancelled",
                     error_json=None,
-                    result_json=None,
-                    result_digest=None,
                 )
             return task_view(get_row(conn, workflow_id, task_id))

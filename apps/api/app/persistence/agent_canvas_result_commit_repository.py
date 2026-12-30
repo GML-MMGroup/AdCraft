@@ -23,6 +23,7 @@ from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import 
 )
 from app.persistence.agent_canvas_repository import (
     invalidate_prompt_preparations_for_source_in_transaction,
+    node_output_versions,
 )
 from app.persistence.agent_canvas_result_publication_repository import (
     AgentCanvasResultPublicationIntentRepository,
@@ -211,6 +212,13 @@ class AgentCanvasResultCommitRepository:
                     prior_asset_id = cast(str | None, node["output_asset_id"])
                     commit_id = _commit_id(command.logical_result_key)
                     self._require_publication_intent(connection, command)
+                    # Without a prior commit, the node can follow the asset's newest
+                    # version. Capture its visible output before adding this attempt.
+                    prior_version_id = (
+                        node_output_versions(connection, [node]).get(command.node_id)
+                        if codex and prior_asset_id and command.outcome == "succeeded"
+                        else None
+                    )
                     asset_id, version_id = self._register_asset(
                         connection,
                         command,
@@ -219,7 +227,14 @@ class AgentCanvasResultCommitRepository:
                     self._fault("after_asset")
                     if codex:
                         codex_result(
-                            connection, self._events, command, node, member, asset_id, version_id
+                            connection,
+                            self._events,
+                            command,
+                            node,
+                            member,
+                            asset_id,
+                            version_id,
+                            prior_version_id,
                         )
                     has_output = prior_asset_id is not None or (
                         codex

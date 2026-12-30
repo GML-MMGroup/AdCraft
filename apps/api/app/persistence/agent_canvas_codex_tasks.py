@@ -161,8 +161,6 @@ def cancel_tasks(
             now,
             status="cancelled",
             error_json=None,
-            result_digest=None,
-            result_json=None,
         )
 
 
@@ -261,7 +259,7 @@ def task_view(row: RowMapping, *, include_brief: bool = True) -> CodexTaskV1:
         claim=claim,
         brief=brief if include_brief else None,
         result=CodexTaskResultV1.model_validate_json(row["result_json"])
-        if row["result_json"]
+        if row["result_json"] and row["status"] in {"publishing", "succeeded"}
         else None,
         error=CodexTaskErrorV1.model_validate_json(row["error_json"])
         if row["error_json"]

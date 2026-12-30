@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection, RowMapping
 
 from app.persistence.agent_canvas_codex_tasks import change_task, get_row, task_view
 from app.persistence.agent_canvas_codex_text import publish_text, require_current_text
+from app.persistence.agent_canvas_repository import node_output_versions
 from app.persistence.agent_canvas_result_origin import is_own_file
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -30,10 +31,7 @@ def _record_key(task_id: str) -> str:
     return f"codex-result:{task_id}"
 
 
-def require_current_output(
-    connection: Connection, task: CodexTaskV1, *, exclude: str | None = None
-) -> None:
-    assert task.brief
+def require_current_output(connection: Connection, task: CodexTaskV1) -> None:
     node = (
         connection.execute(
             select(Node).where(Node.workflow_id == task.workflow_id, Node.node_id == task.node_id)
@@ -43,18 +41,13 @@ def require_current_output(
     )
     if task.kind == "text":
         require_current_text(connection, task, node)
-        return
+    else:
+        _require_media_version(task, node_output_versions(connection, [node]).get(task.node_id))
+
+
+def _require_media_version(task: CodexTaskV1, current: str | None) -> None:
+    assert task.brief
     previous = task.brief.previous_result
-    current = connection.scalar(
-        select(AssetVersionRow.version_id)
-        .where(
-            AssetVersionRow.asset_id == node["output_asset_id"],
-            AssetVersionRow.status == "ready",
-            AssetVersionRow.version_id != exclude,
-        )
-        .order_by(AssetVersionRow.version_no.desc())
-        .limit(1)
-    )
     if current != (previous.version_id if previous else None):
         raise V2PersistenceError(
             "node_version_changed", "The node result changed during the assignment."
@@ -69,6 +62,7 @@ def codex_result(
     member: RowMapping,
     asset_id: str | None,
     version_id: str | None,
+    prior_version_id: str | None,
 ) -> None:
     task_id = command.provider_task_id
     assert task_id is not None
@@ -96,7 +90,7 @@ def codex_result(
     if command.payload_digest != row["result_digest"]:
         raise V2PersistenceError("codex_result_invalid", "The accepted content changed in storage.")
     if result.media:
-        require_current_output(connection, task, exclude=version_id)
+        _require_media_version(task, prior_version_id)
         version_no = connection.scalar(
             select(AssetVersionRow.version_no).where(AssetVersionRow.version_id == version_id)
         )

@@ -419,6 +419,9 @@ class DynamicCanvasScheduler:
         execution = self._runtime.get_execution(execution_id)
         if execution.status not in {"queued", "running", "waiting"}:
             return
+        if execution.cancel_requested:
+            self._cancel_members(execution.workflow_id, execution_id)
+            return
         if self._run_snapshots is not None:
             missing_snapshot_node_ids = tuple(
                 member.node_id
@@ -860,7 +863,9 @@ class DynamicCanvasScheduler:
                     ],
                 },
             )
-        node, derived_normalizations = self._execution_parameters.freeze_node(node)
+        node, derived_normalizations = self._execution_parameters.freeze_node(
+            node, allow_fractional_duration=codex
+        )
         stored_manifest = member.resolved_input_manifest or member.prompt_metadata.get(
             "resolved_input_manifest"
         )

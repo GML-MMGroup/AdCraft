@@ -186,6 +186,93 @@ def test_first_claim_refreshes_exact_media_version_and_keeps_it_after_another_re
     assert fixed["sha256"] == sha256(second).hexdigest()
 
 
+def test_redo_uses_the_nodes_visible_version_of_a_shared_asset(canvas, picture):
+    first = canvas.add("image")
+    canvas.run(first)
+    png = picture("testsrc2")
+    original = _publish(canvas, canvas.claim(_task(canvas, first)), png)
+    response = canvas.client.post(
+        f"{canvas.url}/nodes",
+        headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
+        json={
+            "node_type": "image",
+            "creative_role": "general_image",
+            "title": "Other view",
+            "generation_prompt": "Another view",
+            "source_asset_id": original["asset_id"],
+            "position": {"x": 400, "y": 0},
+        },
+    )
+    assert response.status_code == 201, response.text
+    other = response.json()["node"]["node_id"]
+    canvas.run(other)
+    shared = _publish(canvas, canvas.claim(_task(canvas, other)), png)
+    assert shared["asset_id"] == original["asset_id"] and shared["version_no"] == 2
+    canvas.run(first)
+    redo = canvas.claim(_task(canvas, first))
+    assert redo["task"]["brief"]["previous_result"]["version_id"] == original["version_id"]
+    result = _publish(canvas, redo, picture("testsrc"))
+    assert result["asset_id"] == original["asset_id"] and result["version_no"] == 3
+    for node_id, version in ((first, result), (other, shared)):
+        node = canvas.runtime.workflows.get_node(canvas.workflow_id, node_id)
+        assert node.output_asset_version_id == version["version_id"]
+
+    canvas.run(first)
+    late = canvas.claim(_task(canvas, first))
+    path = f"{canvas.url}/nodes/{first}/versions"
+    restore = canvas.client.post(
+        f"{path}/{original['version_id']}/restore",
+        json={"expected_current_version_id": result["version_id"]},
+    )
+    assert restore.status_code == 200, restore.text
+    response = canvas.submit(late, png)
+    assert (
+        response.status_code == 409 and response.json()["detail"]["code"] == "node_version_changed"
+    )
+    assert canvas.client.get(path).json() == restore.json()["versions"]
+
+
+def test_structured_script_edit_cannot_reuse_a_text_only_version(canvas):
+    script = canvas.add("script")
+    canvas.run(script)
+    saved = _publish(canvas, canvas.claim(_task(canvas, script)), text="Hello")
+    document = {"content": "Hello", "total_duration_seconds": 8}
+    _edit(canvas, script, structured_content=document)
+    target = canvas.add("text", inputs=(script,))
+    execution = canvas.run(target)["execution_id"]
+    task = canvas.claim(_task(canvas, target))["task"]
+    (member,) = canvas.runtime.runtime_repository.list_members(execution)
+    (source,) = member.resolved_input_manifest["text_inputs"]
+    assert source["source_structured_content"] == document
+    (item,) = task["brief"]["inputs"]
+    assert item["text"] == "Hello"
+    assert item["version_id"] is None and item["version_no"] is None
+    assert item["origin"] == "unknown"
+    assert saved["text_version_id"] not in task["brief"]["scope"]["allowed_version_ids"]
+    canvas.run(script)
+    redo = canvas.claim(_task(canvas, script))
+    previous = redo["task"]["brief"]["previous_result"]
+    assert previous["version_id"] is None and previous["origin"] == "unknown"
+    assert _publish(canvas, redo, text="Next")["version_no"] == 3
+
+
+def test_claim_distinguishes_boolean_and_numeric_script_fields(canvas):
+    script = canvas.add("script")
+    target = canvas.add("text", inputs=(script,))
+    canvas.run(script, target)
+    original = _publish(
+        canvas,
+        canvas.claim(_task(canvas, script)),
+        structured_content={"content": "Hello", "metadata": {"caption": True}},
+    )
+    waiting = _task(canvas, target)
+    assert waiting["brief"]["inputs"][0]["version_id"] == original["text_version_id"]
+    _edit(canvas, script, structured_content={"content": "Hello", "metadata": {"caption": 1}})
+    task = canvas.claim(waiting)["task"]
+    assert task["brief"]["inputs"][0]["version_id"] is None
+    assert task["input_version"] != waiting["input_version"]
+
+
 def test_text_versions_preserve_initial_text_and_feed_updated_document_to_downstream(canvas):
     source = canvas.add("text", content={"content": "Original editable text"})
     target = canvas.add("text", inputs=(source,))

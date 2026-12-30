@@ -2809,6 +2809,12 @@ def delete_node(
             node_id,
             expected_revision=_expected_revision(if_match, workflow_id),
         )
+        # Undo can be followed by another run before the next recovery cycle.
+        active = runtime.runtime_repository.get_active_execution(workflow_id)
+        if active and active.cancel_requested:
+            runtime.scheduler.resume(active.execution_id)
+            if runtime.provider_recovery.codex:
+                runtime.provider_recovery.codex.discard_cancelled(active.execution_id)
         workflow = runtime.editing_responses.project_workflow(workflow)
     except V2PersistenceError as error:
         raise _persistence_http_error(error) from error

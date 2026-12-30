@@ -207,6 +207,8 @@ class AgentCanvasExecutionStateMachine:
         """Persist a truthful execution state when member transitions settle."""
 
         execution = runtime.get_execution(execution_id)
+        if execution.cancel_requested:
+            return execution.status
         members = runtime.list_members(execution_id)
         if workflows is not None:
             for member in members:
@@ -235,18 +237,7 @@ class AgentCanvasExecutionStateMachine:
                     now=now,
                 )
             members = runtime.list_members(execution_id)
-        derived = self.derive_execution(members)
-        if execution.status != derived:
-            event_type = {
-                "completed": "execution_completed",
-                "partial_completed": "execution_partial_completed",
-                "failed": "execution_failed",
-            }.get(derived, "execution_reconciled")
-            runtime.set_execution_status(
-                execution_id,
-                derived,
-                now=now,
-                event_type=event_type,
-                payload={"before_status": execution.status, "after_status": derived},
-            )
-        return derived
+        # Do not acquire a write lock on every cycle of an idle run.
+        if execution.status == self.derive_execution(members):
+            return execution.status
+        return runtime.set_execution_status(execution_id, self.derive_execution, now=now).status

@@ -36,7 +36,8 @@ from app.schemas.agent_canvas_codex import (
     CodexTaskResultV1,
     CodexTaskSubmissionV1,
 )
-from app.services.agent_canvas_codex_recovery import CodexResultRecovery, handoff_path
+from app.services.agent_canvas_codex_files import handoff_path
+from app.services.agent_canvas_codex_recovery import CodexResultRecovery
 from app.services.agent_canvas_codex_validation import validate_result
 
 
@@ -133,7 +134,7 @@ def submit_result(
     with transaction(events.database, write=False) as conn:
         row = get_row(conn, workflow_id, task_id)
         require_claim(row, raw.get("claim_id") or "")
-        if not row["result_digest"]:
+        if row["status"] not in {"publishing", "succeeded"}:
             require_open(row)
             if raw.get("input_version") != row["input_version"]:
                 raise V2PersistenceError(
@@ -175,16 +176,8 @@ def submit_result(
             return _receipt(workflow_id, task_id, events=events, recovery=recovery, replayed=True)
         raise
 
-    path = handoff_path(settings.media_data_dir, task_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, name = mkstemp(dir=path.parent)
-    temporary = Path(name)
+    path = handoff_path(settings.media_data_dir, workflow_id, task_id)
     try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(data if data is not None else json.dumps(content).encode())
-            stream.flush()
-            os.fsync(stream.fileno())
-        del data
         with transaction(events.database) as conn:
             current = get_row(conn, workflow_id, task_id)
             replayed = _already_accepted(current, raw, checksum)
@@ -213,11 +206,20 @@ def submit_result(
                     result_digest=checksum,
                     result_json=result.model_dump_json(),
                 )
-                os.replace(temporary, path)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                descriptor, name = mkstemp(prefix=task_id + ".", suffix=".tmp", dir=path.parent)
+                temporary = Path(name)
+                try:
+                    with os.fdopen(descriptor, "wb") as stream:
+                        stream.write(data if data is not None else json.dumps(content).encode())
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.replace(temporary, path)
+                finally:
+                    temporary.unlink(missing_ok=True)
     except V2PersistenceError as error:
         if error.code == "node_version_changed" and recovery.supersede(task, error):
             recovery.recover(workflow_id, task_id)
         raise
-    finally:
-        temporary.unlink(missing_ok=True)
+    del data
     return _receipt(workflow_id, task_id, events=events, recovery=recovery, replayed=replayed)

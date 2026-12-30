@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 from typing import Literal
 from urllib.parse import quote
 
-from sqlalchemy import Connection, select
+from sqlalchemy import Connection, RowMapping, select
 
+from app.persistence.agent_canvas_codex_tasks import digest
 from app.persistence.agent_canvas_codex_text import latest_text_version
 from app.persistence.agent_canvas_result_origin import media_origin, text_origin
 from app.persistence.errors import V2PersistenceError
@@ -145,10 +147,18 @@ def media_input(
     )
 
 
+def matching_text_version(
+    connection: Connection, node_id: str, document: Mapping[str, object]
+) -> RowMapping | None:
+    latest = latest_text_version(connection, node_id)
+    return latest if latest and latest["content_digest"] == digest(document) else None
+
+
 def text_input(
     connection: Connection,
     *,
     content: str,
+    document: Mapping[str, object],
     input_id: str,
     order: int,
     label: str,
@@ -157,10 +167,7 @@ def text_input(
     creative_role: str | None,
     instruction: str | None = None,
 ) -> CodexTaskInputV1:
-    current = latest_text_version(connection, source_node_id)
-    # Editable text can have changed since the last version was published.
-    if current and json.loads(current["content_json"]).get("content") != content:
-        current = None
+    current = matching_text_version(connection, source_node_id, document)
     return CodexTaskInputV1(
         input_id=input_id,
         order=order,

@@ -77,7 +77,7 @@ def codex_capability(
         default_parameters=defaults if node.node_type == "video" else {},
         supported_aspect_ratios=values("aspect_ratio"),
         supported_resolutions=values("resolution"),
-        duration_range_seconds=(1, 600),
+        duration_range_seconds=(0, 600),
         supports_native_audio=True,
         available=True,
     )
@@ -208,7 +208,11 @@ def _inputs(
                 content = item.content
             result.append(
                 text_input(
-                    connection, content=content, title=title or item.source_node_id, **common
+                    connection,
+                    content=content,
+                    document=item.source_structured_content,
+                    title=title or item.source_node_id,
+                    **common,
                 )
             )
     return tuple(result)
@@ -234,7 +238,7 @@ def _previous_result(
         )
     content = node.structured_content.get("content")
     if node.node_type in {"text", "script"} and isinstance(content, str) and content.strip():
-        return text_input(connection, content=content, **common)
+        return text_input(connection, content=content, document=node.structured_content, **common)
     return None
 
 

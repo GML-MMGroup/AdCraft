@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 import hashlib
 import os
 import shutil
@@ -22,8 +23,15 @@ class StorageAdapter:
     def __init__(self, data_dir: Path) -> None:
         self._data_dir = data_dir
 
-    def publish_verified_file(self, staging_path: Path, sha256: str, extension: str) -> str:
-        """Verify and atomically publish a staging file, reusing valid content only."""
+    def publish_verified_file(
+        self,
+        staging_path: Path,
+        sha256: str,
+        extension: str,
+        *,
+        handoff_guard: AbstractContextManager[None] | None = None,
+    ) -> str:
+        """Publish verified bytes, retaining a guarded handoff until its database commit."""
 
         expected_sha256 = _validated_sha256(sha256)
         source = staging_path.resolve(strict=False)
@@ -35,10 +43,15 @@ class StorageAdapter:
         target = self.resolve_local_path(storage_key)
         target.parent.mkdir(parents=True, exist_ok=True)
         if self.content_exists(storage_key, expected_sha256):
-            source.unlink(missing_ok=True)
+            if handoff_guard is None:
+                source.unlink(missing_ok=True)
             return storage_key
 
-        temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+        temporary = (
+            source.with_name(f"{source.name}.{uuid4().hex}.tmp")
+            if handoff_guard is not None
+            else target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+        )
         try:
             shutil.copyfile(source, temporary)
             _fsync_file(temporary)
@@ -46,8 +59,10 @@ class StorageAdapter:
                 raise _storage_error(
                     "v2_storage_content_invalid", "Storage content could not be verified."
                 )
-            os.replace(temporary, target)
-            source.unlink(missing_ok=True)
+            with handoff_guard or nullcontext():
+                os.replace(temporary, target)
+            if handoff_guard is None:
+                source.unlink(missing_ok=True)
         except V2PersistenceError:
             raise
         except OSError as error:
