@@ -3,7 +3,9 @@
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import update
 
+from app.persistence.models import AgentCanvasNodeRow
 from test_codex_acceptance import clip, item, make, ok, refused
 from test_codex_tasks_helpers import AGENT, SESSION, canvas as canvas, report
 
@@ -116,6 +118,115 @@ def test_a_subagent_writes_the_planned_script_before_the_keyframes(canvas):
     assert frame_input["text"] == words
     assert [row["action"] for row in _plan(canvas, script)["items"]] == ["unchanged"]
     assert [version["text"] for version in _versions(canvas, ids["script"])] == [words]
+
+
+def _world(canvas):
+    """The creative direction that a guided project has before Codex takes over."""
+    provenance = ("source_proposal_id", "source_option_id", "materialization_run_id")
+    document = {
+        "content": "Warm red light on hot noodles.",
+        "core": {
+            "premise": "Flavour becomes visible.",
+            "era_and_place": "A noodle stall today",
+            "world_rules": ["Steam always rises."],
+            "visual_continuity": ["Warm red and gold"],
+        },
+        "authoring_provenance": {name: "guided" for name in provenance},
+    }
+    node = canvas.add("text", content=document)
+    with canvas.runtime.database.engine.begin() as connection:
+        connection.execute(
+            update(AgentCanvasNodeRow)
+            .where(AgentCanvasNodeRow.node_id == node)
+            .values(creative_role="world_setting", status="ready")
+        )
+    return node
+
+
+def test_a_creative_direction_reaches_every_kind_of_work(canvas):
+    world = {"node_id": _world(canvas)}
+    ids = _ids(
+        _plan(
+            canvas,
+            item("script", "script", world, prompt="Write one shot."),
+            item("note", "note", world, prompt="Describe the light."),
+            item("product", "product_main", world),
+            _keyframe(1, world),
+            clip(1, 1, world),
+            item("music", "music", world, seconds=1),
+            item("voice", "voice", world, seconds=1),
+        )
+    )
+    _run(canvas, *ids.values())
+    briefs = {task["node_id"]: task["brief"] for task in canvas.tasks()}
+    assert briefs.keys() == set(ids.values())
+    for key in ("script", "product", "music"):
+        assert "Steam always rises." in briefs[ids[key]]["world_setting"], key
+    for key in ("note", "frame1", "clip1", "voice"):
+        (source,) = briefs[ids[key]]["inputs"]
+        assert source["text"] == "Warm red light on hot noodles.", key
+
+
+def _connect(canvas, source, target, role):
+    return ok(
+        canvas.client.post(
+            f"{canvas.url}/bindings",
+            headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
+            json={
+                "source": {"kind": "node_output", "source_node_id": source},
+                "input_role": role,
+                "target_node_id": target,
+                "label": "Made by the user",
+            },
+        )
+    )["binding"]
+
+
+def test_the_users_own_edges_stay_and_follow_the_planned_work(canvas, tmp_path):
+    upload = canvas.add("image")
+    _run(canvas, upload)
+    _submit(canvas, _claim(canvas, upload), make(tmp_path / "upload.png", 1))
+    product = item("product", "product_main")
+    node = _ids(_plan(canvas, product))["product"]
+    edges = {
+        _connect(canvas, upload, node, "image_reference")["binding_id"],
+        _connect(canvas, _world(canvas), node, "text_context")["binding_id"],
+    }
+    only_the_bowl = {"node_id": upload, "instruction": "Only the bowl, no screenshot."}
+    product["inputs"] = [only_the_bowl]
+    briefs = []
+    for work in (product, {**product, "purpose": "keyframe", "shot": {"number": 1, "seconds": 1}}):
+        _plan(canvas, work)
+        _run(canvas, node)
+        (task,) = canvas.tasks()
+        briefs.append(task["brief"])
+        ok(canvas.client.post(f"{canvas.path(task)}/cancel"))
+    assert {edge["binding_id"] for edge in _get(canvas)["bindings"]} == edges
+    for brief in briefs:
+        images = [row for row in brief["inputs"] if row["media_type"] == "image"]
+        assert [row["instruction"] for row in images] == [only_the_bowl["instruction"]]
+    # A product gets the direction prepared for products, a keyframe the text itself.
+    assert briefs[0]["world_setting"] and not briefs[1]["world_setting"]
+    texts = [[row["text"] for row in brief["inputs"] if row["text"]] for brief in briefs]
+    assert texts == [[], ["Warm red light on hot noodles."]]
+
+
+def test_a_failed_script_is_ready_once_its_text_is_planned(canvas):
+    script = item("script", "script", prompt="Write one shot.")
+    node = _ids(_plan(canvas, script))["script"]
+    _run(canvas, node)
+    claim = _claim(canvas, node)
+    failure = {"outcome": "failed", "problem": "tool_error", "message": "No answer."}
+    path = f"{canvas.path(claim['task'])}/fail"
+    ok(
+        canvas.client.post(
+            path, json={"session_id": SESSION, "claim_id": claim["claim_id"], **failure}
+        )
+    )
+    assert _get(canvas, f"/nodes/{node}")["status"] == "failed"
+    _plan(canvas, {**script, "text": "Shot 1: a bottle."})
+    saved = _get(canvas, f"/nodes/{node}")
+    assert (saved["status"], saved["error"]) == ("ready", None)
 
 
 def test_real_assignments_track_only_the_replaced_keyframe_and_clip(canvas, tmp_path):

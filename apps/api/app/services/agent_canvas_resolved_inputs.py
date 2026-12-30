@@ -118,7 +118,11 @@ class AgentCanvasResolvedInputCompiler:
         world_setting_inputs = []
         omitted_list = list(omitted)
         for item in resolved_text_inputs:
-            if item.source_semantic_role != "world_setting":
+            # An edge without an audience carries the setting as ordinary text.
+            if (
+                item.source_semantic_role != "world_setting"
+                or "target_audience" not in item.binding_metadata
+            ):
                 text_inputs.append(item)
                 continue
             if self._world_settings is None:

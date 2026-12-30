@@ -157,6 +157,24 @@ describe("Codex task badges", () => {
     expect(element.textContent).not.toContain("image_gen.imagegen");
   });
 
+  it("shows text that was rewritten after a failed attempt as finished", () => {
+    const task = { ...failed.task!, node_type: "script" as const, kind: "text" as const };
+    const entry = { ...failed, task };
+    const at = (time: string) => {
+      const node = { ...nodeFor(entry), status: "ready" as const, structured_content: { content: "My script" }, updated_at: time };
+      render(
+        <LocaleProvider initialLocale="en-US">
+          <CodexCanvasContext.Provider value={contextFor(entry)}><CodexNodeBadge node={node} /></CodexCanvasContext.Provider>
+        </LocaleProvider>,
+      );
+      const { textContent } = screen.getByRole("status");
+      cleanup();
+      return textContent;
+    };
+    expect(at("2000-01-01T00:00:00Z")).toContain("Redo failed");
+    expect(at("2100-01-01T00:00:00Z")).toBe("Completed");
+  });
+
   it("explains a dependency skip with no task instead of treating it as completion", () => {
     const node = nodeFor(queued);
     const context = contextFor({ ...queued, queued: null });

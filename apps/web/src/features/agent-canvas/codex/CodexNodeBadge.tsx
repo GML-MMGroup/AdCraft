@@ -18,10 +18,6 @@ export function CodexNodeBadge({ node, asset, expanded = false }: BadgeProps) {
   const copy = nodeCopy[language];
   const queued = entry?.queued;
   const attempt = node.latest_attempt;
-  // A dependency skip ends the run member before Codex can receive a task.
-  const skipped = !queued && attempt?.status === "skipped_dependency"
-    && (!entry?.task || Date.parse(attempt.updated_at) > Date.parse(entry.task.updated_at));
-  const task = queued || skipped ? null : entry?.task;
   const output = node.output_asset_version_id ?? asset?.version_id;
   const hasText = (node.node_type === "text" || node.node_type === "script")
     && ["content", "script_text", "text"].some(key => {
@@ -29,7 +25,17 @@ export function CodexNodeBadge({ node, asset, expanded = false }: BadgeProps) {
       return typeof text === "string" && text.trim();
     });
   const hasOutput = Boolean(output || node.output_asset_id || hasText);
-  const fallback = skipped || attempt?.status === "blocked" ? "blocked"
+  // Text that someone wrote after the last attempt no longer belongs to that attempt.
+  const rewritten = hasText && node.status === "ready" && !queued
+    && !(entry?.task && ["waiting", "claimed", "publishing"].includes(entry.task.status))
+    && [entry?.task, attempt].some(Boolean)
+    && [entry?.task, attempt].every(item => !item || Date.parse(node.updated_at) > Date.parse(item.updated_at));
+  // A dependency skip ends the run member before Codex can receive a task.
+  const skipped = !queued && !rewritten && attempt?.status === "skipped_dependency"
+    && (!entry?.task || Date.parse(attempt.updated_at) > Date.parse(entry.task.updated_at));
+  const task = queued || skipped || rewritten ? null : entry?.task;
+  const fallback = rewritten ? "succeeded"
+    : skipped || attempt?.status === "blocked" ? "blocked"
     : attempt?.status === "cancelled" ? "cancelled"
     : attempt?.status === "failed" || node.status === "failed" ? "failed"
     : hasOutput ? "succeeded" : null;

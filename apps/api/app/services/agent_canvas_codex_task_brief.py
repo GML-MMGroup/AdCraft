@@ -178,8 +178,8 @@ def _inputs(
         kind = item.media_type if media else "text"
         label = _LABELS[kind] if project.language == "zh" else "Reference"
         instruction = (
-            item.binding_metadata.get("instruction")
-            or item.binding_metadata.get("codex_instruction")
+            item.binding_metadata.get("codex_instruction")
+            or item.binding_metadata.get("instruction")
             or instructions.get(item.binding_id)
         )
         title = project.titles.get(item.source_node_id)

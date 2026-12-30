@@ -25,6 +25,10 @@ from app.services.agent_canvas_authoring_validation import (
     BindingValidationState,
     validate_node_binding,
 )
+from app.services.agent_canvas_world_setting import (
+    WORLD_SETTING_AUDIENCE_BY_CREATIVE_ROLE,
+    WorldSettingBindingPolicy,
+)
 
 if TYPE_CHECKING:
     from app.api.v2.endpoints.agent_canvas import AgentCanvasRuntime
@@ -45,6 +49,22 @@ PURPOSE: dict[CodexPlanPurposeV1, tuple[CanvasNodeTypeV2, CanvasCreativeRoleV2]]
 
 def invalid(message: str, **details: object) -> V2PersistenceError:
     return V2PersistenceError("codex_plan_invalid", message, stage="codex_plan", details=details)
+
+
+_WORLD_SETTING_KEYS = WorldSettingBindingPolicy().metadata_for_target("script").keys()
+
+
+def _world_setting_metadata(metadata: dict, role: CanvasCreativeRoleV2) -> dict:
+    """AdCraft compiles a world setting for certain roles. The others read it like any text."""
+    if role in WORLD_SETTING_AUDIENCE_BY_CREATIVE_ROLE:
+        return WorldSettingBindingPolicy().metadata_for_target(role, metadata)
+    return {key: value for key, value in metadata.items() if key not in _WORLD_SETTING_KEYS}
+
+
+def _with_metadata(binding: CanvasBindingV2, metadata: dict, now: datetime) -> CanvasBindingV2:
+    if metadata == binding.metadata:
+        return binding
+    return binding.model_copy(update={"metadata": metadata, "updated_at": now})
 
 
 def _identity(source: CanvasBindingSourceV2, role: str) -> tuple:
@@ -93,7 +113,7 @@ class PlanGraph:
             _identity(b.source, b.input_role): b for b in current if b.metadata.get("codex_plan")
         }
         retained = [b for b in current if not b.metadata.get("codex_plan")]
-        owned = {_identity(b.source, b.input_role) for b in retained}
+        owned = {_identity(b.source, b.input_role): i for i, b in enumerate(retained)}
         reserved = {b.order for b in retained}
         seen = set()
         order = 0
@@ -122,6 +142,11 @@ class PlanGraph:
                 raise invalid("Duplicate plan input.", item_key=item.item_key)
             seen.add(key)
             if key in owned:
+                # The edge stays its author's. Only the instruction for this work is new.
+                if ref.instruction:
+                    edge = retained[owned[key]]
+                    metadata = {**edge.metadata, "codex_instruction": ref.instruction}
+                    retained[owned[key]] = _with_metadata(edge, metadata, now)
                 continue
             while order in reserved:
                 order += 1
@@ -147,7 +172,19 @@ class PlanGraph:
             order += 1
         if len(retained) > 20:
             raise invalid("A plan item accepts at most 20 inputs.", item_key=item.item_key)
-        return tuple(sorted(retained, key=lambda b: (b.order, b.binding_id)))
+        creative_role = PURPOSE[item.purpose][1]
+        edges = (
+            _with_metadata(b, _world_setting_metadata(b.metadata, creative_role), now)
+            if self._is_world_setting(b.source)
+            else b
+            for b in retained
+        )
+        return tuple(sorted(edges, key=lambda b: (b.order, b.binding_id)))
+
+    def _is_world_setting(self, source: CanvasBindingSourceV2) -> bool:
+        return source.kind == "node_output" and (
+            self.types.get(source.node_id, (None, None))[1] == "world_setting"
+        )
 
     def _validate_editing(self) -> None:
         """Apply ordinary Editing input rules to retained and proposed edges together.

@@ -827,11 +827,16 @@ class AgentCanvasWorkflowRepository:
         *,
         expected_revision: int,
         expected_node_revision: int | None = None,
+        expected_updated_at: datetime | None = None,
         node_scoped: bool = False,
         prompt_revision_intent: PromptRevisionIntent = "carry",
         update_position: bool = False,
     ) -> AgentCanvasWorkflowV2:
-        """Replace one node record and advance authoring once."""
+        """Replace one node record and advance authoring once.
+
+        A finished run changes the record without a new authoring revision. A caller that writes back
+        a whole record passes `expected_updated_at` so that it cannot undo such a change.
+        """
 
         bindings_for_node: tuple[CanvasBindingV2, ...] = ()
         now = node.updated_at.isoformat()
@@ -875,6 +880,15 @@ class AgentCanvasWorkflowRepository:
                         raise V2PersistenceError(
                             "node_revision_conflict" if node_scoped else "prompt_revision_conflict",
                             "The editable prompt projection does not match the Node revision.",
+                            stage="agent_canvas_workflow_repository",
+                        )
+                    if (
+                        expected_updated_at is not None
+                        and current_node.updated_at != expected_updated_at
+                    ):
+                        raise V2PersistenceError(
+                            "node_state_changed",
+                            "A run changed this Node while the edit was being prepared.",
                             stage="agent_canvas_workflow_repository",
                         )
                     if _node_values(current_node) == _node_values(node):

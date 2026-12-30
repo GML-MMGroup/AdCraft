@@ -4840,6 +4840,7 @@ def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
         "unsupported_canvas_model": 422,
         "workflow_revision_conflict": 412,
         "node_revision_conflict": 412,
+        "node_state_changed": 409,
         "workflow_state_conflict": 409,
         "run_intent_stale": 409,
         "requirement_ledger_not_found": 404,

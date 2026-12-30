@@ -228,6 +228,7 @@ def _author(
             "status": "ready"
             if item.text is not None and base.status != "working"
             else base.status,
+            "error": None if item.text is not None else base.error,
             "generation_prompt": prompt,
             "summary_prompt": prompt,
             "metadata": metadata,

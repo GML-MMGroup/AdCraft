@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import select
 
 from app.main import create_app
+from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
 from app.persistence.models import AssetVersionRow
 from app.services import agent_canvas_codex_submission
 from app.services.agent_canvas_execution_result_commit import (
@@ -65,6 +66,30 @@ def _check_error(response, code):
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == code, response.text
     return response.json()["detail"]["details"]
+
+
+def test_an_edit_in_progress_keeps_the_result_that_arrives_meanwhile(canvas, monkeypatch):
+    node = canvas.add("image")
+    canvas.run(node)
+    claim = canvas.claim(canvas.tasks()[0])
+    picture = _picture(canvas)
+    save = AgentCanvasWorkflowRepository.update_node
+    receipts = []
+
+    def save_after_the_result(*args, **kwargs):
+        if not receipts:
+            receipts.append(_submit(canvas, claim, picture))
+        return save(*args, **kwargs)
+
+    monkeypatch.setattr(AgentCanvasWorkflowRepository, "update_node", save_after_the_result)
+    path = f"{canvas.url}/nodes/{node}"
+    for changes in ({"title": "Renamed"}, {"title": "Renamed"}):
+        etag = canvas.client.get(canvas.url).headers["etag"]
+        response = canvas.client.patch(path, headers={"If-Match": etag}, json=changes)
+        assert response.status_code == 200, response.text
+    saved = canvas.client.get(path).json()
+    assert (saved["title"], saved["status"]) == ("Renamed", "ready")
+    assert saved["output_asset_version_id"] == receipts[0]["task"]["result"]["version_id"]
 
 
 def test_picture_keyframe_clip_release_pins_versions_and_preserves_receipts(canvas, tmp_path):

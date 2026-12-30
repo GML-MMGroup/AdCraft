@@ -139,6 +139,29 @@ class AgentCanvasNodeService:
         expected_revision: int,
         expected_node_revision: int | None = None,
     ) -> CanvasNodeV2:
+        for attempt in range(1, 6):
+            try:
+                return self._patch(
+                    workflow_id,
+                    node_id,
+                    request,
+                    expected_revision=expected_revision,
+                    expected_node_revision=expected_node_revision,
+                )
+            except V2PersistenceError as error:
+                # A result arrived in the meantime. Apply the same edit to the new state.
+                if error.code != "node_state_changed" or attempt == 5:
+                    raise
+
+    def _patch(
+        self,
+        workflow_id: str,
+        node_id: str,
+        request: CanvasNodePatchRequestV2,
+        *,
+        expected_revision: int,
+        expected_node_revision: int | None = None,
+    ) -> CanvasNodeV2:
         current = self._repository.get_node(workflow_id, node_id)
         if expected_node_revision is not None and current.revision != expected_node_revision:
             raise V2PersistenceError(
@@ -161,6 +184,7 @@ class AgentCanvasNodeService:
                 current,
                 expected_revision=expected_revision,
                 expected_node_revision=current.revision,
+                expected_updated_at=current.updated_at,
                 node_scoped=expected_node_revision is not None,
             )
             return self._repository.get_node(workflow_id, node_id)
@@ -325,6 +349,7 @@ class AgentCanvasNodeService:
             updated,
             expected_revision=expected_revision,
             expected_node_revision=current.revision,
+            expected_updated_at=current.updated_at,
             node_scoped=expected_node_revision is not None,
             prompt_revision_intent="author" if "prompt_presentation" in changes else "carry",
             update_position="position" in changes,
