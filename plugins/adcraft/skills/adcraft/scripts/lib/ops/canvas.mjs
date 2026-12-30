@@ -5,6 +5,8 @@ import { failure } from "../context.mjs";
 import { AdcraftError, toAdcraftError } from "../errors.mjs";
 import { previewFor } from "../media.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
+import { openWork } from "./codex-work.mjs";
+import { executorFor, projectState, updateRequired } from "./executor.mjs";
 import { resolveProject } from "./projects.mjs";
 
 const REFERENCE_ERROR = "AdCraft could not send this reference. Use an image reference or describe the clip in the prompt.";
@@ -117,7 +119,7 @@ function mediaUrl(endpoints, assetId, versionId) {
   return url.href;
 }
 
-export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = false, endpoints } = {}) {
+export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = false, endpoints, state } = {}) {
   const byId = new Map(workflow.nodes.map((node) => [node.node_id, node]));
   const states = statuses(workflow.nodes, runtime);
   return [...new Set(nodeIds ?? byId.keys())].map((id) => {
@@ -126,8 +128,20 @@ export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = fa
     const live = runtime?.node_runtime?.[id];
     const status = states.get(id);
     const result = { id, type: node.node_type, role: node.creative_role, title: node.title, status };
+    if (state) result.executor = executorFor(state, id);
     if (status === "waiting") result.error = waitReason(node, live, states);
     if (status === "failed") result.error = nodeError(attemptError(node, live));
+    if (result.executor === "codex") {
+      const task = state.nodes.find((n) => n.node_id === id)?.task;
+      if (task) {
+        result.task_id = task.task_id;
+        result.shot_number = task.shot_number;
+        result.stage = task.stage;
+      }
+      if (status === "failed" || task?.status === "blocked") {
+        result.error = cleanMessage(task?.error?.message) || "Check adcraft_tasks and the current Codex abilities.";
+      }
+    }
     if (node.latest_attempt?.status === "cancelled" && status === "draft") result.error = "Generation was cancelled.";
     if (status === "ready" && node.output_asset_id) {
       result.asset_id = node.output_asset_id;
@@ -216,7 +230,7 @@ function suggestSaves(ctx, data) {
 }
 
 function suggestRetries(data, workflow, runtime) {
-  const failed = new Set(data.nodes.filter((n) => n.status === "failed").map((n) => n.id));
+  const failed = new Set(data.nodes.filter((n) => n.status === "failed" && n.executor !== "codex").map((n) => n.id));
   const ids = [];
   for (const node of workflow.nodes) {
     if (!failed.has(node.node_id)) continue;
@@ -307,7 +321,9 @@ function referenceIssue(node, live, output, byId, bindings) {
 }
 
 export async function modelGuidance(ctx, data, workflow, runtime) {
-  const ready = new Set(data.nodes.filter((n) => n.status === "ready").map((n) => n.id));
+  const providers = data.nodes.filter((node) => node.executor !== "codex");
+  if (!providers.length) return;
+  const ready = new Set(providers.filter((n) => n.status === "ready").map((n) => n.id));
   // A repeated run can show earlier results without polling for generation.
   if (!runtime && workflow.bindings.some((edge) => ready.has(edge.target_node_id) && edge.input_role !== "text_context")) {
     const api = await ctx.getApi();
@@ -331,7 +347,7 @@ export async function modelGuidance(ctx, data, workflow, runtime) {
   if (placeholder) {
     (data.warnings ??= []).push("AdCraft's built-in test model made one or more results. It only returns placeholders. Tell the user and do not make a substitute.");
   }
-  if (placeholder || data.nodes.some((node) => node.error === MODEL_ERROR)) {
+  if (placeholder || providers.some((node) => node.error === MODEL_ERROR)) {
     addNext(data, { tool: "adcraft_open", arguments: { page: "models" }, why: "API Space is where the user sets up models and keys." });
   }
 }
@@ -389,7 +405,7 @@ async function boundedRead(ctx, timeoutMs, read) {
   }
 }
 
-async function poll(ctx, project, { nodeIds, turnId, director, waitSeconds = DEFAULT_WAIT_SECONDS }) {
+async function poll(ctx, project, { nodeIds, turnId, director, canvasView, waitSeconds = DEFAULT_WAIT_SECONDS }) {
   checkCancelled(ctx);
   const start = Date.now();
   const deadline = start + waitSeconds * 1000;
@@ -399,11 +415,19 @@ async function poll(ctx, project, { nodeIds, turnId, director, waitSeconds = DEF
   for (let attempt = 0; ; attempt++) {
     // Even a zero-second wait needs one complete read. Subsequent polls share the original deadline.
     const timeoutMs = attempt === 0 ? 15_000 : Math.max(1, deadline - Date.now() + 2500);
-    const [current, turn] = await boundedRead(ctx, timeoutMs, (request) => Promise.all([
-      watchNodes ? snapshot(request, project) : { workflow: { nodes: [] }, runtime: {} },
-      read ? read(request, project, { turnId }) : null,
-    ]));
+    const { current, turn, work, state } = await boundedRead(ctx, timeoutMs, async (request) => {
+      const state = await projectState(request, project);
+      const local = state?.generation_executor === "codex" || nodeIds?.every((id) => executorFor(state, id) === "codex");
+      const work = openWork(project, state, nodeIds);
+      if (!canvasView && work) return { work };
+      const [current, turn] = await Promise.all([
+        watchNodes || local ? snapshot(request, project) : { workflow: { nodes: [] }, runtime: {} },
+        read && !local ? read(request, project, { turnId }) : null,
+      ]);
+      return { current, turn, work, state };
+    });
     checkCancelled(ctx);
+    if (!canvasView && work) return { work };
     const { workflow, runtime } = current;
     const nodes = summarizeNodes(workflow, runtime);
     const active = stillRunning(nodes, nodeIds, runtime);
@@ -414,7 +438,7 @@ async function poll(ctx, project, { nodeIds, turnId, director, waitSeconds = DEF
     }
     const settled = !active && turn?.state !== "working";
     const remaining = deadline - Date.now();
-    if (settled || remaining <= 0) return { ...current, settled, turn, observed };
+    if (settled || remaining <= 0) return { ...current, settled, turn, observed, work, state };
     const progress = nodes.filter((node) => nodeIds ? nodeIds.includes(node.id) : observed.has(node.id));
     const topics = [counts(progress), turn?.state === "working" && "waiting for the director"].filter(Boolean);
     ctx.progress(`After ${Math.floor((Date.now() - start) / 1000)}s, ${topics.join(", ")}.`);
@@ -427,8 +451,8 @@ async function poll(ctx, project, { nodeIds, turnId, director, waitSeconds = DEF
 }
 
 export async function waitForNodes(ctx, project, nodeIds, { waitSeconds } = {}) {
-  const { workflow, runtime, settled } = await poll(ctx, project, { nodeIds, waitSeconds });
-  return { workflow, runtime, settled };
+  const { workflow, runtime, settled, work, state } = await poll(ctx, project, { nodeIds, waitSeconds });
+  return { workflow, runtime, settled, ...(work && { work }), ...(state && { state }) };
 }
 
 async function previews(ctx, nodes) {
@@ -455,11 +479,15 @@ function resultState(nodes, { settled, turn }, selected) {
 }
 
 async function render(ctx, project, current, { nodeIds, turnId, includePrompts, attachPreviews, canvasView, suggest }) {
+  if (!canvasView && current.work) return current.work;
   const { workflow, runtime, turn, observed } = current;
   const ids = !canvasView && !nodeIds && observed?.size ? [...observed] : nodeIds;
-  const nodes = summarizeNodes(workflow, runtime, { nodeIds: ids, includePrompts, endpoints: await ctx.getEndpoints() });
+  const nodes = summarizeNodes(workflow, runtime, {
+    nodeIds: ids, includePrompts, endpoints: await ctx.getEndpoints(), state: current.state,
+  });
   const state = resultState(nodes, current, Boolean(nodeIds));
   const data = { state, project, nodes };
+  if (current.state) data.executor = current.state.generation_executor;
   const summary = [];
   if (canvasView) data.connections = connections(workflow, nodeIds);
   if (canvasView && nodes.length) summary.push(`Checked ${nodes.length} node${nodes.length === 1 ? "" : "s"} (${counts(nodes)}).`);
@@ -490,6 +518,11 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
     suggestActions(data, workflow, nodeIds);
   }
   await modelGuidance(ctx, data, workflow, runtime);
+  if (current.work) {
+    const { state, tasks, queued, next } = current.work.data;
+    Object.assign(data, { state, tasks, queued, next });
+    summary.push(current.work.summary);
+  }
   const images = attachPreviews ? await previews(ctx, nodes) : [];
   return { summary: summary.join(" "), data, ...(images.length ? { images } : {}) };
 }
@@ -507,7 +540,7 @@ async function projectFor(ctx, input) {
 export async function canvas(ctx, input) {
   const project = await projectFor(ctx, input);
   const nodeIds = input.node_ids?.length ? input.node_ids : undefined;
-  const current = await poll(ctx, project, { nodeIds, waitSeconds: 0, director: true });
+  const current = await poll(ctx, project, { nodeIds, waitSeconds: 0, director: true, canvasView: true });
   return render(ctx, project, current, {
     nodeIds, canvasView: true, suggest: true, includePrompts: input.include_prompts, attachPreviews: input.previews,
   });
@@ -529,6 +562,18 @@ export async function cancel(ctx, input) {
   const project = await projectFor(ctx, input);
   const api = await ctx.getApi();
   const path = pathFor(project);
+  const state = await projectState(ctx, project);
+  if (input.task_id) {
+    if (!state) throw updateRequired();
+    const { data: task } = await api.post(`${path}/codex/tasks/${encodeURIComponent(input.task_id)}/cancel`, {
+      signal: ctx.signal,
+    });
+    return {
+      summary: `Cancelled Codex task ${task.task_id}.`,
+      data: { state: "ready", project, task_id: task.task_id, cancelled_node_ids: [task.node_id],
+        nodes: [{ id: task.node_id, status: task.status }], pending: null, next: [], warnings: [] },
+    };
+  }
   const { data: runtime } = await api.get(`${path}/runtime`, { signal: ctx.signal });
   const executionId = runtime.active_execution_id;
   const data = { state: "ready", project, cancelled_node_ids: [] };
@@ -540,7 +585,9 @@ export async function cancel(ctx, input) {
       signal: ctx.signal,
     });
     data.cancelled_node_ids = result.cancelled_node_ids;
-    data.warnings = ["The provider may still bill work it had already started."];
+    if (state?.generation_executor !== "codex" || state.nodes.some((node) => node.executor === "provider")) {
+      data.warnings = ["The provider may still bill work it had already started."];
+    }
     const count = data.cancelled_node_ids.length;
     return { summary: `Cancelled generation for ${count} node${count === 1 ? "" : "s"}.`, data };
   } catch (error) {

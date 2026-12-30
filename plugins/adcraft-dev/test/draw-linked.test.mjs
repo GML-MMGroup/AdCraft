@@ -37,7 +37,7 @@ async function projectSetup(t, ctx) {
   const link = (source_node_id, target_node_id, media = "image") => edit("post", "/bindings", {
     source: { kind: "node_output", source_node_id }, target_node_id, input_role: media + "_reference",
   });
-  return { api, call, invoke, edit, node, link, read: () => workflow(wid) };
+  return { ctx, api, call, invoke, edit, node, link, read: () => workflow(wid) };
 }
 
 async function generateSource(call, source) {
@@ -49,12 +49,21 @@ async function generateSource(call, source) {
 }
 
 // Price the mock model as paid. The server still runs only its built-in test provider.
-function priceAsPaid(t, api) {
-  const get = api.get.bind(api);
-  t.mock.method(api, "get", async (path, options) => {
-    const result = await get(path, options);
-    if (path.endsWith("/capabilities")) for (const item of result.data.items) item.provider = "studio";
-    return result;
+function priceAsPaid(t, ctx) {
+  // A preview timeout can replace the session client. Keep pricing stable across reconnects.
+  const clients = new WeakSet();
+  const getApi = ctx.getApi;
+  t.mock.method(ctx, "getApi", async () => {
+    const api = await getApi();
+    if (clients.has(api)) return api;
+    clients.add(api);
+    const get = api.get.bind(api);
+    t.mock.method(api, "get", async (path, options) => {
+      const result = await get(path, options);
+      if (path.endsWith("/capabilities")) for (const item of result.data.items) item.provider = "studio";
+      return result;
+    });
+    return api;
   });
 }
 
@@ -87,7 +96,7 @@ async function follow(t, call, name, args) {
 describe("paid runs with references", { ...integration, concurrency: 3 }, () => {
   for (const route of ["missing image", "revised image", "chain", "replace", "five pictures"]) {
     test(`one approval covers both steps for ${route}`, async t => {
-      const { api, invoke, call, node, link, edit, read } = await setup(t);
+      const { ctx, invoke, call, node, link, edit, read } = await setup(t);
       const source = await node("Glass", "image", 0);
       const target = await node("Pour", route === "five pictures" ? "image" : "video", 500);
       await link(source, target);
@@ -101,7 +110,7 @@ describe("paid runs with references", { ...integration, concurrency: 3 }, () => 
       if (route === "five pictures") {
         for (let i = 1; i <= 4; i++) node_ids.push(await node("View " + i, "image", 500 * (i + 1)));
       }
-      priceAsPaid(t, api);
+      priceAsPaid(t, ctx);
       const { data, summary, repeat } = route === "replace"
         ? await follow(t, invoke, "redraw", { mode: "replace", node_id: target, instruction: "Night", open: false, save: false })
         : await follow(t, invoke, "run", { node_ids });
@@ -114,11 +123,11 @@ describe("paid runs with references", { ...integration, concurrency: 3 }, () => 
   }
 
   test("a video source is covered once, but retrying a failed reference needs a decision", async t => {
-    const { api, invoke, call, node, link } = await setup(t);
+    const { ctx, invoke, call, node, link } = await setup(t);
     const source = await node("Glass", "video", 0);
     const clip = await node("Pour", "video", 500);
     await link(source, clip, "video");
-    priceAsPaid(t, api);
+    priceAsPaid(t, ctx);
     const { data, summary } = await follow(t, invoke, "run", { node_ids: [clip] });
     assert.equal(data.state, "failed");
     assert.match(summary, /could not send this reference/);
@@ -134,11 +143,12 @@ describe("paid runs with references", { ...integration, concurrency: 3 }, () => 
   });
 
   test("a split approval still checks edits, connections and other reference versions", async t => {
-    const { api, call, node, link, edit, read } = await setup(t);
+    const { ctx, call, node, link, edit, read } = await setup(t);
     const source = await node("Glass", "image", 0);
     const other = await node("Ice", "image", 500);
     await generateSource(call, other);
-    priceAsPaid(t, api);
+    priceAsPaid(t, ctx);
+    ctx.reconnect();
     const pour = await node("Pour", "video", 1000);
     const toast = await node("Toast", "video", 1500);
     const serve = await node("Serve", "video", 2000);
@@ -147,6 +157,8 @@ describe("paid runs with references", { ...integration, concurrency: 3 }, () => 
     for (const clip of [pour, toast, serve]) {
       await link(source, clip);
       const quote = await call("run", { node_ids: [clip] });
+      assert.equal(quote.state, "needs_confirmation");
+      assert.deepEqual(quote.cost.billed_by, ["studio"]);
       steps.push((await call("run", quote.next[0].arguments)).next);
     }
     const [first] = steps[0];
@@ -223,7 +235,7 @@ describe("linked generation", { ...integration, concurrency: 3 }, () => {
 
   for (const revised of [false, true]) {
     test(`four pictures and a ${revised ? "revised" : "missing"} source need approval before either step`, async (t) => {
-      const { api, call, edit, node, read } = await setup(t);
+      const { ctx, call, edit, node, read } = await setup(t);
       const source = await node("Glass", "image", 0);
       const targets = [];
       for (let i = 1; i <= 4; i++) targets.push(await node("Scene " + i, "image", 500 * i));
@@ -236,7 +248,7 @@ describe("linked generation", { ...integration, concurrency: 3 }, () => {
         await generateSource(call, source);
         await edit("patch", "/nodes/" + source, { generation_prompt: "Blue glass" });
       }
-      priceAsPaid(t, api);
+      priceAsPaid(t, ctx);
       const node_ids = revised ? [...targets, source] : targets;
       const before = await read();
       const quote = await call("run", { node_ids });
@@ -337,7 +349,7 @@ test("the director's manual run approval covers a missing image and the waiting 
 }, async t => {
   const ctx = await testContext(t, fileURLToPath(new URL("../fixtures/director/plans.py", import.meta.url)));
   const { api, call, invoke, edit, node, link } = await projectSetup(t, ctx);
-  priceAsPaid(t, api);
+  priceAsPaid(t, ctx);
   await edit("post", "/nodes", {
     node_type: "image", creative_role: "storyboard_sequence", title: "Grid", generation_prompt: "Glass",
     position: { x: 0, y: 0 },

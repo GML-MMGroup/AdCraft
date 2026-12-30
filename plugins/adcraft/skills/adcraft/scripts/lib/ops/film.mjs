@@ -5,6 +5,7 @@ import { newIdempotencyKey } from "../http.mjs";
 import { saveMedia } from "../media.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { mutateWorkflow } from "../workflow.mjs";
+import { checkFilm, filmSummary, projectState } from "./executor.mjs";
 import { resolveProject } from "./projects.mjs";
 
 function editingNode(workflow, id) {
@@ -141,7 +142,19 @@ export async function exportFilm(ctx, input) {
   const deadline = Date.now() + (input.wait_seconds ?? DEFAULT_WAIT_SECONDS) * 1000;
   const project = await resolveProject(ctx, input.project_id);
   const api = await ctx.getApi();
-  const started = await startExport(ctx, api, project, input.node_id);
+  const state = await projectState(ctx, project);
+  let started;
+  try {
+    started = await startExport(ctx, api, project, input.node_id);
+  } catch (error) {
+    if (state && ["editing_not_ready", "editing_manifest_invalid"].includes(error.code)) {
+      const film = await checkFilm(ctx, project, input.node_id);
+      throw new AdcraftError(error.code, `${error.message} ${filmSummary(film)}`, {
+        details: { ...error.details, film }, hint: "Use adcraft_film to check and assemble the available shots.",
+      });
+    }
+    throw error;
+  }
   const { node, job } = started;
   const finished = await waitForExport(ctx, api, started, deadline);
   const warnings = (finished?.last.skipped_inputs ?? job.skipped_inputs ?? []).map((item) =>
@@ -167,8 +180,25 @@ export async function exportFilm(ctx, input) {
   const url = new URL(`/api/v2/assets/${encodeURIComponent(result.asset_id)}/content`, api.origin);
   if (version) url.searchParams.set("v", version);
   result.media_url = url.href;
+  if (state) {
+    try {
+      data.film = await checkFilm(ctx, project, node.node_id, {
+        export_id: job.export_id, version_id: version, asset_id: last.output_asset_id,
+      });
+      warnings.push(...data.film.problems.map((item) => item.message));
+    } catch (error) {
+      if (ctx.signal?.aborted || error.code === "cancelled") throw error;
+      warnings.push("The film could not be verified. Check it with adcraft_film before calling it final.");
+    }
+    const final = data.film?.state === "final" && !last.skipped_inputs?.length && !job.skipped_inputs?.length;
+    data.film_state = final ? "final" : "preview";
+    if (!final && !warnings.length) warnings.push("The timeline does not have a verified final export.");
+    data.warnings = warnings;
+  }
+  const label = !state ? "film" : data.film_state === "final" ? "final film" : "preview";
   return {
-    summary: `Saved the film “${node.title}”.` + (warnings.length ? " Some inputs were skipped." : ""),
-    data: { ...data, state: warnings.length ? "partial" : "ready", bytes: file.bytes, mime_type: file.mime_type },
+    summary: `Saved the ${label} “${node.title}”.` + (warnings.length ? " " + warnings.join(" ") : ""),
+    data: { ...data, state: warnings.length && data.film_state !== "final" ? "partial" : "ready",
+      bytes: file.bytes, mime_type: file.mime_type },
   };
 }

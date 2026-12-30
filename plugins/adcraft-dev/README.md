@@ -6,18 +6,44 @@ From the repository root, with `ADCRAFT_TEST_URL` unset, run
 node plugins/adcraft-dev/check.mjs
 ```
 
-Use Node 22.12 or newer in the 22.x line, FFmpeg and FFprobe on PATH, a prepared
-`apps/api/.venv`, web dependencies in `apps/web/node_modules`, and the Codex CLI
-on PATH. The checks install no dependencies. The runner covers every test in this
-directory plus real host discovery. It prints one line per test file and the details
+Use Node 22.12 or newer in the 22.x line, FFmpeg and FFprobe on PATH and a prepared
+`apps/api/.venv`. The checks install no dependencies. The runner covers every test
+in this directory. By default it also installs the plugin in an isolated temporary
+home for real host discovery, which requires the Codex CLI on PATH.
+It prints one line per test file and the details
 of each failure, finishes the other files even if one fails, and then exits with a
 nonzero code. Claude Code is started only on request, with
 `node plugins/adcraft-dev/host-check.mjs claude`.
 
+To run the test files without installing a plugin or invoking real host CLIs,
+set `ADCRAFT_SKIP_HOST_CHECK=1` for the runner. It reports the skipped check.
+Offline package and host configuration tests still run.
+
+```powershell
+$env:ADCRAFT_SKIP_HOST_CHECK = '1'
+node plugins/adcraft-dev/check.mjs
+```
+
+```sh
+ADCRAFT_SKIP_HOST_CHECK=1 node plugins/adcraft-dev/check.mjs
+```
+
 ## What runs
 
-- Up to five temporary stacks run concurrently so media jobs do not compete for a
-  database. Each uses the real API and Vite, a fake director and mock media.
+- The Codex workbench tests start a loopback Node fixture for the new API routes.
+  They validate the published JSON examples and requests and responses against
+  `schemas.json`, start real MCP and CLI processes and exercise restarts,
+  refusal, replay and editing. The six-shot test uploads synthetic FFmpeg
+  footage, renders it in the fixture and decodes the saved 30-second export.
+  This tests the plugin against the contract. It does not test the server's
+  implementation of the Codex routes or any real generation tool.
+- Up to four temporary stacks run concurrently so media jobs do not compete for a
+  database. Each uses the real API, a fake director and mock media. With Vite
+  installed in `apps/web/node_modules`, the stack uses the project's Vite server.
+  If Vite is missing, the runner reports a `node:http` fallback that serves
+  `apps/web/index.html` on the app routes and streams `/api/` requests to the same temporary
+  Python API. This checks plugin HTTP traffic without bundling or running the
+  web client. The stack JSON identifies the server in `webServer`.
   The runner checks status, stops its own services and removes its temporary data
   even when tests fail. Browser launch is disabled.
 - The MCP journey starts the shipped stdio server. The CLI journey uses a new
@@ -41,6 +67,7 @@ nonzero code. Claude Code is started only on request, with
 ## Run one check
 
 ```sh
+node --test plugins/adcraft-dev/test/codex.test.mjs plugins/adcraft-dev/test/codex-executor.test.mjs
 node plugins/adcraft-dev/validate-plugin.mjs
 node plugins/adcraft-dev/host-check.mjs
 node plugins/adcraft-dev/mock-stack.mjs start

@@ -12,6 +12,7 @@ import { titleFrom } from "../title.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
 import { admission, finishRun, missingReferences } from "./draw.mjs";
+import { supervisor } from "./codex-work.mjs";
 import { resolveProject, showCanvas } from "./projects.mjs";
 import { isId, localMedia, resolveReferences } from "./references.mjs";
 
@@ -93,7 +94,8 @@ function confirmation(project, input, pending, { cost, costId, estimate }) {
       ...(estimate && { warnings: ["AdCraft has not finished planning the media. The final number and length of clips may change."] }),
       next: [{ tool: "adcraft_answer",
         arguments: { ...input, project_id: project.id, pending_id: pending.id, confirm_cost: true, cost_id: costId },
-        why: "Repeat this answer only after the user approves generation and any provider charges." }],
+        why: cost.billed_by.length ? "Repeat this answer only after the user approves generation and any provider charges."
+          : "Confirm with the user that a free placeholder test is wanted." }],
     },
   };
 }
@@ -188,6 +190,8 @@ export async function chat(ctx, input) {
     }
   }
   if (project) {
+    const local = await supervisor(ctx, project);
+    if (local) return local;
     const decision = await checkStoryboardResume(ctx, project, input);
     if (decision) return decision;
   }
@@ -274,6 +278,8 @@ export async function answer(ctx, input) {
   const start = Date.now();
   const deadline = start + (input.wait_seconds ?? DEFAULT_WAIT_SECONDS) * 1000;
   const project = await resolveProject(ctx, input.project_id);
+  const local = await supervisor(ctx, project);
+  if (local) return local;
   const api = await ctx.getApi();
   const key = newIdempotencyKey("answer");
   const runInput = { project_id: project.id, wait_seconds: input.wait_seconds, confirm_cost: input.confirm_cost };

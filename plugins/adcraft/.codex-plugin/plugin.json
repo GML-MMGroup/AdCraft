@@ -7,15 +7,15 @@
   "mcpServers": "./mcp.json",
   "interface": {
     "displayName": "AdCraft",
-    "shortDescription": "Create on your local AdCraft canvas",
-    "longDescription": "Draw a picture, generate a clip or work with AdCraft’s director on a complete advertisement. Keep the results on an editable canvas and save the files locally. Requires AdCraft and Node.js. Your configured model providers may charge for generation.",
+    "shortDescription": "Make ads with Codex or AdCraft’s providers",
+    "longDescription": "Use this Codex conversation to plan shots and return reviewed files to your local AdCraft canvas. Available media tools vary by session. You can also work with AdCraft’s director and configured providers, which may charge for generation. Requires AdCraft and Node.js 20.3 or later.",
     "developerName": "AdCraft",
     "category": "Design",
     "capabilities": ["Read", "Write"],
     "defaultPrompt": [
       "Draw a square poster of an iced soda with AdCraft.",
-      "Use AdCraft to plan a 15-second ad for my coffee brand.",
-      "打开 AdCraft，画一张冰镇柠檬汽水海报。"
+      "Use AdCraft’s configured providers to plan a 15-second coffee ad.",
+      "用 Codex 接手 AdCraft 项目，用我上传的参考图做一支 30 秒宜宾燃面广告。"
     ],
     "brandColor": "#9DAFE6",
     "composerIcon": "./assets/icon.png",

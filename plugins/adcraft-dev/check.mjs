@@ -9,10 +9,9 @@ import { startStack, statusStack, stopStack } from "./mock-stack.mjs";
 
 const cwd = fileURLToPath(new URL(".", import.meta.url));
 // Independent stacks keep media processing and database locks out of the other suites' timing.
-const STACKS = Math.max(2, Math.min(5, Math.floor(availableParallelism() / 4)));
-const JOBS = Math.max(2, Math.min(10, availableParallelism() - 2));
+const STACKS = Math.max(2, Math.min(4, Math.floor(availableParallelism() / 4)));
 // The long ones go first, on as many stacks as there are.
-const SLOW = ["draw-clips", "draw-live", "e2e", "mcp", "resilience"];
+const SLOW = ["draw-clips", "draw-linked", "draw-live", "e2e", "mcp", "resilience"];
 
 let interrupted = false;
 for (const signal of ["SIGINT", "SIGTERM"]) {
@@ -57,6 +56,9 @@ async function stacks() {
   const starts = await Promise.allSettled(dirs.map(startStack));
   // Other checkouts may hold some of the mock ports.
   const urls = starts.filter((item) => item.value?.running).map((item) => item.value.url);
+  if (starts.some(item => item.value?.webServer === "node:http")) {
+    console.log("Vite missing. Using node:http for the real index.html and API proxy. Web bundling is untested.");
+  }
   if (!urls.length) {
     await stop();
     throw starts[0].reason ?? new Error("No mock stack is ready");
@@ -73,10 +75,15 @@ try {
   const queue = names.map((name) => (url) =>
     run(name, ["--test", "--test-reporter=spec", "test/" + name + ".test.mjs"], url));
   // Whether real hosts find the plugin does not depend on a running AdCraft.
-  queue.splice(SLOW.length, 0, () => run("host-check", ["host-check.mjs"]));
-  // With more than two suites on one stack, generation takes longer than the tests wait.
-  await Promise.all(Array.from({ length: Math.min(JOBS, urls.length * 2) }, async (_, i) => {
-    while (queue.length && !interrupted) await queue.shift()(urls[i % urls.length]);
+  if (process.env.ADCRAFT_SKIP_HOST_CHECK === "1") {
+    console.log("SKIP  host-check           ADCRAFT_SKIP_HOST_CHECK=1 (no plugin installation or real host discovery)");
+  } else {
+    queue.splice(SLOW.length, 0, () => run("host-check", ["host-check.mjs"]));
+  }
+  // Each media suite already generates concurrently. A second suite on the same
+  // SQLite stack can delay preview requests past the fault proxy's deadline.
+  await Promise.all(urls.map(async (url) => {
+    while (queue.length && !interrupted) await queue.shift()(url);
   }));
 } finally {
   await stop();

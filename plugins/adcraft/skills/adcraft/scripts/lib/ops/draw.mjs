@@ -7,6 +7,8 @@ import { titleFrom } from "../title.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
 import { generationResult, modelGuidance, outputAsset, rememberSaveChoice, summarizeNodes, waitForNodes } from "./canvas.mjs";
+import { shotNode } from "./codex-work.mjs";
+import { executorFor, projectState } from "./executor.mjs";
 import { newProject, resolveProject, showCanvas } from "./projects.mjs";
 import { isId, localMedia, resolveReferences } from "./references.mjs";
 
@@ -46,7 +48,8 @@ function confirm(tool, input, assessment, project, { note, selectionChanged, fir
       next: [{
         tool,
         arguments: { ...input, ...(project && { project_id: project.id }), confirm_cost: true, cost_id: costId },
-        why: "Run only after the user agrees to pay for the listed generation.",
+        why: cost.billed_by.length ? "Run only after the user agrees to pay for the listed generation."
+          : "Confirm with the user that a free placeholder test is wanted.",
       }],
     },
   };
@@ -307,13 +310,13 @@ export function missingReferences(workflow, project, nodes, repeat) {
   return referencesFirst(workflow, project, missing, `No result is available for ${named(missing)}.`, repeat);
 }
 
-export async function runCost(ctx, workflow, nodes, items, catalog, replacement) {
+export async function runCost(ctx, workflow, nodes, items, catalog, replacement, state) {
   // Include a shared source just once, even if it has missing references of its own.
-  const targets = new Map(nodes.map((node, i) => [node, items[i]]));
+  const targets = new Map(nodes.map((node, i) => [node, items[i]]).filter(([, item]) => item));
   for (const node of targets.keys()) {
     if (!node.node_id) continue;
     for (const source of missingSources(workflow, [node])) {
-      if (targets.has(source) || inProgress(source)) continue;
+      if (targets.has(source) || inProgress(source) || executorFor(state, source.node_id) === "codex") continue;
       catalog ??= await loadModels(ctx);
       const parameters = nodeParameters(source, incoming(workflow, source.node_id));
       targets.set(source, { model: await modelForNode(ctx, source, parameters, catalog), parameters });
@@ -328,7 +331,7 @@ export async function runCost(ctx, workflow, nodes, items, catalog, replacement)
   // Only the sources in the first step may deliver new versions. Keep all other inputs pinned.
   const after = (ids, batch = all) => [quote(batch, ids).costId, ...ids].join(":");
   function split(ids) {
-    const sources = new Set(ids.map(id => requiredNode(workflow, id)));
+    const sources = new Set(ids.map(id => requiredNode(workflow, id)).filter((node) => targets.has(node)));
     for (const node of sources) {
       for (const source of missingSources(workflow, [node])) if (targets.has(source)) sources.add(source);
     }
@@ -363,12 +366,13 @@ function outdatedReferences(workflow, project, nodes, repeat) {
   return referencesFirst(workflow, project, [...first], `This run would still use the previous version of ${named(names)}.`, repeat);
 }
 
-function skipReason(node, input) {
+function skipReason(node, input, codex) {
   if (node.execution_mode === "source_only") return "source_only_node_not_runnable";
   if (node.node_type === "editing") return "node_not_runnable";
   if (inProgress(node)) return "node_already_working";
   if (node.status === "ready" && !(input.retry_failed && failedBefore(node))) return "node_already_ready";
   if (node.status === "failed" && !input.retry_failed) return "failed_node_retry_required";
+  if (codex) return null;
   const status = node.prompt_preparation?.status;
   if (status === "waiting_user" && !node.generation_prompt?.trim()) return null;
   if (status && status !== "ready") return "node_prompt_preparation_incomplete";
@@ -376,7 +380,7 @@ function skipReason(node, input) {
 }
 
 function checkPrepared(prepared, model, bindings) {
-  if (model.model_id !== prepared.model.model_id) {
+  if (!prepared.codex && model.model_id !== prepared.model.model_id) {
     throw new AdcraftError("model_changed", "The selected model changed. Check API Space before running.", {
       details: { next: [{ tool: "adcraft_open", arguments: { page: "models" }, why: "Check the selected model." }] },
     });
@@ -389,7 +393,7 @@ function checkPrepared(prepared, model, bindings) {
   }
 }
 
-async function runSelection(ctx, workflow, input, prepared) {
+async function runSelection(ctx, workflow, input, prepared, state) {
   let all = !prepared && input.all_drafts;
   let candidates;
   if (prepared) {
@@ -404,9 +408,13 @@ async function runSelection(ctx, workflow, input, prepared) {
   const items = [];
   const skipped = [];
   for (const node of candidates) {
+    const codex = executorFor(state, node.node_id) === "codex";
+    if (prepared && Boolean(prepared.codex) !== codex) {
+      throw new AdcraftError("executor_changed", "The executor changed. Check adcraft_status before starting this node.");
+    }
     const bindings = incoming(workflow, node.node_id);
     const references = boundMedia(bindings);
-    const reason = input.all_drafts && skipReason(node, input);
+    const reason = input.all_drafts && skipReason(node, input, codex);
     if (reason) {
       skipped.push({ node_id: node.node_id, reason });
       // A cancellation can turn a working video into a draft without advancing the authoring ETag.
@@ -425,6 +433,15 @@ async function runSelection(ctx, workflow, input, prepared) {
     }
     if (failedBefore(node) && !input.retry_failed && !prepared) {
       throw new AdcraftError("failed_node_retry_required", "Set retry_failed to true to retry failed nodes.");
+    }
+    if (codex) {
+      if (node.node_type === "editing") throw new AdcraftError("node_not_runnable", "Use adcraft_film for the timeline.");
+      if (prepared) checkPrepared(prepared, null, bindings);
+      nodes.push(node);
+      items.push(null);
+      // Never let a provider draft added concurrently enter a Codex-only selection.
+      all = false;
+      continue;
     }
     catalog ??= await loadModels(ctx);
     const blank = node.prompt_preparation?.status === "waiting_user" && !node.generation_prompt?.trim();
@@ -488,24 +505,27 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
   let quoted;
   return async ({ workflow, etag, cost }) => {
     const api = await ctx.getApi();
-    const { nodes, all, skipped, items, catalog } = await runSelection(ctx, workflow, input, prepared);
+    const state = await projectState(ctx, project);
+    const { nodes, all, skipped, items, catalog } = await runSelection(ctx, workflow, input, prepared, state);
     if (!nodes.length) return { skipped, ids: [], workflow };
     const first = missingReferences(workflow, project, nodes, repeat) ?? outdatedReferences(workflow, project, nodes, repeat);
-    if (first?.data.next[0].tool === "adcraft_wait") return { response: first };
-    const assessment = cost ?? await runCost(ctx, workflow, nodes, items, catalog);
-    if (prepared) input.cost_id ??= assessCost([prepared], runInputs(workflow, nodes)).costId;
-    const selectionChanged = quoted !== undefined && quoted !== assessment.costId;
-    quoted = assessment.costId;
-    // Repeating the whole selection notices a finished source that somebody edits before the user agrees.
-    const confirmation = confirm("adcraft_run", input, assessment, project, { selectionChanged, first });
-    if (confirmation) {
-      if (!input.all_drafts && skipped.length) {
-        confirmation.data.nodes = summarizeNodes(workflow, null, {
-          nodeIds: nodeIds(skipped), endpoints: await ctx.getEndpoints(),
-        });
-        await modelGuidance(ctx, confirmation.data, workflow);
+    if (items.some(Boolean)) {
+      if (first?.data.next[0].tool === "adcraft_wait") return { response: first };
+      const assessment = cost ?? await runCost(ctx, workflow, nodes, items, catalog, null, state);
+      if (prepared) input.cost_id ??= assessCost([prepared], runInputs(workflow, nodes)).costId;
+      const selectionChanged = quoted !== undefined && quoted !== assessment.costId;
+      quoted = assessment.costId;
+      // Repeating the whole selection notices a finished source that somebody edits before the user agrees.
+      const confirmation = confirm("adcraft_run", input, assessment, project, { selectionChanged, first });
+      if (confirmation) {
+        if (!input.all_drafts && skipped.length) {
+          confirmation.data.nodes = summarizeNodes(workflow, null, {
+            nodeIds: nodeIds(skipped), endpoints: await ctx.getEndpoints(), state,
+          });
+          await modelGuidance(ctx, confirmation.data, workflow);
+        }
+        return { response: confirmation };
       }
-      return { response: confirmation };
     }
     if (first) return { response: first };
     const json = {
@@ -551,11 +571,14 @@ async function nothingStarted(ctx, project, input, workflow) {
   workflow ??= (await loadWorkflow(await ctx.getApi(), project.workflow_id)).workflow;
   let runtime;
   if (workflow.nodes.some((node) => inProgress(node) && (input.all_drafts || input.node_ids.includes(node.node_id)))) {
-    ({ workflow, runtime } = await waitForNodes(ctx, project, input.node_ids, { waitSeconds: 0 }));
+    const current = await waitForNodes(ctx, project, input.node_ids, { waitSeconds: 0 });
+    if (current.work) return current.work;
+    ({ workflow, runtime } = current);
   }
   const selected = input.all_drafts ? workflow.nodes.filter((node) => node.execution_mode !== "source_only" &&
     node.node_type !== "editing").map((node) => node.node_id) : input.node_ids;
-  const nodes = summarizeNodes(workflow, runtime, { nodeIds: selected, endpoints: await ctx.getEndpoints() });
+  const state = await projectState(ctx, project);
+  const nodes = summarizeNodes(workflow, runtime, { nodeIds: selected, endpoints: await ctx.getEndpoints(), state });
   const active = nodes.filter((node) => ["working", "queued"].includes(node.status));
   const data = { state: "ready", project, nodes: [] };
   if (active.length) {
@@ -666,7 +689,7 @@ async function author(ctx, project, plan, previous, attempt) {
     if (replace) {
       const node = checkRevision(workflow, replace);
       checkNewBindings(refs, workflow.bindings, node.node_id);
-      checked(model, parameters, [...boundMedia(incoming(workflow, node.node_id)), ...refs]);
+      if (!plan.codex) checked(model, parameters, [...boundMedia(incoming(workflow, node.node_id)), ...refs]);
       attempt.target = node.node_id;
       const { data } = await api.patch(`${path}/${encodeURIComponent(node.node_id)}`, {
         json: { generation_prompt: prompt, parameters, ...(title && { title }) },
@@ -675,13 +698,12 @@ async function author(ctx, project, plan, previous, attempt) {
       return data.node;
     }
     const json = {
-      node_type: model.output_type,
-      creative_role: `general_${model.output_type}`,
+      node_type: plan.media ?? model.output_type,
+      creative_role: `general_${plan.media ?? model.output_type}`,
       title: count > 1 ? `${title} ${previous.length + 1}` : title || nextVariantTitle(workflow.nodes, plan.originalTitle),
       generation_prompt: prompt,
       structured_content: {},
-      model_selection_mode: "explicit",
-      model_ref: model.model_id,
+      ...(plan.codex ? { model_selection_mode: "default" } : { model_selection_mode: "explicit", model_ref: model.model_id }),
       parameters,
       position: nextPosition(workflow.nodes, previous.at(-1)),
     };
@@ -790,7 +812,7 @@ async function generate(ctx, input, project, plan, start) {
   let result;
   try {
     for (let i = 0; i < plan.count; i++) {
-      ctx.progress(`Preparing ${plan.model.output_type} ${i + 1} of ${plan.count}.`);
+      ctx.progress(`Preparing ${plan.media ?? plan.model.output_type} ${i + 1} of ${plan.count}.`);
       attempt = {};
       nodes.push(await author(ctx, project, plan, nodes, attempt));
       attempt = null;
@@ -842,14 +864,37 @@ function generationInput(input) {
   return { prompt, paths };
 }
 
+async function generateCodex(ctx, project, input, { prompt, paths, title, start, workflow, replace }) {
+  if (input.model) {
+    throw new AdcraftError("codex_executor_active", "Choose the actual Codex tool and model when claiming and submitting this task.");
+  }
+  const connected = replace ? incoming(workflow, replace.node_id)
+    .map(({ source }) => source.source_node_id ?? source.source_asset_id) : [];
+  const refs = (await resolveReferences(ctx, project, paths))
+    .filter((ref) => !connected.includes(ref.node_id ?? ref.asset_id));
+  checkNewBindings(refs, workflow?.bindings ?? [], replace?.node_id);
+  const parameters = { ...replace?.parameters };
+  for (const key of ["aspect_ratio", "duration_seconds", "resolution"]) {
+    if (input[key] !== undefined) parameters[key] = input[key];
+  }
+  if (input.with_sound !== undefined) parameters.generate_audio = input.with_sound;
+  return generate(ctx, input, project, {
+    codex: true, media: replace?.node_type ?? input.media ?? "image", prompt, title, count: input.count ?? 1,
+    parameters, refs, replace, warnings: [],
+  }, start);
+}
+
 export async function draw(ctx, input) {
   const start = Date.now();
   const { prompt, paths } = generationInput(input);
   const title = input.title?.trim() || titleFrom(prompt);
   const count = input.count ?? 1;
   const projectId = input.project_id ?? ctx.session.project?.id;
-  const model = await resolveModel(ctx, { ...input, media: input.media ?? "image" });
   let project = projectId != null || paths.some(isId) ? await resolveProject(ctx, projectId) : null;
+  if (project && (await projectState(ctx, project))?.generation_executor === "codex") {
+    return generateCodex(ctx, project, input, { prompt, paths, title, start });
+  }
+  const model = await resolveModel(ctx, { ...input, media: input.media ?? "image" });
   const typed = await inspect(ctx, project, paths);
   const { parameters, warnings } = checked(model, input, typed);
   checkNewBindings(typed, []);
@@ -868,19 +913,22 @@ export async function redraw(ctx, input) {
   const { project: current, lastNodeIds = [] } = ctx.session;
   const project = await resolveProject(ctx, input.project_id ?? current?.id);
   const api = await ctx.getApi();
+  const targetId = input.shot_number ? await shotNode(ctx, project, input) : input.node_id;
   const { workflow } = await loadWorkflow(api, project.workflow_id);
-  let ids = input.node_id ? [input.node_id] : current?.id === project.id ? lastNodeIds : [];
+  const state = await projectState(ctx, project);
+  let ids = targetId ? [targetId] : current?.id === project.id ? lastNodeIds : [];
   if (!ids.length && input.project_id === "last") ids = await ctx.state.lastNodeIds(api.origin);
   if (ids.length !== 1) {
     const candidates = ids.length ? ids : nodeIds(workflow.nodes.filter((node) =>
       node.status === "ready" && MEDIA.includes(node.node_type)));
-    const nodes = summarizeNodes(workflow, null, { nodeIds: candidates, endpoints: await ctx.getEndpoints() });
+    const nodes = summarizeNodes(workflow, null, { nodeIds: candidates, endpoints: await ctx.getEndpoints(), state });
     const data = { state: "needs_input", project, nodes };
     await modelGuidance(ctx, data, workflow);
     return { summary: "Choose one result and pass its node_id to adcraft_redraw.", data };
   }
   const node = requiredNode(workflow, ids[0]);
-  const replace = input.mode === "replace" ? node : null;
+  const codex = executorFor(state, node.node_id) === "codex";
+  const replace = codex || input.mode === "replace" ? node : null;
   if (node.execution_mode === "source_only" && ["video", "audio"].includes(node.node_type)) {
     throw new AdcraftError("node_prompt_empty", "Uploaded clips have no prompt to reuse. Describe the clip in adcraft_draw.");
   }
@@ -891,6 +939,13 @@ export async function redraw(ctx, input) {
     throw new AdcraftError("node_output_not_ready", "Wait for the original result before making a variant.");
   }
   if (replace) checkRevision(workflow, node);
+  if (codex) {
+    const previous = node.generation_prompt?.trim();
+    return generateCodex(ctx, project, input, {
+      prompt: previous ? `${previous}\n\n${prompt}` : prompt,
+      paths, title: input.title?.trim(), start, workflow, replace,
+    });
+  }
   const request = { ...input, node_id: node.node_id };
   const first = replace && missingReferences(workflow, project, [node], { tool: "adcraft_redraw", arguments: request });
   if (first?.data.next[0].tool === "adcraft_wait") return first;
@@ -927,7 +982,7 @@ export async function redraw(ctx, input) {
     ? `This is a new take from the same prompt without editing the original ${source}, so details can differ.`
     : "";
   const items = [{ model, parameters }];
-  const assessment = replace ? await runCost(ctx, workflow, [node], items, null, [prompt, parameters, requested])
+  const assessment = replace ? await runCost(ctx, workflow, [node], items, null, [prompt, parameters, requested], state)
     : assessCost(items);
   const confirmation = confirm("adcraft_redraw", request, assessment, project, { note, first });
   if (confirmation) return confirmation;

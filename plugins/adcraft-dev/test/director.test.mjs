@@ -36,6 +36,7 @@ function mock(kind, opts = {}) {
   const api = {
     origin: "http://127.0.0.1:15189",
     async get(path, options) {
+      if (path === root + "/codex") throw new AdcraftError("http_404", "Not found", { status: 404 });
       const read = opts.read?.(path, options, data);
       if (read !== undefined) return { data: read };
       if (path === "/api/v2/projects/proj_director") {

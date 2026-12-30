@@ -14,7 +14,8 @@ requesting access. Do not keep restarting the services.
 
 From the skill folder, choose only the commands needed. On `not_found`, ask
 for the AdCraft root and use `start --folder` with that path to remember it.
-Replace the example IDs and folder with real values.
+Replace the example IDs and folder with real values. The generation and
+director examples here assume the user chose configured providers.
 
 ```text
 node scripts/adcraft.mjs start --json
@@ -47,3 +48,24 @@ sessions. A `wait` response may list temporary previews under `images`. Unless s
 was declined, run `save` for the specific ready nodes still missing originals.
 Show each picture as a Markdown image that points to its file, never as image
 data. Add each full path from `saved_to` or `files[].path` and the canvas link. Report failed saves explicitly.
+
+## Codex tasks from the CLI
+
+Follow the [Codex workflow](codex.md). Only the main agent runs these commands.
+Start each conversation by checking abilities and models and running
+`takeover`. Pass `--abilities` and `--agent-model` as separate JSON objects.
+Use `--use-codex` only for a current request to switch. Each CLI invocation
+is a new process. It can re-register the last checked report for the same
+local workflow. Recheck after changing sessions or profiles.
+
+Pass a JSON array to `plan --items` or repeat `--items` with one object each.
+Use `help claim`, `help report` and `help submit` for their arguments.
+Pass the actual maker as a JSON object to `--agent`, and the reviewed file's
+absolute path and digest to `--file` and `--file-sha256`.
+
+```text
+node scripts/adcraft.mjs help takeover
+node scripts/adcraft.mjs tasks --project-id proj_example --shot-number 3 --json
+node scripts/adcraft.mjs versions --project-id proj_example --node-id node_example --json
+node scripts/adcraft.mjs film --project-id proj_example --action check --json
+```

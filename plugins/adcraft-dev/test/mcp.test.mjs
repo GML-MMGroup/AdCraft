@@ -132,10 +132,14 @@ test("legacy negotiation, UTF-8 BOM, protocol errors and discovery without valid
   assert.equal(init.protocolVersion, "2024-11-05");
   assert.match(init.instructions, /adcraft_answer/);
   assert.match(init.instructions, /confirm_cost/);
+  const visible = init.instructions.slice(0, 250);
+  for (const word of ["provider", "adcraft_takeover", "adcraft_claim", "adcraft_submit", "review"]) {
+    assert.ok(visible.toLowerCase().includes(word), word);
+  }
   p.send(1, "tools/list");
   const { tools } = (await p.read()).result;
   assert.deepEqual(tools, TOOLS.map(({ positional, run, ...rest }) => rest));
-  assert.equal(tools.length, 17);
+  assert.equal(tools.length, 26);
   p.raw("{");
   p.raw("[]");
   p.raw('{"jsonrpc":"2.0","id":null,"method":"ping"}');
@@ -532,7 +536,7 @@ test("real stdio server lists tools then reads projects from the mock service",
     const p = await server(t);
     await p.initialize();
     p.send(1, "tools/list");
-    assert.equal((await p.read()).result.tools.length, 17);
+    assert.equal((await p.read()).result.tools.length, 26);
     t.diagnostic(`Spawn through tools/list: ${Math.round(performance.now() - p.start)} ms`);
     p.send(2, "tools/call", { name: "adcraft_projects", arguments: { limit: "1" } });
     const data = body(await p.read());

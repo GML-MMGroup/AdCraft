@@ -183,7 +183,7 @@ export function cli(options) {
       for (const item of Array.isArray(value) ? value : [value]) {
         if (name === positional) flags.push(String(item));
         else if (typeof item === "boolean") flags.push("--" + (item ? "" : "no-") + dash(name));
-        else flags.push("--" + dash(name), String(item));
+        else flags.push("--" + dash(name), typeof item === "object" ? JSON.stringify(item) : String(item));
       }
     }
     const { stdout, code = 0 } = await run(process.execPath, [...args, ...flags], {

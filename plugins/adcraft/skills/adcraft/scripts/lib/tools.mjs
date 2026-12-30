@@ -2,7 +2,7 @@
  * The single definition of everything the skill can do. The MCP server and the command line are both generated from
  * this list, so a capability added here appears in both.
  *
- * Schemas use only: type, enum, default, minimum, maximum, minLength, maxLength, items, minItems, maxItems,
+ * Schemas use only: type, properties, enum, default, minimum, maximum, minLength, maxLength, items, minItems, maxItems,
  * required, additionalProperties. Hosts differ in how much more of JSON Schema they accept.
  */
 
@@ -27,7 +27,7 @@ const WAIT_SECONDS = {
 const CONFIRM_COST = {
   type: "boolean",
   default: false,
-  description: "Set to true only after the user has agreed, in this conversation, to pay for this generation.",
+  description: "Only after explicit agreement to the named provider charge, or to a clearly labeled free mock run.",
 };
 const COST_ID = {
   type: "string",
@@ -53,6 +53,31 @@ const ASPECT_RATIO = { type: "string", enum: ASPECT_RATIOS, description: "Width 
 const DURATION = { type: "number", minimum: 1, maximum: 600, description: "Length in seconds, for video and audio." };
 const RESOLUTION = { type: "string", enum: ["480p", "720p", "1080p"], description: "Video resolution." };
 
+const string = (maxLength = 160) => ({ type: "string", minLength: 1, maxLength });
+const oneOf = (...values) => ({ type: "string", enum: values });
+const object = (properties, required = []) => ({ type: "object", properties, required, additionalProperties: false });
+const list = (items, maxItems, minItems = 0) => ({ type: "array", items, minItems, maxItems });
+const ID = string();
+const SHOT_NUMBER = { type: "integer", minimum: 1, maximum: 200 };
+const AGENT = object({
+  role: oneOf("main", "planning", "storyboard", "image", "video", "audio", "review", "other"),
+  label: string(80), model: string(),
+}, ["role", "label"]);
+const ABILITY = object({
+  state: oneOf("available", "unavailable", "unknown"), tool: string(), model: string(),
+  runs_in: oneOf("main", "subagent", "both"), reason: string(400),
+}, ["state"]);
+const KINDS = ["text", "reference_input", "image", "video", "audio", "file_return"];
+const SECONDS = { type: "number", minimum: 0, maximum: 600 };
+const PLAN_ITEM = object({
+  item_key: string(60),
+  purpose: oneOf("script", "note", "product_main", "product_view", "keyframe", "picture", "clip", "music", "voice", "film"),
+  title: string(200), prompt: string(20000), text: string(60000),
+  shot: object({ number: { ...SHOT_NUMBER, maximum: 60 }, seconds: { ...SECONDS, maximum: 60 } }, ["number", "seconds"]),
+  aspect_ratio: string(9), seconds: SECONDS, needs_audio: { type: "boolean" }, use_node_id: ID,
+  inputs: list(object({ item_key: string(60), node_id: ID, asset_id: ID, version_id: ID, instruction: string(400) }), 20),
+}, ["item_key", "purpose", "title"]);
+
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const LOCAL_CHANGE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 /** Runs programs from the AdCraft folder, outside a host's sandbox, and can download packages. Hosts should ask first. */
@@ -62,12 +87,44 @@ const GENERATES = { readOnlyHint: false, destructiveHint: false, idempotentHint:
 
 const operation = (module, name) => async (ctx, input) => (await import(`./ops/${module}.mjs`))[name](ctx, input);
 
+// A single request timeout is insufficient for a batch of downloads or polling and preview.
+// Leave time for the reply and stop outstanding HTTP work when the call expires.
+export async function invokeTool(tool, args, context, options, budgetMs = MAX_WAIT_SECONDS * 1000 - 500) {
+  const deadline = new AbortController();
+  const signal = AbortSignal.any([options.signal, deadline.signal]);
+  const ctx = context({ ...options, signal });
+  const input = args.wait_seconds > DEFAULT_WAIT_SECONDS ? { ...args, wait_seconds: DEFAULT_WAIT_SECONDS } : args;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new DOMException("AdCraft did not answer in time.", "TimeoutError");
+      reject(error);
+      deadline.abort(error);
+    }, budgetMs);
+  });
+  try {
+    signal.throwIfAborted();
+    return await Promise.race([tool.run(ctx, input), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// CLI help text is separate from the portable schema sent to MCP hosts.
+const help = new WeakMap();
+export const fieldHelp = field => help.get(field);
+
 function tool({ name, title, description, properties = {}, required = [], annotations, positional = null, run }) {
+  const fields = {};
+  for (const [key, { description: hint, ...field }] of Object.entries(properties)) {
+    if (hint) help.set(field, hint);
+    fields[key] = field;
+  }
   return {
     name,
     title,
     description,
-    inputSchema: { type: "object", properties, required, additionalProperties: false },
+    inputSchema: object(fields, required),
     annotations: { title, ...annotations },
     /** Field filled by the bare argument on the command line: `adcraft draw "a red kite"`. */
     positional,
@@ -80,7 +137,8 @@ export const TOOLS = [
     name: "adcraft_status",
     title: "Check AdCraft",
     description:
-      "Report whether AdCraft is installed and running on this computer, its addresses, which models are ready, what needs fixing and the command that stops it. Changes nothing.",
+      "Check local AdCraft, usable models and the selected project's executor, connection and reported abilities. Check this session's actual tools before adcraft_takeover.",
+    properties: { project_id: PROJECT_ID },
     annotations: READ_ONLY,
     run: operation("system", "status"),
   }),
@@ -136,7 +194,7 @@ export const TOOLS = [
     name: "adcraft_new_project",
     title: "Create a project",
     description:
-      "Create an empty project and make it the one this conversation uses. Not needed before adcraft_draw or adcraft_chat: both create a project when there is none.",
+      "Create an empty canvas. Ask once who should do a new project if unspecified. For Codex, call adcraft_takeover before planning or generating.",
     properties: {
       name: { type: "string", minLength: 1, maxLength: 120 },
       description: { type: "string", maxLength: 2000, default: "" },
@@ -152,7 +210,7 @@ export const TOOLS = [
     name: "adcraft_draw",
     title: "Generate an image, video or audio clip",
     description:
-      "Generate media from a prompt and put it on the AdCraft canvas. Best for one-off pictures, clips and music. To animate a picture, draw a video with the picture in references. Returns previews, saved file paths and the canvas address. Slow results come back as working: continue with adcraft_wait. Paid video needs the user's agreement first (confirm_cost). For a complete advertisement use adcraft_chat. If a result is a placeholder or fails, tell the user and never make a substitute yourself.",
+      "Put an image, clip or audio request on the canvas. Codex creates waiting tasks for adcraft_claim. With provider, AdCraft generates the media. Ask before paying, use adcraft_wait for progress and never substitute for a failed or placeholder result.",
     properties: {
       prompt: { type: "string", minLength: 1, maxLength: 8000, description: "What to generate, in any language. Visual detail may be added to a short request, but no text, slogans, brands or people the user did not mention." },
       media: { type: "string", enum: ["image", "video", "audio"], default: "image" },
@@ -181,10 +239,12 @@ export const TOOLS = [
     name: "adcraft_redraw",
     title: "Change an existing result",
     description:
-      'Change something already on the canvas, such as "make it night". mode "variant" keeps the original and adds a new result: a picture is drawn again with the original as reference, while a video or sound clip is generated anew from its own prompt plus the change. mode "replace" rewrites the same node and generates it again. Same waiting and cost rules as adcraft_draw.',
+      "Redo one node. For Codex, use shot_number and media to target a keyframe or clip, then adcraft_claim. Earlier versions remain viewable. With provider, variant adds a node and replace reruns the original. Same payment rules as adcraft_draw.",
     properties: {
       instruction: { type: "string", minLength: 1, maxLength: 8000, description: "The change to make, or for replace the full new prompt." },
       node_id: { type: "string", description: "Node to change. Omit for the latest result of this conversation." },
+      shot_number: SHOT_NUMBER,
+      media: oneOf("image", "video"),
       project_id: PROJECT_ID,
       mode: { type: "string", enum: ["variant", "replace"], default: "variant" },
       title: { ...TITLE, description: "New name. When omitted, a variant numbers the original's name and a replacement keeps it." },
@@ -208,7 +268,7 @@ export const TOOLS = [
     name: "adcraft_run",
     title: "Generate nodes that are waiting on the canvas",
     description:
-      "Start generation for nodes that already exist as drafts, for example storyboard or video nodes prepared by the AdCraft director or by the user in the browser. Same waiting and cost rules as adcraft_draw.",
+      "Start existing canvas nodes. Codex work waits for adcraft_claim when its inputs are ready. Only provider work may incur charges and needs cost approval.",
     properties: {
       project_id: PROJECT_ID,
       node_ids: { type: "array", maxItems: 32, items: { type: "string", minLength: 1 }, description: "Nodes to run. Omit together with all_drafts." },
@@ -238,7 +298,7 @@ export const TOOLS = [
     name: "adcraft_wait",
     title: "Wait for progress",
     description:
-      "Wait until running generations or a director reply finish, or until wait_seconds pass, then report the state with previews. Call again while the state is working. This tool never edits or generates anything itself.",
+      "Wait for AdCraft's provider or director. Returns immediately when this conversation needs to work. Use adcraft_tasks and adcraft_claim then.",
     properties: {
       project_id: PROJECT_ID,
       node_ids: { type: "array", maxItems: 32, items: { type: "string", minLength: 1 }, description: "Omit to wait for everything that is running." },
@@ -252,7 +312,7 @@ export const TOOLS = [
     name: "adcraft_chat",
     title: "Talk to the AdCraft director",
     description:
-      "Send a message to AdCraft's own director agent, which plans complete advertisements step by step: concept, product, characters, scenes, script, storyboard, video and music. Returns its reply and, when it needs a decision, a pending question. Put that question to the user and send their choice with adcraft_answer. Do not decide for them.",
+      "For provider projects, send the user's message to AdCraft's director to plan a complete ad. Relay questions with adcraft_answer. For Codex, direct the work in this conversation with adcraft_takeover and adcraft_plan.",
     properties: {
       message: {
         type: "string",
@@ -275,7 +335,7 @@ export const TOOLS = [
     name: "adcraft_answer",
     title: "Answer the director",
     description:
-      "Answer the pending question returned by adcraft_chat, adcraft_wait or adcraft_canvas. Use the option keys and actions listed in that question. Returns the next question or the updated progress.",
+      "Send the user's choice to AdCraft's provider director using the pending option keys. For Codex, the main agent decides here within the user's brief.",
     properties: {
       pending_id: { type: "string", minLength: 1, description: "Id of the pending question." },
       project_id: PROJECT_ID,
@@ -336,7 +396,7 @@ export const TOOLS = [
     name: "adcraft_export",
     title: "Export the finished film",
     description:
-      "Render a project's editing node into one video file on this computer and save it. Runs locally and is free. Needs an editing node whose clips are ready.",
+      "Render and save the timeline locally. Check adcraft_film first for Codex work. Report previews with their remaining problems and only call a verified final export finished.",
     properties: {
       project_id: PROJECT_ID,
       node_id: { type: "string", description: "Editing node. Omit when the project has only one." },
@@ -349,10 +409,108 @@ export const TOOLS = [
   tool({
     name: "adcraft_cancel",
     title: "Stop running generations",
-    description: "Cancel the project's running generation. Work the provider has already started may still be billed.",
-    properties: { project_id: PROJECT_ID },
+    description: "Cancel one Codex task by task_id, or the current run when omitted. Previously dispatched provider work may still be billed.",
+    properties: { project_id: PROJECT_ID, task_id: ID },
     annotations: { ...LOCAL_CHANGE, destructiveHint: true, idempotentHint: true },
     run: operation("canvas", "cancel"),
+  }),
+  tool({
+    name: "adcraft_takeover",
+    title: "Check in as the Codex supervisor",
+    description: "Main agent only. Inspect tools and subagent models without generating samples. Report all six abilities and explain gaps and model changes. Set use_codex only if requested here. For one existing Codex node, include node_id to keep the project executor. Read facts, tasks and unsent files.",
+    properties: {
+      project_id: PROJECT_ID, node_id: ID, use_codex: { type: "boolean", default: false }, open: OPEN,
+      label: string(120), client_version: string(80),
+      abilities: object(Object.fromEntries(KINDS.map(kind => [kind, ABILITY])), KINDS),
+      agent_model: object({ requested: string(), used: string(), available: list(string(), 40), reason: string(400) }),
+    },
+    required: ["abilities", "agent_model"],
+    annotations: LOCAL_CHANGE,
+    run: operation("codex", "takeover"),
+  }),
+  tool({
+    name: "adcraft_plan",
+    title: "Write the storyboard to the canvas",
+    description: "Write without running. Reuse stable item_key values. Supply text for scripts and notes, prompts for media, shot number and seconds for keyframes and clips. Each input names one item_key, node_id or asset_id with version_id. Only replace_finished with user consent.",
+    properties: {
+      project_id: PROJECT_ID, request_key: ID, target_seconds: SECONDS, aspect_ratio: string(9),
+      items: list(PLAN_ITEM, 80, 1), replace_finished: { type: "boolean", default: false },
+    },
+    required: ["items"], annotations: LOCAL_CHANGE,
+    run: operation("codex", "plan"),
+  }),
+  tool({
+    name: "adcraft_tasks",
+    title: "Inspect Codex work by shot",
+    description: "List waiting and working tasks, queued dependencies, blocked and failed attempts, plus local files to review or resubmit. Filter by shot or node.",
+    properties: { project_id: PROJECT_ID, shot_number: SHOT_NUMBER, node_id: ID, status: { ...oneOf("open", "all"), default: "all" } },
+    annotations: READ_ONLY,
+    run: operation("codex", "tasks"),
+  }),
+  tool({
+    name: "adcraft_claim",
+    title: "Prepare a Codex assignment",
+    description: "Main agent only. Claim ready tasks for one agent. Pass each subagent_prompt in full. Check recovered output before generating again. Only take_over to intentionally replace a live claim.",
+    properties: { project_id: PROJECT_ID, task_ids: list(ID, 20, 1), ...AGENT.properties, take_over: { type: "boolean", default: false } },
+    required: ["task_ids", "role", "label"], annotations: LOCAL_CHANGE,
+    run: operation("codex", "claim"),
+  }),
+  tool({
+    name: "adcraft_report",
+    title: "Report progress or stop one attempt",
+    description: "Give a real stage and short note, release the assignment or report blocked or failed with problem, message and retryable. Missing tools block only their own tasks.",
+    properties: {
+      project_id: PROJECT_ID, task_id: ID,
+      stage: oneOf("preparing", "designing", "generating", "checking", "submitting", "release", "blocked", "failed"),
+      note: string(300), message: string(1024), retryable: { type: "boolean", default: false },
+      problem: oneOf("ability_missing", "permission_denied", "quota_exhausted", "model_unavailable", "content_refused", "input_unusable", "tool_error", "other"),
+    },
+    required: ["task_id", "stage"], annotations: LOCAL_CHANGE,
+    run: operation("codex", "report"),
+  }),
+  tool({
+    name: "adcraft_submit",
+    title: "Return a reviewed result",
+    description: "Main agent only. Inspect the finished file or text first. Give its absolute file path and reviewed file_sha256, or text. Name the actual maker, method and tool. Describe what you checked. Local composition requires explicit user consent and is always a preview.",
+    properties: {
+      project_id: PROJECT_ID, task_id: ID, file: string(4096), file_sha256: { type: "string", minLength: 64, maxLength: 64 },
+      text: string(60000), structured_content: { type: "object", additionalProperties: true },
+      method: oneOf("native_tool", "model_text", "local_composition", "user_file"),
+      agent: AGENT, tool: string(), model: string(), review_note: string(600),
+      allow_local_composition: { type: "boolean", default: false },
+    },
+    required: ["task_id", "method", "agent", "review_note"], annotations: LOCAL_CHANGE,
+    run: operation("codex", "submit"),
+  }),
+  tool({
+    name: "adcraft_versions",
+    title: "Review or restore a node version",
+    description: "List versions or show one by version_id. Restore with the user's consent and the expected_current_version_id you saw. Earlier versions stay available.",
+    properties: {
+      project_id: PROJECT_ID, node_id: ID, action: { ...oneOf("list", "show", "restore"), default: "list" },
+      version_id: ID, expected_current_version_id: ID,
+    },
+    required: ["node_id"], annotations: LOCAL_CHANGE,
+    run: operation("executor", "versions"),
+  }),
+  tool({
+    name: "adcraft_film",
+    title: "Check or assemble the film",
+    description: "Check numbered shots, sound, duration and export freshness. Assemble places clips and music on the timeline. Use allow_incomplete only for a preview.",
+    properties: {
+      project_id: PROJECT_ID, editing_node_id: ID, action: { ...oneOf("check", "assemble"), default: "check" },
+      allow_incomplete: { type: "boolean", default: false },
+    },
+    annotations: LOCAL_CHANGE,
+    run: operation("executor", "film"),
+  }),
+  tool({
+    name: "adcraft_executor",
+    title: "Change who does the work",
+    description: "Only with the user's agreement, switch one node or return the project to provider. Set confirm_cost only after explicit acceptance of provider billing. To switch a project to Codex use adcraft_takeover.",
+    properties: { project_id: PROJECT_ID, node_id: ID, executor: oneOf("provider", "codex", "inherit"), confirm_cost: CONFIRM_COST },
+    required: ["executor"], annotations: LOCAL_CHANGE,
+    run: operation("executor", "executor"),
   }),
 ];
 

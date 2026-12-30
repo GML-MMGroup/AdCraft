@@ -235,6 +235,13 @@ test("Director with in-process FastAPI and scripted guided production", {
   }));
   await t.test("a previously committed custom product draft can be inspected without repeating the choice", () =>
     existingCustomProduct({ ...ctx, session: { project: null, lastNodeIds: [] } }));
+});
+
+// Give the independent world-setting cases their own database and Python process lifetime.
+test("Director world-setting actions with in-process FastAPI", {
+  skip: !existsSync(pythonExecutable) && "The API virtual environment is missing",
+}, async (t) => {
+  const ctx = await testContext(t);
   for (const action of ["custom", "defer", "exclude", "delegate", "revise"]) {
     await t.test(`world setting via ${action}`, () => alternateDirection({
       ...ctx, session: { project: null, lastNodeIds: [] },

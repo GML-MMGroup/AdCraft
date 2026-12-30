@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { createSession, emptySession, failure, success, VERSION } from "./context.mjs";
-import { findTool, TOOLS } from "./tools.mjs";
+import { endSessions } from "./codex-session.mjs";
+import { findTool, invokeTool, TOOLS } from "./tools.mjs";
 import { validate } from "./validate.mjs";
 
 const MAX_THREADS = 128;
@@ -18,11 +19,13 @@ const CAPABILITIES = { tools: {} };
 const PUBLIC_CACHE = { ttlMs: 300_000, cacheScope: "public" };
 // Codex lists the plugin with only the first 250 characters or so of this text.
 const INSTRUCTIONS = [
-  "Use adcraft_draw for individual images or clips and adcraft_chat for a complete ad.",
-  "Only AdCraft makes the media. Never make a substitute if a result fails or is a placeholder.",
+  "Provider uses adcraft_draw or adcraft_chat. Only AdCraft makes media. Ask before paying, never substitute.",
+  "Codex main alone uses adcraft_takeover after checking tools, adcraft_plan, adcraft_claim, delegate, review, adcraft_submit.",
+  "Keep the project's executor unless the user requests a switch. Ask once for a new project if unspecified.",
+  "For Codex, read references/codex.md. Preserve settled facts, pass full subagent prompts and block only missing abilities. No outside calls.",
   "When a tool reports that AdCraft is not running, call adcraft_start, then repeat the call.",
-  "Use project.id as project_id on follow-ups and call adcraft_wait while state is working.",
-  "Relay pending questions to the user in their language and send their choices with adcraft_answer.",
+  "Use project.id as project_id on follow-ups. Use adcraft_tasks for Codex work. Never wait for yourself.",
+  "For provider work call adcraft_wait while working. Relay questions in the user's language and send choices with adcraft_answer.",
   "Ask before installing or paying for generation. Set confirm_cost only with the user's explicit agreement.",
   "Show a picture as a Markdown image from its saved_to path, never as image data. Add saved file paths and the canvas link.",
   "Direct users to the models page to enter their own keys.",
@@ -179,9 +182,9 @@ export function serve(write) {
           if (session === current) session = null;
         });
       }
-      const ctx = (await session).context({ signal, progress, memory, isolated: args.project_id !== "last" });
-      signal.throwIfAborted();
-      const result = await tool.run(ctx, args);
+      const result = await invokeTool(tool, args, (await session).context, {
+        signal, progress, memory, isolated: args.project_id !== "last",
+      });
       finished = !signal.aborted;
       if (finished) respond(toolResult(success(result), result.images));
     } catch (cause) {
@@ -284,7 +287,8 @@ export function serve(write) {
     pendingRoots?.finish();
     input.close();
     // Give pending writes and abort handlers a chance to finish, even if an operation ignores its signal.
-    setTimeout(() => process.exit(0), 250).unref();
+    endSessions().catch(() => {});
+    setTimeout(() => process.exit(0), 1200).unref();
   }
   input.on("close", shutdown);
   input.on("error", shutdown);

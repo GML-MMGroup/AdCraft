@@ -2,9 +2,21 @@
 
 [简体中文](adcraft-skill_zh.md)
 
-Ask for a picture, a video or a sound clip to get a local file and an editable
-canvas. For a complete ad, the AdCraft director guides you through the project
-in chat.
+Use a local AdCraft canvas to plan an ad, review each shot and keep earlier
+versions. Choose who makes the material.
+
+- **Use Codex** (`codex`) lets the main agent in your current conversation
+  plan the work, delegate tasks and review files before returning them to
+  AdCraft. The tools available in that session determine what it can make.
+- **Use configured providers** (`provider`) lets AdCraft's director guide you
+  in chat. AdCraft calls the models you configured. Providers
+  may charge you.
+
+Existing projects keep their setting. A node can have a different setting
+from its project. For a new project, the assistant asks once if you haven't
+specified a choice. Opening the plugin alone never switches a project.
+If you choose Codex for just one node, the assistant can resume it with
+`adcraft_takeover` and that `node_id` while the project stays on `provider`.
 
 ## Before you install
 
@@ -14,10 +26,11 @@ in chat.
    Run `node --version`. Your chat app needs Node.js 20.3 or newer on this
    computer even if AdCraft runs in Docker. Use Node.js 22.12 or a later
    22 release for native setup.
-3. In AdCraft's **API Space**, choose your providers and default models.
+3. **Only for provider work**, choose providers and defaults in **API Space**.
    Enter keys there only. Providers may receive your prompts and reference
    files. **Pictures and director messages can cost money** even without a
-   separate approval prompt.
+   separate approval prompt. Codex tasks need no AdCraft provider key.
+   Your Codex plan, tool permissions and usage limits still apply.
 
 ## Install once per chat app
 
@@ -91,22 +104,84 @@ For a different host, append the same option to both commands, such as
 Check which folder your app reads. Keep the `.adcraft-install` receipt beside
 the link. The installer leaves existing entries alone if it cannot verify them.
 
-## First picture or clip
+## Open AdCraft
 
 Try `@adcraft open AdCraft`. Use the entry for your app in place of
 `@adcraft` in these examples. You can ask from an unrelated workspace.
-With the tools available, the assistant shouldn't inspect that folder or run
-shell commands. If AdCraft isn't found, give the full path of its folder.
+The assistant has no reason to search that folder. If AdCraft isn't found,
+give the full path of its folder.
 The assistant passes it to `adcraft_start` as `folder` to remember it.
 You decide whether to download missing dependencies.
 
 Codex may ask before AdCraft starts or generates something. You can allow it
 once, for the session or for good. Paid video still needs your approval in
-the chat.
+the chat when using a configured provider.
+
+## Let Codex direct an existing ad
+
+> $adcraft Use my uploaded photos to make a 30-second Yibin noodle ad. You direct it in Codex. Give the product image, storyboard and video to GPT 6.3 Astra subagents.
+
+Include the project name or ID if you have several. The main agent opens the
+canvas and calls `adcraft_takeover` to read your decisions, creative direction,
+open question, uploaded versions and unfinished tasks. It checks the tools
+and model list without generating a test image. If the requested subagent
+model is unavailable, it asks before using an alternative.
+
+### What depends on this Codex session?
+
+These are examples from one profile. A different profile, including a company
+gateway, may have no media tools. Check the current connection and reported
+abilities with `adcraft_status`.
+
+| Work | What the session needs | Example or limit |
+| --- | --- | --- |
+| Script and shot list (`text`) | A model that writes text | The main agent can put timed shots on the canvas. |
+| Uploaded references (`reference_input`) | A tool that accepts the assigned media files | A tool may accept pictures but lack video input. |
+| Product pictures and keyframes (`image`) | An image generator | One 16:9 result was 1672 × 941. Exact dimensions vary. |
+| Moving shots (`video`) | A video generator | None was available in the example session. Video analysis cannot make a clip. |
+| Music and voices (`audio`) | Sound generation and access to its result | In this profile, Sound returns WAV, up to 180 seconds per request. |
+| Returning files (`file_return`) | The main agent can read local files and use `adcraft_submit` | AdCraft validates the actual file before storing a version. |
+| Delegation | Subagent support, free slots and the requested model | With four slots, the main agent can direct up to three workers at once. |
+| Editing and export | Finished source files and local AdCraft editing tools | Rendering locally cannot fill in a missing shot. |
+
+### Follow the canvas
+
+1. The main agent puts a storyboard on the canvas with `adcraft_plan`.
+   A 30-second cut could use six shots of 4, 4, 5, 6, 6 and 5 seconds.
+   Once you authorise the full job, it makes routine choices like lighting
+   and framing without asking again about settled details.
+2. The main agent starts the selected nodes, then claims ready tasks.
+   Workers receive a brief and just the verified files for their task.
+   Only the main agent talks to AdCraft. It checks every result, for example
+   that a three-photo screenshot became one clean product image, and returns
+   the file with the actual maker, tool and review note. You can see why a
+   later shot is waiting.
+3. A missing ability blocks the relevant work. If there's no video generator,
+   you keep the script, pictures and other finished material. Codex never
+   silently switches to a provider. You can resume in a session with the
+   right tool, supply a file (upload a clip to the canvas and say “Use my
+   uploaded clip for shot 3”) or explicitly change one node with
+   `adcraft_executor`. Returning to a provider requires your agreement to
+   possible charges. Existing jobs keep their original assignments.
+4. Say “Redo only shot 3. Make the noodles thinner.” The earlier version
+   stays available and the other shots stay put. Ask to compare or restore
+   a result with `adcraft_versions`. Replacing accepted work needs your
+   permission.
+5. The main agent checks shots, planned sound and duration with `adcraft_film`,
+   assembles the timeline, exports and checks again. A **final** film uses the
+   current clips and matches the target length within one frame. Missing
+   sound or shots, stale footage or the wrong length keep an export a
+   **preview**. The timeline has one sound track, so the main agent mixes a
+   voice and music into one file first. A clip built from stills by code (`local_composition`) needs
+   your explicit request and always counts as a preview.
+
+For details, see the [Codex workflow](../plugins/adcraft/skills/adcraft/references/codex.md).
+
+## Make a picture or clip with configured providers
 
 > @adcraft Draw a square poster of an iced soda with condensation on the glass against a pale blue background.
 
-Only AdCraft creates the media. The assistant can add visual details like
+In provider mode only AdCraft creates the media. The assistant can add details like
 lighting to short prompts. It should leave out unrequested text, brands and
 people. Export HEIC photos as JPEG or PNG before using them as references.
 
@@ -123,7 +198,7 @@ A video or audio variant is a new take from the original prompt. It leaves
 the existing footage or sound untouched. Ask explicitly to replace an existing
 node.
 
-## First advertisement
+## Make an ad with AdCraft's director
 
 > @adcraft Start a new project for a 15-second vertical coffee ad. Show cold brew for commuters, from the first pour to the train arriving.
 
@@ -140,11 +215,17 @@ node.
 
 ## Close the chat or stop AdCraft
 
-AdCraft keeps running when you close the chat. Open pages and running jobs
-continue, and the next chat uses the same AdCraft. To stop the services the
-plugin started, let running jobs finish and ask the assistant “How do I stop
-AdCraft?” It gives you a command that works from any folder. Or run this from
-the AdCraft folder:
+AdCraft normally keeps running when you close the chat. Provider jobs may
+continue. **AdCraft cannot wake up Codex.** If the canvas says it is waiting
+for Codex, paste the resume message into a new local conversation with the
+same project ID. For example, `$adcraft Continue AdCraft project “Yibin noodles” (proj_example)`.
+The plugin remembers local task folders and pending submissions. The main
+agent checks an unsent file against its assignment before reusing it.
+Submitting the same accepted result again adds no duplicate version.
+
+To stop the services the plugin started, let running jobs finish and ask the
+assistant “How do I stop AdCraft?” It gives you a command that works from any
+folder. You can also run this command from the AdCraft folder.
 
 ```text
 node plugins/adcraft/skills/adcraft/scripts/adcraft.mjs stop
@@ -193,7 +274,10 @@ after uninstalling, run `codex plugin marketplace remove adcraft-local` or
   `ALL_PROXY` and `NO_PROXY`, including lowercase spellings, to services it
   starts. Set them before launching Codex. Include `localhost,127.0.0.1` in
   `NO_PROXY`. Already running services keep their own settings.
-- **Missing model, poor result or placeholder** — The assistant should
+- **AdCraft needs updating** — The local app lacks the Codex task interface.
+  Update AdCraft and refresh the plugin before retrying takeover. Existing
+  provider features still work.
+- **Missing provider model, poor result or placeholder** — The assistant should
   report the actual result. Ask to open **API Space** to check the model
   or request another AdCraft attempt. A retry may cost money.
 - **Lost connection during an edit** — The edit may already have taken
@@ -202,9 +286,9 @@ after uninstalling, run `codex plugin marketplace remove adcraft-local` or
 
 ## Verification
 
-The team tested `$adcraft` and plain `@adcraft` in real Codex conversations
-with mock media on Windows. Codex CLI 0.179.0 and the backend inside the
-Codex desktop app, 0.180.0-alpha.5.1, each loaded one server with 17 tools
+Earlier provider-mode tests used `$adcraft` and plain `@adcraft` in real Codex
+conversations with mock media on Windows. Codex CLI 0.179.0 and the backend
+inside the Codex desktop app, 0.180.0-alpha.5.1, each loaded one server
 from an isolated installation. Drawing returned a preview and canvas link,
 saving returned a full file path, and the canvas opened in Chrome. AdCraft
 kept running after Codex ended, the next conversation used it, and the stop
@@ -212,7 +296,7 @@ command ended it. Tests verified proxy variable forwarding and timeout
 handling. Installer checks ran in Windows PowerShell 5.1, PowerShell 7 and
 Ubuntu `sh` under WSL.
 
-This revision used static checks for Claude Code. No real Claude Code conversation
-was tested. The desktop app's own window with its `@` picker, macOS, starting
-AdCraft on Linux, a live provider behind a proxy and paid generation remain
-unverified.
+Those checks covered only the static Claude Code configuration. They did
+not verify a complete Codex-made film, a real Claude Code conversation, the
+desktop app's `@` picker, macOS, starting AdCraft on Linux, a live provider
+behind a proxy or paid generation.

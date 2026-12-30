@@ -1,4 +1,7 @@
-# A guided advertisement
+# A guided advertisement with configured providers
+
+Use this guide only for a `provider` project. For a `codex` project, follow
+the [Codex workflow](codex.md). Check node overrides before starting work.
 
 1. For a new, separate campaign, use `adcraft_new_project` with its name. If the
    user wants a particular style, find its `style_id` via `adcraft_styles` first.
@@ -12,8 +15,8 @@
 3. For a `pending` decision, read `how_to_answer` and show the prompt, question
    labels, option keys, recommendations, selection limits and available actions.
    Explain any choice that requires a file or a visit to the canvas. Never
-   recommend an option yourself: with two recommendations, "take the recommended
-   one" has no clear meaning. Ask once and pause. A recommendation is never consent.
+   add a recommendation yourself. Ask once and pause. A recommendation is
+   never consent.
 4. On the user's response call `adcraft_answer` with `project_id`,
    `pending_id: pending.id` and the listed `action` matching their intent.
 
@@ -38,7 +41,10 @@
    their `node_ids`. Scope retries to the failed IDs they want retried. Check
    costs on answers, runs and revisions alike. On `needs_confirmation`, relay
    `cost.items` (counts, models, durations and resolutions when supplied) and
-   `cost.billed_by`. Pause. Only use the matching `next` call after approval.
+   `cost.billed_by`. Paid video and batches of more than four paid items need
+   explicit approval. Never guess prices, split batches to avoid consent or
+   enable automatic generation. Pause. Repeat the exact `next` call with
+   `confirm_cost: true` only after approval in this conversation.
    If the scope changes, get a fresh cost check. Use `adcraft_wait` on the
    selected nodes. Unless the user declined saving, use `adcraft_save` for
    any unsaved ready results and report their full paths.
@@ -46,3 +52,13 @@
    canvas, then use `adcraft_export` with `project_id` and the editing node's
    `node_id`. This renders locally. Return the actual file path and canvas link.
    If editing is incomplete, say what still needs work and link the canvas.
+
+## One picture or clip
+
+Use `adcraft_draw` with the user's references. Keep the defaults for model,
+opening and saving unless asked otherwise. A short prompt can use lighting
+or framing details. Never invent people, brands, slogans or lettering.
+To animate an image, request video with that picture in `references`.
+Use `adcraft_redraw` in `variant` mode to keep the original node. A video or
+audio variant is a new take from its prompt. Use `replace` only on explicit
+request, with the full revised prompt. Apply the same cost rules as above.

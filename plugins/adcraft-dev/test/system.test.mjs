@@ -67,7 +67,7 @@ test("status only lists usable models and names each provider missing credential
   assert.equal(data.status, "ready");
   assert.equal(data.stop_command, undefined, "the plugin did not start this one");
   assert.deepEqual(data.models.map((m) => [m.model_ref, m.available, m.default]), [
-    ["fake:image", true, true], ["studio:video", true, true], ["studio:writer", true, false],
+    ["studio:video", true, true], ["studio:writer", true, false],
   ]);
   assert.equal(data.models.at(-1).agent_default, true);
   assert.deepEqual(data.providers_needing_keys, ["another", "vendor"]);

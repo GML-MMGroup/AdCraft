@@ -11,7 +11,7 @@ export function success({ summary, data }) {
 }
 
 // Upstream errors may include debug fields. Only pass on the parts suitable for a chat or terminal.
-function publicField(key, value) {
+export function publicField(key, value) {
   if (/^(?:stack|traceback|authorization|cookie|.*(?:password|secret|credential|token|api[_-]?key))$/i.test(key)) return undefined;
   if (typeof value !== "string") return value;
   return value
@@ -68,7 +68,7 @@ class IsolatedState extends StateStore {
 
 async function discover(ctx) {
   const { findEndpoints } = await import("./stack.mjs");
-  return findEndpoints(ctx);
+  return findEndpoints(ctx, { includeMode: true });
 }
 
 // A cancelled caller leaves the shared health check running only if another call still needs it.
@@ -79,7 +79,7 @@ async function probe(ctx, signal, findEndpoints) {
       hint: "Run adcraft_start and try again.", retryable: true,
     });
   }
-  return { api: endpoints.api, web: endpoints.web ?? null };
+  return { api: endpoints.api, web: endpoints.web ?? null, mock: endpoints.mock };
 }
 
 export async function createSession({
@@ -153,6 +153,7 @@ export async function createSession({
         api = new SessionApi({ origin: endpoints.api, signal, allowRemote: config.allowRemote }, () => {
           if (connection?.endpoints === endpoints) connection = null;
         });
+        api.mock = endpoints.mock;
       }
       return api;
     }

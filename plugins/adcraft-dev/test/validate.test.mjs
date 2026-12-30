@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { AdcraftError } from "../../adcraft/skills/adcraft/scripts/lib/errors.mjs";
-import { findTool, TOOLS } from "../../adcraft/skills/adcraft/scripts/lib/tools.mjs";
+import { findTool, invokeTool, TOOLS } from "../../adcraft/skills/adcraft/scripts/lib/tools.mjs";
 import { validate } from "../../adcraft/skills/adcraft/scripts/lib/validate.mjs";
 
 function input(verb, args) {
   return validate(findTool(`adcraft_${verb}`).inputSchema, args);
 }
+
+test("the CLI and MCP call budget aborts outstanding work even if a batch stalls", async () => {
+  let operation;
+  const stalled = { run: ctx => { operation = ctx.signal; return new Promise(() => {}); } };
+  const caller = new AbortController();
+  await assert.rejects(invokeTool(stalled, {}, options => options, { signal: caller.signal }, 20), { name: "TimeoutError" });
+  assert.equal(operation.aborted, true);
+  assert.equal(caller.signal.aborted, false);
+});
 
 function rejects(verb, args, pattern) {
   assert.throws(() => input(verb, args), (error) => {
@@ -18,16 +27,48 @@ function rejects(verb, args, pattern) {
   });
 }
 
+test("the MCP catalog stays in the supported schema subset", () => {
+  const allowed = new Set(["type", "properties", "enum", "default", "minimum", "maximum", "minLength", "maxLength",
+    "items", "minItems", "maxItems", "required", "additionalProperties"]);
+  function visit(schema) {
+    for (const key of Object.keys(schema)) assert.ok(allowed.has(key), key);
+    if (schema.items) visit(schema.items);
+    for (const field of Object.values(schema.properties ?? {})) visit(field);
+  }
+  for (const tool of TOOLS) visit(tool.inputSchema);
+});
+
 test("every tool accepts a minimal input and applies its declared defaults", () => {
+  function minimal(field) {
+    if (field.enum) return field.enum[0];
+    if (field.type === "object") return Object.fromEntries(field.required.map(key => [key, minimal(field.properties[key])]));
+    if (field.type === "array") return [minimal(field.items)];
+    return "x";
+  }
   for (const { name, inputSchema: schema } of TOOLS) {
-    const args = {};
-    for (const key of schema.required) args[key] = schema.properties[key].type === "array" ? ["x"] : "x";
+    const args = minimal(schema);
     const expected = { ...args };
     for (const [key, child] of Object.entries(schema.properties)) {
       if (Object.hasOwn(child, "default")) expected[key] = child.default;
     }
     assert.deepEqual(validate(schema, args), expected, name);
   }
+});
+
+test("the workbench accepts wire examples and requires all six abilities and explicit consent flags", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const example = async name => JSON.parse(await readFile(
+    new URL("../../../docs/superpowers/codex-executor/examples/" + name + ".request.json", import.meta.url)));
+  const { session_id, ...report } = await example("session-report");
+  const plan = await example("plan");
+  assert.equal(input("plan", plan).items.length, 16);
+  assert.equal(input("takeover", report).use_codex, false);
+  rejects("takeover", { ...report, session_id }, /session_id/);
+  rejects("takeover", { ...report, use_codex: "true" }, /use_codex/);
+  rejects("executor", { executor: "provider", confirm_cost: "true" }, /confirm_cost/);
+  rejects("plan", { ...plan, replace_finished: 1 }, /replace_finished/);
+  delete report.abilities.video;
+  rejects("takeover", report, /video/);
 });
 
 test("draw normalizes numeric strings and singleton references, preserving explicit false and zero", () => {

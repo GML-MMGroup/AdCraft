@@ -1,6 +1,7 @@
 import { AdcraftError } from "../errors.mjs";
 import { assessCost, loadModels, resolveModel } from "../models.mjs";
 import { nodeParameters, runCost } from "../ops/draw.mjs";
+import { executorFor, projectState } from "../ops/executor.mjs";
 import { workflowPath } from "./timeline.mjs";
 
 function existingNode(workflow, id) {
@@ -115,7 +116,10 @@ async function automaticRuns(ctx, project, state, workflow, action, explicit) {
 export async function answerCost(ctx, project, state, workflow, action) {
   const explicit = explicitRuns(state, workflow, action);
   const automatic = await automaticRuns(ctx, project, state, workflow, action, explicit);
-  const nodes = [...explicit, ...automatic];
+  if (!explicit.length && !automatic.length) return null;
+  // Count existing storyboard nodes before filtering. Only future nodes inherit the project default.
+  const execution = await projectState(ctx, project);
+  const nodes = [...explicit, ...automatic].filter(node => executorFor(execution, node.node_id) === "provider");
   if (!nodes.length) return null;
   const catalog = await loadModels(ctx);
   const items = [];
@@ -127,6 +131,6 @@ export async function answerCost(ctx, project, state, workflow, action) {
     }, catalog);
     items.push({ model, parameters, count: node.count ?? 1 });
   }
-  const cost = action === "run" ? await runCost(ctx, workflow, nodes, items, catalog) : assessCost(items);
+  const cost = action === "run" ? await runCost(ctx, workflow, nodes, items, catalog, null, execution) : assessCost(items);
   return { ...cost, estimate: automatic.some(n => !n.node_id) };
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 
+import { AdcraftError } from "../../adcraft/skills/adcraft/scripts/lib/errors.mjs";
 import { ApiClient } from "../../adcraft/skills/adcraft/scripts/lib/http.mjs";
 import { previewFor } from "../../adcraft/skills/adcraft/scripts/lib/media.mjs";
 import { mutateWorkflow } from "../../adcraft/skills/adcraft/scripts/lib/workflow.mjs";
@@ -40,6 +41,7 @@ function fake(nodes, { bindings = [], current = nodes[0] } = {}) {
   const api = {
     posts: [],
     async get(path) {
+      if (path.endsWith("/codex")) throw new AdcraftError("http_404", "Not found", { status: 404 });
       if (path.endsWith("/projects/proj_1")) {
         return { data: { project_id: "proj_1", workflow_id: "wf_1", name: "Film", status: "active" } };
       }

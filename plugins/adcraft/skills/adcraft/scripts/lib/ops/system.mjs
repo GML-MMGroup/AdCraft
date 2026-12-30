@@ -6,7 +6,8 @@ import { AdcraftError } from "../errors.mjs";
 import { ApiClient, isLoopbackHost } from "../http.mjs";
 import { loadModels } from "../models.mjs";
 import { inspectStack, startStack, stopStack } from "../stack.mjs";
-import { resolveProject } from "./projects.mjs";
+import { projectState, updateRequired } from "./executor.mjs";
+import { projectForStatus, resolveProject } from "./projects.mjs";
 
 // Use literal quotes for names that PowerShell or sh would expand inside double quotes.
 function shellPath(path) {
@@ -22,7 +23,7 @@ function checkCancellation(ctx) {
   if (ctx.signal?.aborted) throw new AdcraftError("cancelled", "The operation was cancelled.");
 }
 
-async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listModels = false) {
+async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listModels = false, projectId) {
   const { status, api, web, prerequisites = [], missing = [], conflicts = [], note } = stack;
   ctx.reconnect?.();
   const data = { state: "needs_input", ...stack };
@@ -99,10 +100,27 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
         follow("adcraft_start", {}, "Start AdCraft.");
       }
   }
-  if (api && (listModels || status === "ready")) {
+  let selected;
+  if (api && listModels) {
+    const project = await projectForStatus(ctx, projectId);
+    selected = project && await projectState(ctx, project);
+    data.executor = selected?.generation_executor ?? null;
+    data.connection = selected?.connection ?? null;
+    data.abilities = selected?.connection?.session?.abilities ?? null;
+    if (project) {
+      data.project = project;
+      data.codex_supported = Boolean(selected);
+    }
+  }
+  if (selected?.generation_executor === "codex") {
+    data.models = [];
+    summary += selected.connection?.connected ? " Codex is connected." : " Waiting for Codex to take over.";
+    follow(selected.connection?.connected ? "adcraft_tasks" : "adcraft_takeover", { project_id: data.project.id },
+      "Check this session's abilities before working on Codex tasks.");
+  } else if (api && (listModels || status === "ready")) {
     try {
       const catalog = await readModels(ctx, api, listModels);
-      if (listModels) addModelList(data, catalog);
+      if (listModels) addModelList(data, catalog, mock);
       const warning = setupWarning(catalog, mock);
       if (warning) {
         data.warnings = [warning];
@@ -116,6 +134,7 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
       data.warnings = ["Could not read the model catalog. Check adcraft_status again in a moment."];
     }
   }
+  if (data.codex_supported === false) (data.warnings ??= []).push(updateRequired().message);
   if (sessionBound) {
     (data.warnings ??= []).push("AdCraft stops when this app closes. Keep this app open until AdCraft is ready.");
   } else if (ctx.mcp && data.started?.length && data.state !== "failed") {
@@ -144,8 +163,9 @@ async function readModels(ctx, origin, listModels) {
   return { defaults: settings.defaults, items: capabilities.items };
 }
 
-function addModelList(data, { defaults, items, textModels }) {
-  const usable = [...items, ...textModels].filter((model) => model.available === true);
+function addModelList(data, { defaults, items, textModels }, mock) {
+  const usable = [...items, ...textModels].filter((model) => model.available === true &&
+    (mock || (model.provider !== "fake" && !model.model_id.startsWith("fake:"))));
   data.models = usable.map(({ model_id, output_type, provider }) => ({
     model_ref: model_id, media: output_type, provider, available: true,
     default: defaults[output_type] === model_id,
@@ -170,15 +190,18 @@ function setupWarning({ defaults, items }, mock) {
   const issues = [];
   if (!mock && (!defaults.agent || defaults.agent.startsWith("fake:"))) issues.push("the director needs a real language model");
   if (missing.length) issues.push("no usable model is selected for " + list.format(missing));
-  if (placeholders.length) issues.push("test models produce only placeholders for " + list.format(placeholders));
+  if (placeholders.length) {
+    const reason = mock ? "test models produce only placeholders for " : "test placeholders cannot run here for ";
+    issues.push(reason + list.format(placeholders));
+  }
   if (!issues.length) return;
   const message = issues.length === 2 ? issues.join(", and ") : list.format(issues);
   return message[0].toUpperCase() + message.slice(1) + ". Enter a provider key in API Space and choose your default models.";
 }
 
-export async function status(ctx) {
+export async function status(ctx, { project_id } = {}) {
   checkCancellation(ctx);
-  return report(ctx, await inspectStack(ctx), true);
+  return report(ctx, await inspectStack(ctx), true, project_id);
 }
 
 export async function start(ctx, { folder, ...input } = {}) {

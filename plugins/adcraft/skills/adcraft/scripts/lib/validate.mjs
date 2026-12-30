@@ -31,7 +31,10 @@ function validateObject(schema, value, field) {
   }
   for (const [key, child] of Object.entries(properties)) {
     const path = `${field}.${key}`;
-    if (Object.hasOwn(value, key)) result[key] = validate(child, value[key], path);
+    // The wire examples include null for omitted optional fields of nested records.
+    if (field !== "arguments" && value[key] === null && !schema.required?.includes(key) && !Object.hasOwn(child, "default")) {
+      delete result[key];
+    } else if (Object.hasOwn(value, key)) result[key] = validate(child, value[key], path);
     else if (Object.hasOwn(child, "default")) result[key] = structuredClone(child.default);
     else if (schema.required?.includes(key)) invalid(path, "is required");
   }

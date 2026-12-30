@@ -3,9 +3,10 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { loadConfig, writeConfig } from "./config.mjs";
+import { endSessions } from "./codex-session.mjs";
 import { createSession, failure, success, VERSION } from "./context.mjs";
 import { AdcraftError } from "./errors.mjs";
-import { TOOLS } from "./tools.mjs";
+import { fieldHelp, invokeTool, TOOLS } from "./tools.mjs";
 import { validate } from "./validate.mjs";
 
 const kebab = (name) => name.replaceAll("_", "-");
@@ -87,10 +88,12 @@ function help(verb) {
     const notes = [];
     if (inputSchema.required.includes(name)) notes.push("required");
     if (field.type === "array") notes.push("repeatable");
+    if (type === "object") notes.push("JSON");
     if ("minimum" in field) notes.push(`${field.minimum} to ${field.maximum}`);
     if ("default" in field) notes.push(`default ${JSON.stringify(field.default)}`);
     lines.push(`  ${option}${notes.length ? " (" + notes.join(", ") + ")" : ""}`);
-    if (field.description) lines.push("    " + field.description);
+    const hint = fieldHelp(field) ?? field.description;
+    if (hint) lines.push("    " + hint);
   }
   return lines.join("\n");
 }
@@ -100,7 +103,15 @@ function parse(tool, argv) {
   const flags = new Map(Object.keys(inputSchema.properties).map((name) => [kebab(name), name]));
   const args = {};
   function assign(name, value) {
-    if (inputSchema.properties[name].type === "array") (args[name] ??= []).push(value);
+    const field = inputSchema.properties[name];
+    if (field.type === "object" || field.items?.type === "object") {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        usage(`Give --${kebab(name)} as valid JSON.`);
+      }
+    }
+    if (field.type === "array") args[name] = (args[name] ?? []).concat(value);
     else if (Object.hasOwn(args, name)) usage(`Give --${kebab(name)} only once.`);
     else args[name] = value;
   }
@@ -214,12 +225,17 @@ function cliText(text) {
     .replace(/\b(project_id|node_id|style_id|aspect_ratio|duration_seconds|with_sound|confirm_cost)\b/g, (name) => "--" + kebab(name));
 }
 
-function statusLines({ status, web, api, repo, services, models, providers_needing_keys, prerequisites, missing, log, started }) {
+function statusLines({ status, web, api, repo, services, models, providers_needing_keys, prerequisites, missing, log, started,
+  executor, connection, abilities, codex_supported }) {
   const output = [];
   if (repo) output.push("Folder   " + repo);
   if (web && status !== "ready") output.push("Web      " + web);
   if (api && api !== web) output.push("API      " + api);
   if (started?.length) output.push("Started  " + started.join(", "));
+  if (executor) output.push("Executor " + executor);
+  if (codex_supported === false) output.push("Update AdCraft to use Codex. 需要更新 AdCraft。");
+  if (connection) output.push("Codex    " + (connection.connected ? "connected" : "disconnected"));
+  if (abilities) output.push(...lines({ abilities }));
   if (status !== "ready") output.push(...lines({ services, prerequisites, missing, log }));
   if (models) {
     output.push(`Models   ${models.length} usable`);
@@ -237,7 +253,7 @@ function statusLines({ status, web, api, repo, services, models, providers_needi
 function followUp({ tool, arguments: args = {} }) {
   if (args.folder !== undefined) return;
   const verb = kebab(tool.slice("adcraft_".length));
-  if (!["wait", "canvas", "open", "status", "projects", "start"].includes(verb)) return;
+  if (!["wait", "canvas", "open", "status", "projects", "start", "tasks"].includes(verb)) return;
   const command = [verb];
   if (args.page) command.push(args.page);
   if (args.project_id) command.push("--project-id", args.project_id);
@@ -293,7 +309,8 @@ function describe({ summary, data = {} }, verb) {
     if (cost.billed_by.length) output.push("Billed by " + cost.billed_by.join(", "));
     if (state === "needs_confirmation") {
       const id = next[0]?.arguments?.cost_id;
-      output.push(`To approve any charges, repeat the command with --confirm-cost${id ? " --cost-id " + id : ""}.`);
+      const reason = cost.billed_by.length ? "approve any charges" : "confirm the mock run";
+      output.push(`To ${reason}, repeat the command with --confirm-cost${id ? " --cost-id " + id : ""}.`);
     }
   }
   for (const step of next) {
@@ -322,9 +339,7 @@ async function execute([verb, ...argv], signal, json) {
     console.error(printable(cliText(message)));
     lastUpdate = Date.now();
   };
-  const ctx = context({ signal, progress });
-  signal.throwIfAborted();
-  const result = await tool.run(ctx, args);
+  const result = await invokeTool(tool, args, context, { signal, progress });
   signal.throwIfAborted();
   await previewPaths(args, result);
   return result;
@@ -365,5 +380,6 @@ export async function runCli(argv) {
     return body.error.code === "invalid_arguments" ? 2 : 1;
   } finally {
     process.off("SIGINT", interrupt);
+    await endSessions();
   }
 }

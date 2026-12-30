@@ -225,9 +225,9 @@ async function discover(ctx) {
 
 export { discoverEndpoints as findEndpoints };
 
-export async function discoverEndpoints(ctx) {
+export async function discoverEndpoints(ctx, { includeMode = false } = {}) {
   const result = await discover(await target(ctx));
-  if (result?.api) return { web: result.web, api: result.api };
+  if (result?.api) return { web: result.web, api: result.api, ...(includeMode && { mock: result.mock }) };
   throw new AdcraftError("adcraft_unreachable", "AdCraft is not responding.", {
     hint: "Call adcraft_start, then repeat this call.", retryable: true,
   });

@@ -2,7 +2,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { access } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
+import { createServer as createHttpServer, request } from "node:http";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -132,27 +133,73 @@ function stop() {
   })();
 }
 
+// The plugin probes the page title and uses the API. No client bundle is needed for those checks.
+async function startProxy(port) {
+  const page = await readFile(join(root, "apps/web/index.html"));
+  const server = createHttpServer((req, res) => {
+    const route = req.url.split("?")[0];
+    if (["/", "/projects", "/assets", "/api-space", "/trash"].includes(route) || /^\/(?:workflow|logs)(?:\/[^/]+)?$/.test(route)) {
+      return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(page);
+    }
+    if (!req.url.startsWith("/api/")) return res.writeHead(404).end();
+    const upstream = request({
+      host, port, method: req.method, path: req.url,
+      headers: { ...req.headers, host: host + ":" + port },
+    }, (response) => {
+      res.writeHead(response.statusCode, response.headers);
+      response.on("error", () => res.destroy());
+      response.pipe(res);
+    });
+    upstream.on("error", () => {
+      if (!res.headersSent) res.writeHead(502).end();
+      else res.destroy();
+    });
+    res.on("close", () => upstream.destroy());
+    req.on("error", () => upstream.destroy());
+    req.pipe(upstream);
+  });
+  server.listen(port - 3000, host);
+  await once(server, "listening");
+  return {
+    close: () => new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    }),
+  };
+}
+
 async function start() {
   await assertCleanEnvironment(root);
-  await Promise.all([access(python), access(vite)]);
+  await access(python);
+  let webServer = "vite";
+  try {
+    await access(vite);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    webServer = "node:http";
+  }
   control.listen(socketPath);
   await once(control, "listening");
   const port = await startApi();
   const api = "http://" + host + ":" + port;
   const url = "http://" + host + ":" + (port - 3000);
-  process.env.BACKEND_ORIGIN = api;
-  const { createServer: createViteServer } = await import(pathToFileURL(vite));
-  web = await createViteServer({
-    configLoader: "runner",
-    envFile: false,
-    cacheDir: join(process.env.HOME, "vite"),
-    // Serve the real page, but don't build the client bundle for a health probe.
-    server: { host, port: port - 3000, strictPort: true, open: false, preTransformRequests: false },
-  });
-  await web.listen();
+  if (webServer === "node:http") {
+    web = await startProxy(port);
+  } else {
+    process.env.BACKEND_ORIGIN = api;
+    const { createServer: createViteServer } = await import(pathToFileURL(vite));
+    web = await createViteServer({
+      configLoader: "runner",
+      envFile: false,
+      cacheDir: join(process.env.HOME, "vite"),
+      // Serve the real page, but don't build the client bundle for a health probe.
+      server: { host, port: port - 3000, strictPort: true, open: false, preTransformRequests: false },
+    });
+    await web.listen();
+  }
   while (!closing && process.connected) {
     if (await healthy({ api, url }) && !closing && process.connected) {
-      info = { running: true, api, url, dir, data: process.env.MEDIA_DATA_DIR };
+      info = { running: true, api, url, dir, webServer, data: process.env.MEDIA_DATA_DIR };
       process.send(info);
       return;
     }

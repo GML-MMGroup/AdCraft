@@ -52,6 +52,7 @@ function setup(nodes = []) {
   const api = {
     origin: "http://localhost",
     async get(url) {
+      if (url === path + "/codex") throw new AdcraftError("http_404", "Not found", { status: 404 });
       if (url === "/api/v1/models") return { data: { items: records } };
       if (url === "/api/v1/model-defaults") return { data: { defaults } };
       if (url === "/api/v2/provider-models/capabilities") return { data: { items: models } };

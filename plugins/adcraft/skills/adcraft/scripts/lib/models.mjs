@@ -18,8 +18,12 @@ export async function loadModels(ctx) {
   }
 
   // The inclusive capability list explains missing keys, but skips the server's adapter conformance filter.
+  const testOnly = (provider, id) => api.mock === false && (provider === "fake" || id?.startsWith("fake:"));
   const runnable = new Map(catalog.items.map((record) => [record.model_ref, record]));
   const items = capabilities.items.map((item) => {
+    if (testOnly(item.provider, item.model_id)) {
+      return { ...item, available: false, unavailable_reason: "mock_mode_required" };
+    }
     const record = runnable.get(item.model_id);
     if (item.available && !record) {
       return { ...item, available: false, unavailable_reason: "model_conformance_required" };
@@ -35,7 +39,7 @@ export async function loadModels(ctx) {
     model_id: record.model_ref,
     provider: record.provider_id,
     output_type: "text",
-    available: true,
+    available: !testOnly(record.provider_id, record.model_ref),
     agent_compatible: record.capability_metadata?.agent_compatible === true,
   }));
   return { defaults: settings.defaults, modes: settings.modes, items, textModels };
@@ -68,6 +72,9 @@ export async function resolveModel(ctx, { media, model, duration_seconds }, cata
     throw modelError("model_capability_mismatch", `${ref} cannot generate ${media}.`, choices);
   }
   if (!selected.available) {
+    if (selected.unavailable_reason === "mock_mode_required") {
+      throw modelError("model_unavailable", "Test models can run only in mock mode.", choices);
+    }
     const reason = selected.unavailable_reason === "provider_credentials_missing"
       ? "needs a provider API key" : "is unavailable";
     throw modelError("model_unavailable", `${ref} ${reason}.`, choices);

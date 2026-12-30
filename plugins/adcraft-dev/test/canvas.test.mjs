@@ -35,6 +35,7 @@ function fixture(nodes = [], runtime = {}) {
     origin: endpoints.web,
     timeline: { items: [] },
     async get(url, options) {
+      if (url === path + "/codex") throw new AdcraftError("http_404", "Not found", { status: 404 });
       calls.push(url);
       if (url === "/api/v2/projects/proj_demo") return { data: { ...project, project_id: project.id } };
       if (url === path) return { data: workflow };

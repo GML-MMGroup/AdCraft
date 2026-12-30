@@ -117,7 +117,7 @@ async function findStyle(ctx, api, id) {
   });
 }
 
-async function remember(ctx, api, project) {
+export async function remember(ctx, api, project) {
   if (ctx.session.project?.id !== project.id) ctx.session.lastNodeIds = [];
   ctx.session.project = project;
   // History only serves a later project_id "last". A failure here must not hide a project that exists.
@@ -137,6 +137,14 @@ async function findProject(ctx, api, id, explicit) {
   throw new AdcraftError("project_not_found", "That project could not be found. It may have been deleted.", {
     hint: "Use adcraft_projects to choose an existing project.",
   });
+}
+
+// Status must not change the conversation's project or another process's last project.
+export async function projectForStatus(ctx, projectId) {
+  if (!projectId) return ctx.session?.project ?? null;
+  const api = await ctx.getApi();
+  if (projectId === "last") return await ctx.state.project(api.origin) ?? ctx.session?.project ?? null;
+  return findProject(ctx, api, projectId, true);
 }
 
 export async function resolveProject(ctx, projectId, { create } = {}) {

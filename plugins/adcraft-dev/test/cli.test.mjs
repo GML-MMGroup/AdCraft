@@ -84,6 +84,16 @@ test("help covers the tool inventory, flags, version and exit codes", async (t) 
   assert.match(json("--version").summary, /^\d+\.\d+\.\d+$/);
 });
 
+test("plan accepts repeated JSON items or an array and rejects malformed input without echoing it", async t => {
+  const { run, json } = await cli(t);
+  const items = ["一", "二"].map((title, i) => ({ title, item_key: "shot-" + i, purpose: "note", text: title }));
+  assert.deepEqual(json("plan", "--items", JSON.stringify(items)).args.items, items);
+  assert.deepEqual(json("plan", ...items.flatMap(item => ["--items", JSON.stringify(item)])).args.items, items);
+  const bad = run("plan", "--items", "{private-text", "--json");
+  assert.equal(bad.status, 2);
+  assert.doesNotMatch(bad.stdout, /private-text/);
+});
+
 test("mcp --help exits with stdin still open", async (t) => {
   const { start } = await cli(t, { mock: false });
   const child = start("mcp", "--help");
