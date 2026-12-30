@@ -11,7 +11,7 @@ import incomplete from "../codex/fixtures/film.incomplete.json";
 import { EditingNodeSurface } from "../canvas/EditingNodeSurface.tsx";
 import { FilmExportLabel } from "./FilmStatus.tsx";
 import { FilmChecksContext, useFilmChecks } from "./useFilmChecks.ts";
-import { isFinalFilm } from "./filmMessages.ts";
+import { filmProblems, isFinalFilm } from "./filmMessages.ts";
 
 const node = { workflow_id: final.workflow_id, node_id: final.editing_node_id, node_type: "editing" } as CanvasNodeV2;
 const workflow = { workflow_id: node.workflow_id, nodes: [node], revision: 2 } as AgentCanvasWorkflowV2;
@@ -71,6 +71,16 @@ describe("Editing in a Codex project", () => {
     expect(isFinalFilm({ ...completed, export: { ...final.export, seconds: 30 + 1 / 24 } })).toBe(true);
     expect(isFinalFilm({ ...completed, export: { ...final.export, seconds: 30.1 } })).toBe(false);
     expect(isFinalFilm({ ...completed, shots: [{ ...completed.shots[0], clip_method: "local_composition" }] })).toBe(false);
+  });
+
+  it("tells a missing voice from a voice that must be part of the mixed track", () => {
+    const issue = { code: "voice_missing", shot_number: null, message: "Voice." };
+    const said = (severity: "blocking" | "notice", zh: boolean) =>
+      filmProblems({ ...completed, problems: [{ ...issue, severity }] }, zh).join();
+    expect(said("blocking", true)).toContain("旁白还没有放进成片");
+    expect(said("notice", true)).toContain("确认旁白已经混进去");
+    expect(said("blocking", false)).toContain("not in the film yet");
+    expect(said("notice", false)).toContain("mixed into it");
   });
 
   it("rechecks a replaced clip even if only the node has advanced, ignoring layout changes", async () => {

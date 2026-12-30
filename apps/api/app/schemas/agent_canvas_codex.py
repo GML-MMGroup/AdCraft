@@ -704,6 +704,7 @@ FilmProblemCodeV1 = Literal[
     "timeline_gap",
     "timeline_length_wrong",
     "music_missing",
+    "voice_missing",
     "sound_missing",
     "clip_is_local_composition",
     "export_missing",

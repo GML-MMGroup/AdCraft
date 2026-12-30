@@ -154,7 +154,7 @@ const filmShot = record("shot", {
 export type FilmProblemCodeV1 =
   | "no_shots" | "clip_missing" | "clip_not_ready" | "clip_too_short" | "clip_not_on_timeline"
   | "clip_length_wrong" | "clip_order_wrong" | "timeline_gap" | "timeline_length_wrong"
-  | "music_missing" | "sound_missing" | "clip_is_local_composition"
+  | "music_missing" | "voice_missing" | "sound_missing" | "clip_is_local_composition"
   | "export_missing" | "export_outdated" | "export_length_wrong";
 
 const filmProblem = record("filmProblem", {

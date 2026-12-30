@@ -11,6 +11,10 @@ const problems: Record<FilmProblemCodeV1, [string, string]> = {
   timeline_gap: ["时间线上有空隙，请把片段接起来。", "Close the gap between clips on the timeline."],
   timeline_length_wrong: ["时间线总时长与计划不符。", "The timeline length differs from the plan."],
   music_missing: ["计划中的音乐还没有放好。", "The planned music still needs to be added."],
+  voice_missing: [
+    "计划中的旁白还没有放进成片。时间线只有一条声音轨，有音乐时要先把两者混成一个文件。",
+    "The planned voice is not in the film yet. The timeline has one sound track, so mix voice and music into one file.",
+  ],
   sound_missing: ["缺少声音，请补上音轨。", "Sound is missing. Add an audio track."],
   clip_is_local_composition: ["本地合成的片段只供预览，请换成完成的视频。", "This local composition is for preview. Replace it with a finished clip."],
   export_missing: ["还没有导出视频。", "The video has not been exported yet."],
@@ -33,6 +37,10 @@ export function filmProblems(film: FilmCheckV1, zh: boolean): string[] {
     if (code === "sound_missing" && severity === "notice") {
       return prefix + (zh ? "这支视频没有声音。" : "This film has no sound.");
     }
+    if (code === "voice_missing" && severity === "notice") {
+      return prefix + (zh ? "时间线只有一条声音轨，请确认旁白已经混进去。"
+        : "The timeline has one sound track. Make sure that the voice is mixed into it.");
+    }
     return prefix + (knownProblem(code)
       ? problems[code][zh ? 0 : 1]
       : (zh ? "请检查这段剪辑。" : "Check this edit. ") + message);
@@ -42,7 +50,7 @@ export function filmProblems(film: FilmCheckV1, zh: boolean): string[] {
       messages.push(shot(number) + " · " + problems.clip_missing[zh ? 0 : 1]);
     }
   }
-  if (film.sound.music_node_id && !film.sound.music_on_timeline && !film.problems.some(item => item.code === "music_missing")) {
+  if (film.sound.music_node_id && !film.sound.music_on_timeline && !film.problems.some(item => ["music_missing", "voice_missing"].includes(item.code))) {
     messages.push(problems.music_missing[zh ? 0 : 1]);
   }
   return messages;
