@@ -1,0 +1,415 @@
+"""Plan-to-film integration through HTTP with S1's offline session and real FFmpeg files."""
+
+from uuid import uuid4
+
+import pytest
+
+from test_codex_acceptance import clip, item, make, ok, refused
+from test_codex_tasks_helpers import AGENT, SESSION, canvas as canvas, report
+
+
+pytestmark = [pytest.mark.integration, pytest.mark.media, pytest.mark.slow]
+
+
+def _get(canvas, suffix=""):
+    return ok(canvas.client.get(canvas.url + suffix))
+
+
+def _plan(canvas, *items, **options):
+    return ok(
+        canvas.client.post(
+            canvas.url + "/codex/plan",
+            json={"items": items, "request_key": uuid4().hex, **options},
+        )
+    )
+
+
+def _ids(result):
+    return {row["item_key"]: row["node_id"] for row in result["items"]}
+
+
+def _run(canvas, *nodes):
+    revision = canvas.client.get(canvas.url).headers["etag"]
+    accepted = ok(
+        canvas.client.post(
+            canvas.url + "/runs",
+            headers={"If-Match": revision, "Idempotency-Key": uuid4().hex},
+            json={"scope": "selected_nodes", "node_ids": nodes, "source_action": "node_run"},
+        )
+    )
+    assert not accepted["skipped"], accepted
+
+
+def _claim(canvas, node):
+    task = next(task for task in canvas.tasks() if task["node_id"] == node)
+    return canvas.claim(task)
+
+
+def _submit(canvas, claim, path):
+    result = ok(
+        canvas.submit(
+            claim,
+            path.read_bytes(),
+            execution={
+                "agent": AGENT,
+                "method": "native_tool",
+                "tool": "FFmpeg",
+                "model": "offline fixture",
+            },
+            review_note="Checked the numbered shot.",
+        )
+    )
+    assert result["task"]["status"] == "succeeded", result
+    return result["task"]["result"]
+
+
+def _versions(canvas, node):
+    return _get(canvas, f"/nodes/{node}/versions")["versions"]
+
+
+def _export(canvas, editor):
+    manifest = _get(canvas, f"/nodes/{editor}")["structured_content"]["manifest"]
+    job = ok(
+        canvas.client.post(
+            f"{canvas.url}/nodes/{editor}/export",
+            headers={"Idempotency-Key": uuid4().hex},
+            json={"expected_manifest_revision": manifest["manifest_revision"]},
+        )
+    )
+    assert not job["skipped_inputs"]
+    film = _get(canvas, "/film")
+    assert film["state"] == "final", film["problems"]
+    assert film["export"]["export_id"] == job["export_id"]
+    return film
+
+
+def _keyframe(number):
+    return item(f"frame{number}", "keyframe", "script", shot={"number": number, "seconds": 1})
+
+
+def test_project_routes_publish_models_and_map_bad_plans(canvas):
+    paths = ok(canvas.client.get("/openapi.json"))["paths"]
+    for method, suffix, model in (
+        ("get", "/codex/brief", "CodexProjectBriefV1"),
+        ("post", "/codex/plan", "CodexPlanResultV1"),
+        ("get", "/nodes/{node_id}/versions", "NodeVersionListV1"),
+        ("post", "/nodes/{node_id}/versions/{version_id}/restore", "NodeVersionRestoreResultV1"),
+        ("get", "/film", "FilmCheckV1"),
+        ("post", "/film/assemble", "FilmAssembleResultV1"),
+    ):
+        operation = paths["/api/v2/workflows/{workflow_id}" + suffix][method]
+        response = operation["responses"]["200"]["content"]["application/json"]
+        assert response["schema"]["$ref"] == f"#/components/schemas/{model}"
+    invalid = {"request_key": "bad", "items": [clip(), clip()]}
+    refused(canvas.client.post(canvas.url + "/codex/plan", json=invalid), "codex_plan_invalid", 422)
+    assert not _get(canvas)["nodes"]
+
+
+def test_real_assignments_track_only_the_replaced_keyframe_and_clip(canvas, tmp_path):
+    ids = _ids(
+        _plan(
+            canvas,
+            item("script", "script", text="Two bottles in a row."),
+            _keyframe(1),
+            _keyframe(2),
+            clip(1, 1, "frame1"),
+            clip(2, 1, "frame2"),
+            item("music", "music", seconds=2),
+            item("film", "film", "clip1", "clip2", "music"),
+            target_seconds=2,
+            aspect_ratio="16:9",
+        )
+    )
+    _run(canvas, *(ids[key] for key in ("frame1", "frame2", "clip1", "clip2", "music")))
+    frames = {}
+    clips = {}
+    for n in (1, 2):
+        claim = _claim(canvas, ids[f"frame{n}"])
+        assert claim["task"]["brief"]["inputs"][0]["text"] == "Two bottles in a row."
+        frames[n] = _submit(canvas, claim, make(tmp_path / f"{n}.png", n))
+        claim = _claim(canvas, ids[f"clip{n}"])
+        assert claim["task"]["brief"]["inputs"][0]["version_id"] == frames[n]["version_id"]
+        clips[n] = _submit(canvas, claim, make(tmp_path / f"{n}.mp4", n, seconds=1))
+    music = _claim(canvas, ids["music"])
+    assert music["task"]["brief"]["output"]["duration_seconds"] == 2
+    _submit(canvas, music, make(tmp_path / "music.wav", seconds=2))
+    assert canvas.tasks() == []
+    brief = _get(canvas, "/codex/brief")
+    assert brief["plan"] == {"exists": True, "shot_count": 2, "planned_seconds": 2, "item_count": 7}
+    assert all(n["has_result"] for n in brief["nodes"] if n["item_key"] != "film")
+    (version,) = _versions(canvas, ids["clip2"])
+    assert version["version_id"] == clips[2]["version_id"]
+    assert version["execution"] == clips[2]["execution"]
+    assert version["execution"]["agent"]["label"] == AGENT["label"]
+    assert version["execution"]["tool"] == "FFmpeg"
+    assert version["execution"]["model"] == "offline fixture"
+    assert version["review_note"] == "Checked the numbered shot."
+    assert version["inputs"] == [
+        {
+            "title": "frame2",
+            "asset_id": frames[2]["asset_id"],
+            "version_id": frames[2]["version_id"],
+        }
+    ]
+    assert _get(canvas, "/film")["state"] == "incomplete"
+    assembly = ok(canvas.client.post(canvas.url + "/film/assemble", json={}))
+    assert assembly["film"]["state"] == "ready_to_export"
+    first = _export(canvas, ids["film"])
+
+    _run(canvas, ids["frame2"])
+    new_frame = _submit(
+        canvas, _claim(canvas, ids["frame2"]), make(tmp_path / "redo.png", 2, variant=1)
+    )
+    stale = _get(canvas, "/film")
+    assert stale["state"] == "preview"
+    (problem,) = stale["problems"]
+    assert problem["severity"] == "blocking" and problem["shot_number"] == 2
+    assert "outdated" in problem["message"]
+    assert stale["shots"][0] == first["shots"][0]
+    _run(canvas, ids["clip2"])
+    claim = _claim(canvas, ids["clip2"])
+    assert claim["task"]["brief"]["inputs"][0]["version_id"] == new_frame["version_id"]
+    redo = _submit(canvas, claim, make(tmp_path / "redo.mp4", 2, seconds=1, variant=1))
+    refreshed = _get(canvas, "/film")
+    assert [p["code"] for p in refreshed["problems"]] == ["export_outdated"]
+    assert refreshed["shots"][1]["clip_version_id"] == redo["version_id"]
+    assert refreshed["shots"][1]["timeline_start_seconds"] == 1
+    assert not ok(canvas.client.post(canvas.url + "/film/assemble", json={}))["changed"]
+    _export(canvas, ids["film"])
+
+    restored = ok(
+        canvas.client.post(
+            f"{canvas.url}/nodes/{ids['frame2']}/versions/{frames[2]['version_id']}/restore",
+            json={"expected_current_version_id": new_frame["version_id"]},
+        )
+    )["versions"]["versions"][0]
+    assert restored["restored_from_version_id"] == frames[2]["version_id"]
+    _run(canvas, ids["clip2"])
+    claim = _claim(canvas, ids["clip2"])
+    source = claim["task"]["brief"]["inputs"][0]
+    assert source["version_id"] == restored["version_id"]
+    assert canvas.client.get(source["content_url"]).content == (tmp_path / "2.png").read_bytes()
+    _submit(canvas, claim, tmp_path / "2.mp4")
+    _run(canvas, ids["frame2"])
+    late = _claim(canvas, ids["frame2"])
+    history = ok(
+        canvas.client.post(
+            f"{canvas.url}/nodes/{ids['frame2']}/versions/{new_frame['version_id']}/restore",
+            json={"expected_current_version_id": restored["version_id"]},
+        )
+    )["versions"]["versions"]
+    refused(canvas.submit(late, (tmp_path / "1.png").read_bytes()), "node_version_changed")
+    assert _versions(canvas, ids["frame2"]) == history
+    assert (
+        _get(canvas, f"/nodes/{ids['frame2']}")["output_asset_version_id"]
+        == history[0]["version_id"]
+    )
+    assert _get(canvas, "/outside-calls")["sent_count"] == 0
+
+
+def test_edited_plan_refreshes_waiting_assignment_but_keeps_claim_frozen(canvas, tmp_path):
+    def shot(prompt, length):
+        return dict(clip(1, length), prompt=prompt)
+
+    node = _ids(_plan(canvas, shot("First", 1)))["clip1"]
+    _run(canvas, node)
+    (waiting,) = canvas.tasks()
+    assert waiting["brief"]["output"]["duration_seconds"] == 1
+    _plan(canvas, shot("Changed before claim", 2))
+    claimed = canvas.claim(waiting)
+    brief = claimed["task"]["brief"]
+    assert brief["request"] == "Changed before claim"
+    assert brief["output"]["duration_seconds"] == brief["shot"]["seconds"] == 2
+    _plan(canvas, shot("Changed after claim", 3))
+    assert canvas.client.get(canvas.path(waiting)).json()["brief"] == brief
+    _submit(canvas, claimed, make(tmp_path / "frozen.mp4", seconds=2))
+    (old,) = _versions(canvas, node)
+    assert old["prompt"] == brief["request"]
+    assert old["media"]["duration_seconds"] == pytest.approx(2)
+    _run(canvas, node)
+    next_claim = _claim(canvas, node)
+    next_brief = next_claim["task"]["brief"]
+    assert next_brief["request"] == "Changed after claim"
+    assert next_brief["output"]["duration_seconds"] == 3
+    assert next_brief["previous_result"]["version_id"] == old["version_id"]
+    _submit(canvas, next_claim, make(tmp_path / "new.mp4", seconds=3))
+    assert [v["prompt"] for v in _versions(canvas, node)] == [
+        "Changed after claim",
+        "Changed before claim",
+    ]
+
+
+def test_script_replacement_reaches_claim_and_blocked_video_preserves_other_work(canvas, tmp_path):
+    script = item("script", "script", text="Original copy.")
+    ids = _ids(_plan(canvas, script, _keyframe(1), clip(1, 1, "frame1")))
+    (original,) = _versions(canvas, ids["script"])
+    replaced = _plan(canvas, dict(script, text="New closing line."), replace_finished=True)
+    assert replaced["items"][0]["action"] == "updated"
+    current, earlier = _versions(canvas, ids["script"])
+    assert earlier["version_id"] == original["version_id"]
+    assert earlier["text"] == "Original copy." and current["text"] == "New closing line."
+    _run(canvas, ids["frame1"])
+    claim = _claim(canvas, ids["frame1"])
+    (source,) = claim["task"]["brief"]["inputs"]
+    assert source["text"] == current["text"]
+    assert source["version_id"] == current["version_id"]
+    _submit(canvas, claim, make(tmp_path / "frame.png"))
+    before = _get(canvas)
+    ok(
+        canvas.client.post(
+            "/api/v2/codex/sessions",
+            json=report(video={"state": "unavailable", "reason": "No video tool."}),
+        )
+    )
+    _run(canvas, ids["clip1"])
+    (task,) = canvas.tasks()
+    rejected = canvas.client.post(
+        canvas.path(task) + "/claim", json={"session_id": SESSION, "agent": AGENT}
+    )
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "codex_ability_missing"
+    film = _get(canvas, "/film")
+    assert film["state"] == "incomplete" and film["missing_shot_numbers"] == [1]
+    assert film["shots"][0]["clip_state"] == "blocked"
+    after = _get(canvas)
+    assert before["bindings"] == after["bindings"]
+    for snapshot in (before, after):
+        snapshot["nodes"] = [n for n in snapshot["nodes"] if n["node_id"] != ids["clip1"]]
+    assert before["nodes"] == after["nodes"]
+    assert before["assets"] == after["assets"]
+    assert _get(canvas, "/outside-calls")["sent_count"] == 0
+
+
+def _read_film(canvas):
+    film = _get(canvas, "/film")
+    assert _get(canvas, "/film") == film
+    assert len(film["shots"]) == 6 and film["sound"]["music_ready"]
+    return film
+
+
+def test_partial_plan_keeps_six_finished_shots_and_their_timeline(canvas, tmp_path):
+    shots = [clip(n, 1, "script") for n in range(1, 7)]
+    sources = [shot["item_key"] for shot in shots] + ["music"]
+    ids = _ids(
+        _plan(
+            canvas,
+            item("script", "script", text="Six numbered bottles."),
+            *shots,
+            item("music", "music", seconds=6),
+            item("film", "film", *sources),
+            target_seconds=6,
+        )
+    )
+    _run(canvas, *(ids[key] for key in sources))
+    for n in range(1, 7):
+        claim = _claim(canvas, ids[f"clip{n}"])
+        _submit(canvas, claim, make(tmp_path / f"{n}.mp4", n, seconds=1))
+    _submit(canvas, _claim(canvas, ids["music"]), make(tmp_path / "music.wav", seconds=6))
+    assert _read_film(canvas)["state"] == "incomplete"
+    assembled = ok(canvas.client.post(canvas.url + "/film/assemble", json={}))
+    assert assembled["film"]["state"] == "ready_to_export"
+    assert _read_film(canvas) == assembled["film"]
+    before = _get(canvas)
+    changed = dict(shots[2], prompt="A revised request for shot three.")
+    kept = _plan(canvas, changed)
+    assert kept["items"][0]["action"] == "kept_finished"
+    assert _get(canvas) == before
+    edited = _plan(canvas, changed, replace_finished=True)
+    assert edited["items"] == [{"action": "updated", "item_key": "clip3", "node_id": ids["clip3"]}]
+    after = _get(canvas)
+    assert before["bindings"] == after["bindings"]
+    assert before["assets"] == after["assets"]
+    previous = {node["node_id"]: node for node in before["nodes"]}
+    current = {node["node_id"]: node for node in after["nodes"]}
+    old, new = previous.pop(ids["clip3"]), current.pop(ids["clip3"])
+    assert previous == current
+    assert new["generation_prompt"] == changed["prompt"]
+    for key in ("output_asset_id", "output_asset_version_id"):
+        assert old[key] == new[key] and new[key]
+    again = _plan(canvas, changed)
+    assert again["items"][0]["action"] == "unchanged"
+    assert again["workflow_revision"] == edited["workflow_revision"]
+    assert _get(canvas) == after
+    same = ok(canvas.client.post(canvas.url + "/film/assemble", json={}))
+    assert not same["changed"] and same["film"] == assembled["film"]
+    assert _get(canvas, "/outside-calls")["sent_count"] == 0
+
+
+def test_muted_native_audio_respects_confirmed_requirements_and_shot_request(canvas, tmp_path):
+    ids = _ids(_plan(canvas, clip(1, 1), item("film", "film", "clip1")))
+    _run(canvas, ids["clip1"])
+    claim = _claim(canvas, ids["clip1"])
+    _submit(canvas, claim, make(tmp_path / "sound.mp4", seconds=1, audio=True))
+    film = ok(canvas.client.post(canvas.url + "/film/assemble", json={}))["film"]
+    assert film["sound"]["shots_with_sound"] == [1]
+    editor = f"/nodes/{ids['film']}"
+    manifest = _get(canvas, editor)["structured_content"]["manifest"]
+    manifest["video_entries"][0]["volume"] = 0
+    ok(
+        canvas.client.patch(
+            canvas.url + editor,
+            json={"structured_content": {"manifest": manifest}},
+            headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
+        )
+    )
+    path = canvas.url + "/requirements"
+    for mode in ("full", "bgm_only", "none"):
+        control = {"control": "audio_mode", "value": mode, "source_text": mode}
+        ok(
+            canvas.client.patch(
+                path,
+                json={"controls_to_set": [control]},
+                headers={
+                    "If-Match": canvas.client.get(path).headers["etag"],
+                    "Idempotency-Key": uuid4().hex,
+                },
+            )
+        )
+        film = _get(canvas, "/film")
+        assert film["sound"]["silent"]
+        assert film["state"] == ("ready_to_export" if mode == "none" else "incomplete")
+        (warning,) = [p for p in film["problems"] if p["code"] == "sound_missing"]
+        assert warning["severity"] == ("notice" if mode == "none" else "blocking")
+
+    _plan(canvas, clip(1, 1, audio=True), replace_finished=True)
+    film = _get(canvas, "/film")
+    assert film["state"] == "incomplete"
+    assert any(
+        p["code"] == "sound_missing" and p["severity"] == "blocking" and p["shot_number"] == 1
+        for p in film["problems"]
+    )
+
+
+def test_automatic_editor_tracks_a_real_redo_beyond_twenty_bindings(canvas, tmp_path):
+    shots = [clip(n, 1) for n in range(1, 23)]
+    ids = _ids(_plan(canvas, *shots, target_seconds=22, aspect_ratio="16:9"))
+    _plan(canvas, dict(shots[-1], title="Last bottle"))
+    _run(canvas, *ids.values())
+    media = make(tmp_path / "take.mp4", seconds=1)
+    results = {
+        task["node_id"]: _submit(canvas, canvas.claim(task), media) for task in canvas.tasks()
+    }
+    assert len(results) == 22
+    film = ok(canvas.client.post(canvas.url + "/film/assemble", json={}))["film"]
+    assert film["state"] == "ready_to_export"
+    assert film["target_seconds"] == film["timeline_seconds"] == len(film["shots"]) == 22
+    brief = _get(canvas, "/codex/brief")
+    assert brief["target_seconds"] == 22 and brief["aspect_ratio"] == "16:9"
+    editor = f"/nodes/{film['editing_node_id']}"
+    content = _get(canvas, editor)["structured_content"]
+    entries = content["manifest"]["video_entries"]
+    assert len(entries) == 22 and len(_get(canvas)["bindings"]) == 20
+    last = ids["clip22"]
+    assert entries[-1]["asset_id"] == results[last]["asset_id"]
+    _run(canvas, last)
+    revised = _submit(canvas, _claim(canvas, last), make(tmp_path / "new.mp4", 2, seconds=1))
+    assert revised["asset_id"] == entries[-1]["asset_id"]
+    assert revised["version_id"] != results[last]["version_id"]
+    after = _get(canvas, "/film")
+    assert after["state"] == "ready_to_export"
+    assert after["shots"][-1]["clip_version_id"] == revised["version_id"]
+    assert after["shots"][-1]["timeline_start_seconds"] == 21
+    current = _get(canvas, editor)["structured_content"]
+    assert current["manifest"] == content["manifest"]
+    assert current["preview"]["clips"][-1]["asset_id"] == revised["asset_id"]
+    assert not ok(canvas.client.post(canvas.url + "/film/assemble", json={}))["changed"]

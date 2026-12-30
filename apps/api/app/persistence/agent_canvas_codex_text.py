@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 import json
-from uuid import uuid4
 
-from sqlalchemy import Connection, RowMapping, func, insert, select
+from sqlalchemy import Connection, RowMapping, func, insert, select, tuple_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.persistence.agent_canvas_codex_tasks import digest
@@ -19,22 +19,132 @@ from app.persistence.models import (
 from app.schemas.agent_canvas_codex import CodexTaskV1
 
 
+def latest_text_versions(connection: Connection, node_ids: Sequence[str]) -> dict[str, RowMapping]:
+    """Read the newest immutable version for each requested editor in one query."""
+    if not node_ids:
+        return {}
+    latest = (
+        select(TextVersion.node_id, func.max(TextVersion.version_no))
+        .where(TextVersion.node_id.in_(node_ids))
+        .group_by(TextVersion.node_id)
+    )
+    rows = connection.execute(
+        select(TextVersion).where(tuple_(TextVersion.node_id, TextVersion.version_no).in_(latest))
+    ).mappings()
+    return {row["node_id"]: row for row in rows}
+
+
 def latest_text_version(connection: Connection, node_id: str) -> RowMapping | None:
-    return (
-        connection.execute(
-            select(TextVersion)
-            .where(TextVersion.node_id == node_id)
-            .order_by(TextVersion.version_no.desc())
-            .limit(1)
+    return latest_text_versions(connection, [node_id]).get(node_id)
+
+
+def _version_values(node_id: str, content: Mapping[str, object], number: int) -> dict:
+    # A read-only projection of an edit must keep the same ID when the next writer saves it.
+    checksum = digest(content)
+    identity = digest((node_id, number, checksum))[:32]
+    return {
+        "node_id": node_id,
+        "version_no": number,
+        "text_version_id": f"txt_{identity}",
+        "content_json": json.dumps(content, sort_keys=True, separators=(",", ":")),
+        "content_digest": checksum,
+    }
+
+
+def pending_text_version(
+    node_id: str, content: Mapping[str, object], latest: RowMapping | None
+) -> dict | None:
+    """Return the unsaved edit without making the read itself a publication."""
+    text = content.get("content")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if latest and json.loads(latest["content_json"]) == content:
+        return None
+    return _version_values(node_id, content, latest["version_no"] + 1 if latest else 1)
+
+
+def save_text_version(
+    connection: Connection,
+    workflow_id: str,
+    node_id: str,
+    content: Mapping[str, object],
+    now: str,
+    *,
+    origin: str = "user",
+) -> int:
+    """Preserve a manual edit once and return the resulting history length."""
+    latest = latest_text_version(connection, node_id)
+    pending = pending_text_version(node_id, content, latest)
+    if not pending:
+        return latest["version_no"] if latest else 0
+    connection.execute(
+        insert(TextVersion).values(
+            **pending, workflow_id=workflow_id, origin=origin, created_at=now
         )
-        .mappings()
-        .first()
+    )
+    return pending["version_no"]
+
+
+def put_document(
+    connection: Connection,
+    workflow_id: str,
+    node_id: str,
+    kind: str,
+    content: Mapping[str, object],
+    revision: int,
+    now: str,
+) -> None:
+    """Publish the editable document before releasing any downstream member."""
+    values = {
+        "document_kind": kind,
+        "content_json": json.dumps(content, sort_keys=True, separators=(",", ":")),
+        "content_hash": digest(content),
+        "node_revision": revision,
+        "updated_at": now,
+    }
+    connection.execute(
+        sqlite_insert(AgentCanvasDocumentRow)
+        .values(workflow_id=workflow_id, node_id=node_id, created_at=now, **values)
+        .on_conflict_do_update(index_elements=[AgentCanvasDocumentRow.node_id], set_=values)
     )
 
 
-def require_current_text(
-    connection: Connection, task: CodexTaskV1, node: RowMapping
-) -> RowMapping | None:
+def append_text_version(
+    connection: Connection,
+    node: RowMapping,
+    content: Mapping[str, object],
+    now: str,
+    *,
+    origin: str,
+    task_id: str | None,
+    detail: dict,
+    revision: int,
+) -> tuple[str, int]:
+    """Submissions and restores each create a new version even if the bytes are identical."""
+    workflow_id, node_id = node["workflow_id"], node["node_id"]
+    previous_number = save_text_version(
+        connection,
+        workflow_id,
+        node_id,
+        json.loads(node["structured_content_json"]),
+        node["updated_at"],
+    )
+    values = _version_values(node_id, content, previous_number + 1)
+    connection.execute(
+        insert(TextVersion).values(
+            **values,
+            workflow_id=workflow_id,
+            origin=origin,
+            task_id=task_id,
+            detail_json=json.dumps(detail),
+            created_at=now,
+        )
+    )
+    put_document(connection, workflow_id, node_id, node["node_type"], content, revision, now)
+    return values["text_version_id"], values["version_no"]
+
+
+def require_current_text(connection: Connection, task: CodexTaskV1, node: RowMapping) -> None:
     """An author may have edited the document or restored another version after claim."""
 
     assert task.brief is not None
@@ -53,7 +163,6 @@ def require_current_text(
         raise V2PersistenceError(
             "node_version_changed", "The editable text changed during the assignment."
         )
-    return latest
 
 
 def publish_text(
@@ -65,71 +174,23 @@ def publish_text(
 ) -> tuple[str, int]:
     """Called only by the fenced success commit, after the logical result replay check."""
 
-    latest = require_current_text(connection, task, node)
-    number = latest["version_no"] if latest else 0
-    previous = json.loads(node["structured_content_json"])
-    # A manual edit since the last publication must also remain restorable.
-    if str(previous.get("content") or "").strip() and (
-        latest is None or json.loads(latest["content_json"]) != previous
-    ):
-        number += 1
-        connection.execute(
-            insert(TextVersion).values(
-                text_version_id=f"txt_{uuid4().hex}",
-                workflow_id=task.workflow_id,
-                node_id=task.node_id,
-                version_no=number,
-                content_json=node["structured_content_json"],
-                content_digest=digest(previous),
-                origin="user",
-                created_at=node["updated_at"],
-            )
-        )
-    version_id = f"txt_{uuid4().hex}"
-    number += 1
-    encoded = json.dumps(content, sort_keys=True, separators=(",", ":"))
-    checksum = digest(content)
-    timestamp = now.isoformat()
-    connection.execute(
-        insert(TextVersion).values(
-            text_version_id=version_id,
-            workflow_id=task.workflow_id,
-            node_id=task.node_id,
-            version_no=number,
-            content_json=encoded,
-            content_digest=checksum,
-            origin="codex",
-            task_id=task.task_id,
-            detail_json=json.dumps(
-                {
-                    "prompt": task.brief.request if task.brief else None,
-                    "execution": task.result.execution.model_dump(mode="json")
-                    if task.result
-                    else None,
-                    "review_note": task.result.review_note if task.result else None,
-                    "inputs": [
-                        item.model_dump(include={"asset_id", "version_id", "title"})
-                        for item in task.brief.inputs
-                    ]
-                    if task.brief
-                    else [],
-                }
-            ),
-            created_at=timestamp,
-        )
+    require_current_text(connection, task, node)
+    assert task.brief and task.result
+    return append_text_version(
+        connection,
+        node,
+        content,
+        now.isoformat(),
+        revision=node["revision"],
+        origin="codex",
+        task_id=task.task_id,
+        detail={
+            "prompt": task.brief.request,
+            "execution": task.result.execution.model_dump(mode="json"),
+            "review_note": task.result.review_note,
+            "inputs": [
+                item.model_dump(include={"asset_id", "version_id", "title"})
+                for item in task.brief.inputs
+            ],
+        },
     )
-    # Input resolution prefers this document to the editable node. It must advance before
-    # releasing the next member, even if a background post-ready effect never runs.
-    values = {
-        "document_kind": task.node_type,
-        "content_json": encoded,
-        "content_hash": checksum,
-        "node_revision": node["revision"],
-        "updated_at": timestamp,
-    }
-    connection.execute(
-        sqlite_insert(AgentCanvasDocumentRow)
-        .values(workflow_id=task.workflow_id, node_id=task.node_id, created_at=timestamp, **values)
-        .on_conflict_do_update(index_elements=[AgentCanvasDocumentRow.node_id], set_=values)
-    )
-    return version_id, number

@@ -29,6 +29,7 @@ from app.schemas.agent_canvas_editing import (
     EditingExportCancelResponseV2,
     EditingExportRequestV2,
     EditingExportRuntimeV2,
+    EditingManifestV2,
 )
 from app.schemas.agent_canvas_editing_authority import (
     EditingExportCommitCommandV2,
@@ -43,7 +44,11 @@ from app.services.agent_canvas_assets import AgentCanvasAssetService
 from app.services.agent_canvas_composition_renderer import (
     AgentCanvasCompositionRenderer,
 )
-from app.services.agent_canvas_editing import EditingInputResolver, EditingNodeService
+from app.services.agent_canvas_editing import (
+    EditingInputResolver,
+    EditingNodeService,
+    ResolvedEditingInputs,
+)
 from app.services.agent_canvas_editing_commit import AgentCanvasEditingExportCommitService
 
 
@@ -479,6 +484,28 @@ class EditingExportService:
             raise _error(
                 "guided_export_incomplete", "Export does not cover current guided delivery."
             )
+
+    def is_current(
+        self,
+        runtime: EditingExportRuntimeV2,
+        manifest: EditingManifestV2,
+        resolved: ResolvedEditingInputs,
+    ) -> bool:
+        """Compare the verified film snapshot with the export's version-bound receipt."""
+        return (
+            runtime.status == "completed"
+            and not runtime.skipped_inputs
+            and not resolved.skipped
+            and manifest.manifest_revision == runtime.manifest_revision
+            and runtime.fingerprint
+            == _fingerprint(
+                manifest.model_dump(mode="json"),
+                resolved,
+                self._renderer.film_fingerprint_payload()
+                if isinstance(self._renderer, AgentCanvasCompositionRenderer)
+                else _renderer_fingerprint_payload(self._renderer),
+            )
+        )
 
     def _require_current_manifest(
         self,

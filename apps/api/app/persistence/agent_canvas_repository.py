@@ -11,7 +11,7 @@ from typing import Literal, cast
 from uuid import uuid4
 
 from pydantic import JsonValue
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -28,6 +28,7 @@ from app.persistence.agent_canvas_requirement_repository import (
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
+    AgentCanvasCodexTaskRow,
     AgentCanvasExecutionMemberRow,
     AgentCanvasExecutionResultCommitRow,
     AgentCanvasExecutionRow,
@@ -4205,6 +4206,76 @@ def _load_model_summaries(
     }
 
 
+def node_output_versions(
+    connection: Connection, node_rows: tuple[RowMapping, ...] | list[RowMapping]
+) -> dict[str, str]:
+    nodes = {row["node_id"]: row for row in node_rows if row["output_asset_id"]}
+    if not nodes:
+        return {}
+
+    # An uploaded provider file can be ready before its member's result is committed.
+    # Preserve the most recent successful commit for each node's actual output asset.
+    commit = AgentCanvasExecutionResultCommitRow
+    version = AssetVersionRow
+    committed: dict[str, tuple[str, int | None]] = {}
+    for row in connection.execute(
+        select(commit.node_id, commit.asset_id, commit.version_id, version.version_no)
+        .outerjoin(version, version.version_id == commit.version_id)
+        .where(
+            commit.node_id.in_(nodes),
+            commit.outcome == "succeeded",
+            commit.version_id.is_not(None),
+        )
+        .order_by(commit.committed_at.desc())
+    ):
+        if nodes[row.node_id]["output_asset_id"] == row.asset_id:
+            committed.setdefault(row.node_id, (row.version_id, row.version_no))
+
+    # A restore has no execution commit. A successful Codex attempt can also
+    # publish a new version while the original member retains its receipt.
+    task = AgentCanvasCodexTaskRow
+    ready = connection.execute(
+        select(
+            version.asset_id,
+            version.version_id,
+            version.version_no,
+            version.source_node_id,
+            func.json_extract(version.metadata_json, "$.restored_from_version_id").label(
+                "restored"
+            ),
+            task.node_id.label("submitted_by"),
+        )
+        .outerjoin(task, (task.version_id == version.version_id) & (task.status == "succeeded"))
+        .where(
+            version.asset_id.in_({row["output_asset_id"] for row in nodes.values()}),
+            version.status == "ready",
+        )
+        .order_by(version.version_no.desc(), version.version_id.desc())
+    )
+    latest: dict[str, str] = {}
+    published: dict[tuple[str, str], tuple[str, int]] = {}
+    for row in ready:
+        latest.setdefault(row.asset_id, row.version_id)
+        owner = row.source_node_id if row.restored else row.submitted_by
+        if owner:
+            published.setdefault((owner, row.asset_id), (row.version_id, row.version_no))
+
+    outputs = {}
+    for node_id, node in nodes.items():
+        asset_id = node["output_asset_id"]
+        if node_id in committed:
+            current, number = committed[node_id]
+            newer = published.get((node_id, asset_id))
+            if newer and number is not None and newer[1] > number:
+                current = newer[0]
+        else:
+            pin = json.loads(node["metadata_json"]).get("source_version_id")
+            current = pin if isinstance(pin, str) and pin else latest.get(asset_id)
+        if current:
+            outputs[node_id] = current
+    return outputs
+
+
 def _load_node_runtime_projections(
     connection: Connection,
     node_rows: tuple[RowMapping, ...] | list[RowMapping],
@@ -4212,69 +4283,7 @@ def _load_node_runtime_projections(
     node_ids = tuple(str(row["node_id"]) for row in node_rows)
     if not node_ids:
         return {}, {}
-
-    output_asset_ids = {
-        str(row["node_id"]): str(row["output_asset_id"])
-        for row in node_rows
-        if row["output_asset_id"] is not None
-    }
-    output_versions: dict[str, str] = {}
-    successful_rows = connection.execute(
-        select(
-            AgentCanvasExecutionResultCommitRow.node_id,
-            AgentCanvasExecutionResultCommitRow.asset_id,
-            AgentCanvasExecutionResultCommitRow.version_id,
-        )
-        .where(
-            AgentCanvasExecutionResultCommitRow.node_id.in_(node_ids),
-            AgentCanvasExecutionResultCommitRow.outcome == "succeeded",
-            AgentCanvasExecutionResultCommitRow.version_id.is_not(None),
-        )
-        .order_by(AgentCanvasExecutionResultCommitRow.committed_at.desc())
-    ).mappings()
-    for result in successful_rows:
-        node_id = str(result["node_id"])
-        if node_id in output_versions:
-            continue
-        if result["asset_id"] is None or output_asset_ids.get(node_id) != str(result["asset_id"]):
-            continue
-        output_versions[node_id] = str(result["version_id"])
-
-    unresolved_assets = {
-        node_id: asset_id
-        for node_id, asset_id in output_asset_ids.items()
-        if node_id not in output_versions
-    }
-    if unresolved_assets:
-        asset_rows = connection.execute(
-            select(
-                AssetVersionRow.asset_id,
-                AssetVersionRow.version_id,
-                AssetVersionRow.version_no,
-            )
-            .where(
-                AssetVersionRow.asset_id.in_(tuple(unresolved_assets.values())),
-                AssetVersionRow.status == "ready",
-            )
-            .order_by(AssetVersionRow.version_no.desc(), AssetVersionRow.version_id.desc())
-        ).mappings()
-        latest_by_asset: dict[str, str] = {}
-        for version in asset_rows:
-            latest_by_asset.setdefault(str(version["asset_id"]), str(version["version_id"]))
-        for node_id, asset_id in unresolved_assets.items():
-            metadata = json.loads(
-                str(
-                    next(
-                        row["metadata_json"] for row in node_rows if str(row["node_id"]) == node_id
-                    )
-                )
-            )
-            pinned = metadata.get("source_version_id")
-            if isinstance(pinned, str) and pinned:
-                output_versions[node_id] = pinned
-            elif asset_id in latest_by_asset:
-                output_versions[node_id] = latest_by_asset[asset_id]
-
+    output_versions = node_output_versions(connection, node_rows)
     latest_attempts: dict[str, CanvasNodeLatestAttemptV2] = {}
     attempt_rows = connection.execute(
         select(

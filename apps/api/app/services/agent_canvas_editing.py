@@ -31,6 +31,7 @@ from app.services.agent_canvas_editing_timeline import normalize_manifest
 
 AssetResolver = Callable[[str], ProjectAssetSummaryV2]
 AssetPathResolver = Callable[[str], Path]
+CODEX_CLIP_TOLERANCE = 0.05
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,7 @@ class ResolvedEditingMedia:
     node_id: str | None = None
     video_entry: EditingVideoEntryV2 | None = None
     bgm_entry: EditingBgmEntryV2 | None = None
+    allow_clip_padding: bool = False
 
     @property
     def reference_id(self) -> str:
@@ -100,7 +102,7 @@ class EditingNodeService:
         return content.model_copy(
             update={
                 "manifest": manifest,
-                "preview": self._preview_from_manifest(workflow, manifest),
+                "preview": self._preview_from_manifest(workflow, node_id, manifest),
             }
         )
 
@@ -187,15 +189,17 @@ class EditingNodeService:
             manifest or current_manifest,
             current_manifest=current_manifest,
         )
-        return self._preview_from_manifest(workflow, selected)
+        return self._preview_from_manifest(workflow, node_id, selected)
 
     def _preview_from_manifest(
         self,
         workflow: AgentCanvasWorkflowV2,
+        node_id: str,
         selected: EditingManifestV2,
     ) -> EditingPreviewV2:
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
         nodes = {item.node_id: item for item in workflow.nodes}
+        planned = nodes[node_id].metadata.get("codex_plan_purpose") == "film"
         clips: list[EditingPreviewClipV2] = []
         warnings: list[str] = []
         ordered_entries = sorted(
@@ -216,6 +220,7 @@ class EditingNodeService:
                 source=source,
                 resolver=self._asset_resolver,
             )
+            asset = _playable_asset(entry, asset, planned)
             warning = _entry_warning(entry, source=source, asset=asset)
             clips.append(
                 EditingPreviewClipV2(
@@ -317,17 +322,13 @@ class EditingNodeService:
     ) -> dict[tuple[str, str], float]:
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
         nodes = {node.node_id: node for node in workflow.nodes}
-        durations: dict[tuple[str, str], float] = {}
-        for entry in manifest.video_entries:
-            source = (
-                _source_node(bindings.get(entry.binding_id), nodes)
-                if entry.binding_id is not None
-                else None
-            )
-            asset = _entry_asset(entry, source=source, resolver=self._asset_resolver)
-            if asset is not None and asset.duration_seconds is not None:
-                durations[entry.source_key] = asset.duration_seconds
-        return durations
+        return _manifest_source_durations(
+            manifest,
+            bindings=bindings,
+            nodes=nodes,
+            resolver=self._asset_resolver,
+            planned=nodes[node_id].metadata.get("codex_plan_purpose") == "film",
+        )
 
     def _validate_manifest_bindings_from_snapshot(
         self,
@@ -400,8 +401,19 @@ class EditingInputResolver:
         manifest: EditingManifestV2,
     ) -> ResolvedEditingInputs:
         workflow = self._workflows.get_workflow(workflow_id)
+        return self.resolve_snapshot(workflow, node_id, manifest)
+
+    def resolve_snapshot(
+        self,
+        workflow: AgentCanvasWorkflowV2,
+        node_id: str,
+        manifest: EditingManifestV2,
+    ) -> ResolvedEditingInputs:
+        """Resolve against the same graph used to read the manifest."""
+        workflow_id = workflow.workflow_id
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
         nodes = {node.node_id: node for node in workflow.nodes}
+        planned = nodes[node_id].metadata.get("codex_plan_purpose") == "film"
         manifest = normalize_manifest(
             manifest,
             source_durations=_manifest_source_durations(
@@ -409,6 +421,7 @@ class EditingInputResolver:
                 bindings=bindings,
                 nodes=nodes,
                 resolver=self._asset_resolver,
+                planned=planned,
             ),
         )
         videos: list[ResolvedEditingMedia] = []
@@ -444,7 +457,8 @@ class EditingInputResolver:
                     asset,
                     "video",
                 )
-                if asset.status != "ready" or not _entry_trim_is_valid(entry, asset):
+                playable = _playable_asset(entry, asset, planned)
+                if asset.status != "ready" or not _entry_trim_is_valid(entry, playable):
                     raise ValueError("Editing video input is not available.")
                 path = self._path_resolver(asset.asset_id)
                 if not path.is_file():
@@ -466,6 +480,7 @@ class EditingInputResolver:
                     binding_id=entry.binding_id,
                     node_id=source.node_id if source else None,
                     video_entry=entry,
+                    allow_clip_padding=planned,
                 )
             )
         if not videos:
@@ -552,6 +567,7 @@ def _manifest_source_durations(
     bindings: dict[str, CanvasBindingV2],
     nodes: dict[str, CanvasNodeV2],
     resolver: AssetResolver,
+    planned: bool,
 ) -> dict[tuple[str, str], float]:
     durations: dict[tuple[str, str], float] = {}
     for entry in manifest.video_entries:
@@ -561,9 +577,29 @@ def _manifest_source_durations(
             else None
         )
         asset = _entry_asset(entry, source=source, resolver=resolver)
+        asset = _playable_asset(entry, asset, planned)
         if asset is not None and asset.duration_seconds is not None:
             durations[entry.source_key] = asset.duration_seconds
     return durations
+
+
+def _playable_asset(
+    entry: EditingVideoEntryV2,
+    asset: ProjectAssetSummaryV2 | None,
+    planned: bool,
+) -> ProjectAssetSummaryV2 | None:
+    # A Codex clip accepted within 50 ms of the planned cut can hold its last
+    # frame until that cut. Keep both the stored duration and fingerprint exact.
+    if (
+        planned
+        and asset is not None
+        and asset.duration_seconds is not None
+        and entry.trim_end_seconds is not None
+        and entry.trim_start_seconds < asset.duration_seconds < entry.trim_end_seconds
+        and entry.trim_end_seconds <= asset.duration_seconds + CODEX_CLIP_TOLERANCE
+    ):
+        return asset.model_copy(update={"duration_seconds": entry.trim_end_seconds})
+    return asset
 
 
 def _entry_warning(

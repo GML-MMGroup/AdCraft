@@ -1,0 +1,443 @@
+"""Read planned shots or director bindings and their current immutable media."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+import re
+import subprocess
+from typing import TYPE_CHECKING
+
+from sqlalchemy import select
+
+from app.core.config import Settings
+from app.persistence.agent_canvas_codex_plan import active_plan_items, plan_settings
+from app.persistence.asset_library_repository import V2AssetLibraryRepository
+from app.persistence.errors import V2PersistenceError
+from app.persistence.models import (
+    AgentCanvasCodexTaskRow as Task,
+    AgentCanvasEditingExportCommitRow as Commit,
+)
+from app.schemas.agent_canvas import CanvasNodeV2, ProjectAssetSummaryV2
+from app.schemas.agent_canvas_codex import (
+    CodexExecutionMethodV1,
+    FilmClipStateV1,
+    FilmExportV1,
+    FilmShotV1,
+)
+from app.schemas.agent_canvas_editing import (
+    EditingBgmEntryV2,
+    EditingExportRuntimeV2,
+    EditingNodeContentV2,
+    EditingVideoEntryV2,
+)
+from app.schemas.v2_asset_library import AssetVersionMetadataV2
+from app.services.agent_canvas_assets import _asset_summary
+from app.services.agent_canvas_editing import EditingInputResolver, EditingNodeService
+from app.services.agent_canvas_film_freshness import clip_submissions
+from app.services.agent_canvas_node_versions import media_origin
+from app.services.v2_final_composition_renderer import V2MediaProbe, V2MediaProbeResult
+from app.services.v2_storage_adapter import StorageAdapter
+
+if TYPE_CHECKING:
+    from app.api.v2.endpoints.agent_canvas import AgentCanvasRuntime
+
+
+@dataclass(frozen=True)
+class ShotSource:
+    number: int
+    clip_id: str | None
+    keyframe_id: str | None
+    seconds: float | None
+
+
+@lru_cache(maxsize=1024)
+def _verify_media(
+    root: Path, key: str, sha256: str, file_identity: tuple[int, int, int, int]
+) -> None:
+    """Cache only successful checks for an unchanged file, only for film polling."""
+    if not StorageAdapter(root).content_exists(key, sha256):
+        raise OSError("Film source failed its integrity check.")
+
+
+@lru_cache(maxsize=512)
+def _probe_cached(ffprobe_path: str, path: Path, media_type: str) -> V2MediaProbeResult:
+    return V2MediaProbe(ffprobe_path=ffprobe_path)(path, media_type)
+
+
+@lru_cache(maxsize=256)
+def _audible(ffmpeg: str, path: Path, start: float, end: float | None) -> bool:
+    """Check the selected portion of a verified content-addressed file."""
+    command = [ffmpeg, "-nostdin", "-hide_banner", "-ss", str(start)]
+    if end is not None:
+        command.extend(["-t", str(end - start)])
+    command.extend(
+        [
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-af",
+            "astats=measure_perchannel=none:measure_overall=Peak_level",
+            "-f",
+            "null",
+            "-",
+        ]
+    )
+    try:
+        result = subprocess.run(command, capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    # FFmpeg reports -inf for a silent stream, including the silent AAC track
+    # added by the Editing renderer for clips without original sound.
+    return result.returncode == 0 and re.search(rb"Peak level dB: -?\d", result.stderr) is not None
+
+
+class FilmSources:
+    """Read the visible node outputs and the media used in the cut."""
+
+    def __init__(
+        self,
+        runtime: AgentCanvasRuntime,
+        settings: Settings,
+        workflow_id: str,
+        editing_node_id: str | None,
+    ) -> None:
+        self.runtime = runtime
+        self.workflow_id = workflow_id
+        self.ffmpeg = settings.ffmpeg_path
+        self._paths: dict[str, Path] = {}
+        self._data_dir = settings.media_data_dir
+        self._ffprobe = settings.ffprobe_path
+        with runtime.database.engine.connect() as connection:
+            self.workflow = runtime.workflows.get_workflow(workflow_id, connection=connection)
+            plan = active_plan_items(connection, workflow_id)
+            self.target, self.aspect_ratio = plan_settings(connection, workflow_id)
+            self.task_states = dict(
+                connection.execute(
+                    select(Task.node_id, Task.status)
+                    .where(Task.workflow_id == workflow_id)
+                    .order_by(Task.attempt_no)
+                ).all()
+            )
+        self.nodes = {node.node_id: node for node in self.workflow.nodes}
+        self.plan_keys = {p.item_key for p in plan}
+        if editing_node_id is not None:
+            if editing_node_id not in self.nodes:
+                raise V2PersistenceError("node_not_found", "Node was not found.", stage="film")
+            if self.nodes[editing_node_id].node_type != "editing":
+                raise V2PersistenceError(
+                    "node_type_mismatch", "The selected node is not an Editing node.", stage="film"
+                )
+        else:
+            editing_node_id = next(
+                (p.node_id for p in plan if p.purpose == "film" and p.node_id in self.nodes),
+                next((n.node_id for n in self.workflow.nodes if n.node_type == "editing"), None),
+            )
+        self.editor = self.nodes.get(editing_node_id)
+        self.content = (
+            EditingNodeContentV2.model_validate(self.editor.structured_content)
+            if self.editor
+            else EditingNodeContentV2()
+        )
+        controls = {
+            c.control: c.value for c in runtime.requirements.get_current(workflow_id).hard_controls
+        }
+        self.target = self.target or controls.get("duration_seconds")
+        self.audio_mode = controls.get("audio_mode")
+        self.frame_rate = controls.get("frame_rate")
+        self.bindings = {
+            b.source.source_node_id: b.binding_id
+            for b in self.workflow.bindings
+            if b.target_node_id == editing_node_id and b.enabled and b.source.kind == "node_output"
+        }
+        videos = [
+            node_id
+            for node_id in self.bindings
+            if node_id in self.nodes and self.nodes[node_id].node_type == "video"
+        ]
+        music = [p.node_id for p in plan if p.purpose == "music"]
+        voice = [p.node_id for p in plan if p.purpose == "voice"]
+        if music:
+            self.music_id = next((key for key in music if key in self.bindings), music[0])
+        else:
+            self.music_id = next(
+                (
+                    key
+                    for key in self.bindings
+                    if key in self.nodes and self.nodes[key].creative_role == "bgm"
+                ),
+                None,
+            )
+        self.voice_id = voice[0] if voice else None
+        self.multiple_tracks = len(voice) + len(music) > 1
+        clips = {p.shot_number: p for p in plan if p.purpose == "clip"}
+        frames = {p.shot_number: p for p in plan if p.purpose == "keyframe"}
+        self.planned = bool(clips or frames)
+        if clips or frames:
+            self.sources = [
+                ShotSource(
+                    number,
+                    clips[number].node_id if number in clips else None,
+                    frames[number].node_id if number in frames else None,
+                    (clips.get(number) or frames[number]).shot_seconds,
+                )
+                for number in sorted(clips.keys() | frames.keys())
+            ]
+        else:
+            self.sources = [
+                self._director_shot(number, node_id)
+                for number, node_id in enumerate(videos, start=1)
+            ]
+        self.required_audio_shots = {
+            shot.number
+            for shot in self.sources
+            if shot.clip_id in self.nodes
+            and self.nodes[shot.clip_id].parameters.get("generate_audio") is True
+        }
+        self.sound_requested = bool(
+            self.music_id
+            or self.voice_id
+            or self.audio_mode not in (None, "none")
+            or self.required_audio_shots
+        )
+        selected = {self.music_id, self.voice_id, editing_node_id, *self.bindings}
+        for shot in self.sources:
+            selected.update((shot.clip_id, shot.keyframe_id))
+        asset_ids = {
+            self.nodes[key].output_asset_id
+            for key in selected
+            if key in self.nodes and self.nodes[key].output_asset_id
+        }
+        asset_ids.update(e.asset_id for e in self.content.manifest.video_entries if e.asset_id)
+        bgm = self.content.manifest.bgm
+        if bgm and bgm.asset_id:
+            asset_ids.add(bgm.asset_id)
+        export = self.content.last_successful_export
+        if export and export.output_asset_id:
+            asset_ids.add(export.output_asset_id)
+        library = V2AssetLibraryRepository(runtime.database)
+        pinned = {
+            node.output_asset_id: node.output_asset_version_id
+            for node in self.nodes.values()
+            if node.node_id in selected and node.output_asset_id and node.output_asset_version_id
+        }
+        self.versions = library.find_latest_ready_versions(tuple(asset_ids - pinned.keys()))
+        exact = library.find_versions_by_id(tuple(pinned.values()))
+        for asset_id, version_id in pinned.items():
+            version = exact.get(version_id)
+            if version is not None and version.asset_id == asset_id and version.status == "ready":
+                self.versions[asset_id] = version
+        if self.editor and any(
+            entry.timeline_start_seconds is None for entry in self.content.manifest.video_entries
+        ):
+            # Older director manifests may only carry an ordered list of inputs.
+            try:
+                self.content = EditingNodeService(
+                    runtime.workflows, self._asset
+                ).content_from_snapshot(self.workflow, self.editor.node_id)
+            except V2PersistenceError:
+                # A missing or shortened source must surface as a shot problem.
+                pass
+        self.submissions = clip_submissions(runtime.database, workflow_id, self.versions.values())
+
+    def _director_shot(self, number: int, node_id: str) -> ShotSource:
+        node = self.nodes[node_id]
+        frames = [
+            b.source.source_node_id
+            for b in self.workflow.bindings
+            if b.target_node_id == node_id
+            and b.enabled
+            and b.source.kind == "node_output"
+            and b.input_role == "image_reference"
+            and b.source.source_node_id in self.nodes
+        ]
+        frame = next(
+            (key for key in frames if self.nodes[key].creative_role == "storyboard_sequence"),
+            frames[0] if frames else None,
+        )
+        seconds = next(
+            (
+                float(value)
+                for value in (
+                    node.parameters.get("duration_seconds"),
+                    node.parameters.get("duration"),
+                    node.structured_content.get("duration_seconds"),
+                )
+                if isinstance(value, (float, int)) and value > 0
+            ),
+            None,
+        )
+        return ShotSource(number, node_id, frame, seconds)
+
+    def version(self, node_id: str | None) -> AssetVersionMetadataV2 | None:
+        node = self.nodes.get(node_id)
+        return self.versions.get(node.output_asset_id) if node else None
+
+    def path(self, version: AssetVersionMetadataV2) -> Path:
+        if version.version_id not in self._paths:
+            path = StorageAdapter(self._data_dir).resolve_local_path(version.storage_key)
+            stat = path.stat()
+            if path.is_symlink() or not path.is_file() or stat.st_size != version.size_bytes:
+                raise OSError("Film source is unavailable.")
+            identity = (stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            _verify_media(self._data_dir, version.storage_key, version.sha256, identity)
+            self._paths[version.version_id] = path
+        return self._paths[version.version_id]
+
+    def probe(self, path: Path, media_type: str) -> V2MediaProbeResult:
+        return _probe_cached(self._ffprobe, path, media_type)
+
+    def reference(self, node_id: str) -> dict[str, str]:
+        if node_id in self.bindings:
+            return {"binding_id": self.bindings[node_id]}
+        return {"asset_id": self.nodes[node_id].output_asset_id}
+
+    def matches(self, node_id: str | None, entry: EditingVideoEntryV2 | EditingBgmEntryV2) -> bool:
+        if entry.binding_id:
+            return self.bindings.get(node_id) == entry.binding_id
+        node = self.nodes.get(node_id)
+        return bool(node and node.output_asset_id == entry.asset_id)
+
+    def _clip_state(self, node: CanvasNodeV2 | None) -> FilmClipStateV1:
+        if not node:
+            return "missing"
+        if node.output_asset_id:
+            return "ready" if self.version(node.node_id) else "waiting"
+        status = self.task_states.get(node.node_id)
+        if status is None:
+            status = node.latest_attempt.status if node.latest_attempt else node.status
+        if status in {"blocked", "failed", "cancelled"}:
+            return status
+        if status in {"claimed", "publishing", "working", "running"}:
+            return "working"
+        if status in {"waiting", "queued"}:
+            return "waiting"
+        return "missing"
+
+    def _method(self, version: AssetVersionMetadataV2) -> CodexExecutionMethodV1 | None:
+        execution = version.metadata.get("codex_execution") or version.metadata.get("execution")
+        method = execution.get("method") if isinstance(execution, dict) else None
+        if task := self.submissions.get(version.version_id):
+            method = task.method or method
+        return (
+            method
+            if method in ("native_tool", "local_composition", "user_file", "model_text")
+            else None
+        )
+
+    def describe(self, source: ShotSource, entry: EditingVideoEntryV2 | None) -> FilmShotV1:
+        clip = self.nodes.get(source.clip_id)
+        keyframe = self.nodes.get(source.keyframe_id)
+        version = self.version(source.clip_id)
+        image = self.version(source.keyframe_id)
+        state = self._clip_state(clip)
+        seconds, has_audio = None, None
+        if version:
+            seconds = version.duration_seconds
+            facts = version.metadata.get("published_media_facts")
+            if isinstance(facts, dict):
+                has_audio = facts.get("has_audio")
+            try:
+                path = self.path(version)
+                if not seconds or has_audio is None:
+                    measured = self.probe(path, "video")
+                    seconds, has_audio = measured.duration_seconds, measured.has_audio
+                    if measured.error or not measured.width or not seconds:
+                        state = "waiting"
+            except (V2PersistenceError, OSError):
+                state = "waiting"
+        duration = None
+        if entry and (entry.trim_end_seconds or seconds):
+            duration = (entry.trim_end_seconds or seconds) - entry.trim_start_seconds
+        return FilmShotV1(
+            number=source.number,
+            title=(clip.title if clip else keyframe.title if keyframe else f"Shot {source.number}")[
+                :400
+            ],
+            planned_seconds=source.seconds or seconds,
+            keyframe_node_id=source.keyframe_id,
+            keyframe_version_id=image.version_id if image else None,
+            clip_node_id=source.clip_id,
+            clip_state=state,
+            clip_version_id=version.version_id if version else None,
+            clip_seconds=seconds if seconds and seconds > 0 else None,
+            clip_has_audio=has_audio,
+            clip_origin=media_origin(version.provider, version.metadata) if version else None,
+            clip_method=self._method(version) if version else None,
+            timeline_start_seconds=entry.timeline_start_seconds if entry else None,
+            timeline_seconds=duration if duration and duration > 0 else None,
+        )
+
+    def audible(
+        self, version: AssetVersionMetadataV2, entry: EditingVideoEntryV2 | EditingBgmEntryV2
+    ) -> bool:
+        return _audible(
+            self.ffmpeg, self.path(version), entry.trim_start_seconds, entry.trim_end_seconds
+        )
+
+    def _asset(self, asset_id: str) -> ProjectAssetSummaryV2:
+        version = self.versions[asset_id]
+        return _asset_summary(
+            version,
+            project_id=self.workflow.project_id
+            if version.source_workflow_id == self.workflow_id
+            else None,
+            workflow_id=version.source_workflow_id,
+        )
+
+    def _is_current(self, export: EditingExportRuntimeV2) -> bool:
+        # Resolve using this check's verified versions. The normal export path
+        # independently verifies its inputs before rendering and publication.
+        resolver = EditingInputResolver(
+            self.runtime.workflows, self._asset, lambda key: self.path(self.versions[key])
+        )
+        manifest = self.content.manifest
+        try:
+            inputs = resolver.resolve_snapshot(self.workflow, self.editor.node_id, manifest)
+        except V2PersistenceError:
+            return False
+        return self.runtime.editing_exports.is_current(export, manifest, inputs)
+
+    def export(self) -> FilmExportV1 | None:
+        export = self.content.last_successful_export
+        if not export or not self.editor or not export.output_asset_id:
+            return None
+        with self.runtime.database.engine.connect() as connection:
+            published_id = connection.execute(
+                select(Commit.version_id).where(
+                    Commit.export_id == export.export_id,
+                    Commit.asset_id == export.output_asset_id,
+                )
+            ).scalar_one_or_none()
+        version = self.versions.get(export.output_asset_id)
+        if not version:
+            return None
+        try:
+            self.path(version)
+        except (V2PersistenceError, OSError):
+            return None
+        current = (
+            version.version_id == published_id
+            and self.editor.output_asset_id == export.output_asset_id
+            and self._is_current(export)
+        )
+        facts = version.metadata.get("published_media_facts", {})
+        return FilmExportV1(
+            export_id=export.export_id,
+            node_id=next(
+                (
+                    node.node_id
+                    for node in self.nodes.values()
+                    if node.node_type == "video" and node.output_asset_id == version.asset_id
+                ),
+                self.editor.node_id,
+            ),
+            asset_id=version.asset_id,
+            version_id=version.version_id,
+            seconds=version.duration_seconds,
+            frame_rate=facts.get("frame_rate") if isinstance(facts, dict) else None,
+            is_current=current,
+            created_at=export.finished_at,
+        )

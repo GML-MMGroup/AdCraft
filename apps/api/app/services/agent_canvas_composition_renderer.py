@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 import subprocess
 
@@ -14,7 +15,11 @@ from app.schemas.agent_canvas_editing import (
     EditingOutputSettingsV2,
     EditingVideoEntryV2,
 )
-from app.services.agent_canvas_editing import ResolvedEditingInputs, ResolvedEditingMedia
+from app.services.agent_canvas_editing import (
+    CODEX_CLIP_TOLERANCE,
+    ResolvedEditingInputs,
+    ResolvedEditingMedia,
+)
 from app.services.agent_canvas_editing_timeline import TIMELINE_EPSILON
 from app.services.v2_final_composition_renderer import (
     V2MediaProbe,
@@ -39,6 +44,8 @@ class EditingRenderResult:
 
 class AgentCanvasCompositionRenderer:
     """Normalize ordered clips, preserve native audio, and optionally mix BGM."""
+
+    _film_identity: tuple[object, dict[str, object]] | None = None
 
     def __init__(
         self,
@@ -157,6 +164,15 @@ class AgentCanvasCompositionRenderer:
             video_encoder=self._encoder or self._configured_encoder(),
         )
 
+    def film_fingerprint_payload(self) -> dict[str, object]:
+        """Reuse the tool identity across polls until a binary or its configuration changes."""
+        key = (self._encoder, V2MediaToolchainCapabilityService(self._settings)._probe_key())
+        cached = type(self)._film_identity
+        if cached is None or cached[0] != key:
+            cached = (key, self.fingerprint_payload())
+            type(self)._film_identity = cached
+        return cached[1]
+
     def fingerprint_payload(self) -> dict[str, object]:
         """Return non-secret renderer identity used by export idempotency."""
 
@@ -202,7 +218,7 @@ class AgentCanvasCompositionRenderer:
         piece_index = 0
         for input_index, media, probe in render_items:
             entry = _video_entry(media)
-            duration = _effective_duration(entry, probe)
+            duration = _effective_duration(entry, probe, allow_padding=media.allow_clip_padding)
             start = entry.timeline_start_seconds
             if start is None:
                 start = cursor
@@ -238,7 +254,10 @@ class AgentCanvasCompositionRenderer:
             # lookahead frame only when we know where to discard the padding.
             known_end = entry.trim_end_seconds is not None or probe.duration_seconds is not None
             if known_end:
-                video_filters.append("tpad=stop_mode=clone:stop=1")
+                padding_frames = 1
+                if media.allow_clip_padding:
+                    padding_frames += ceil(CODEX_CLIP_TOLERANCE * (probe.fps or fps))
+                video_filters.append(f"tpad=stop_mode=clone:stop={padding_frames}")
             video_filters.append(f"fps={fps:.6f}")
             if known_end:
                 video_filters.append(f"trim=duration={duration:.6f}")
@@ -414,6 +433,8 @@ def _bgm_entry(media: ResolvedEditingMedia) -> EditingBgmEntryV2:
 def _effective_duration(
     entry: EditingVideoEntryV2,
     probe: V2MediaProbeResult,
+    *,
+    allow_padding: bool = False,
 ) -> float:
     if (
         probe.duration_seconds is not None
@@ -426,7 +447,8 @@ def _effective_duration(
     end = entry.trim_end_seconds
     if end is None:
         end = probe.duration_seconds or entry.trim_start_seconds + 0.001
-    if probe.duration_seconds is not None and end > probe.duration_seconds + TIMELINE_EPSILON:
+    tolerance = CODEX_CLIP_TOLERANCE if allow_padding else TIMELINE_EPSILON
+    if probe.duration_seconds is not None and end > probe.duration_seconds + tolerance:
         raise _error(
             "editing_timeline_duration_invalid",
             "Editing trim end exceeds the source media duration.",
