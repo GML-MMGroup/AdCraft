@@ -35,7 +35,9 @@ export const nodeCopy = {
     configured: "已配置的模型服务",
     appliesNext: "更改只影响后续任务。当前任务会继续。",
     upload: "上传自己的视频",
-    uploadHint: "上传后会新增一个视频节点，请把它连接到剪辑节点。",
+    uploadHint: (n?: number | null) => n
+      ? `上传后会新增一个视频节点。再到 Codex 里说「第 ${n} 镜用我上传的视频」，它会把视频放进这个镜头。`
+      : "上传后会新增一个视频节点，请把它连接到剪辑节点。",
     useProvider: "此节点改用模型服务（付费）",
     continueLater: "也可以稍后在有视频工具的 Codex 会话中继续，再把这个镜头交给它。",
     cancel: "取消这项任务",
@@ -87,7 +89,9 @@ export const nodeCopy = {
     configured: "Configured model services",
     appliesNext: "Changes apply to future tasks. The current task will continue.",
     upload: "Upload your own clip",
-    uploadHint: "Uploading adds a new video node. Connect it to the editing node.",
+    uploadHint: (n?: number | null) => n
+      ? `Uploading adds a new video node. Then tell Codex "Use my uploaded clip for shot ${n}" and it goes into this shot.`
+      : "Uploading adds a new video node. Connect it to the editing node.",
     useProvider: "Use a paid provider for this node",
     continueLater: "You can also return later and hand this shot to a Codex conversation with a video tool.",
     cancel: "Cancel this task",

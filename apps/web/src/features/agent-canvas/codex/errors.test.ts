@@ -9,7 +9,7 @@ const contractCodes = [
   "node_version_not_found", "node_version_changed", "codex_plan_invalid",
   "codex_permission_denied", "codex_quota_exhausted", "codex_model_unavailable",
   "codex_content_refused", "codex_input_unusable", "codex_tool_error", "codex_other",
-  "image_size_differs", "aspect_ratio_mismatch",
+  "image_size_differs", "video_size_differs", "file_already_used",
 ];
 
 describe("Codex error messages", () => {
@@ -35,6 +35,20 @@ describe("Codex error messages", () => {
     expect(codexErrorMessage({ code, message, details: { reason } }, "en")).toBe(reason);
     expect(codexErrorMessage({ code, message, details: { reason: " " } }, "zh")).toBe(message);
     expect(codexErrorMessage({ code, message: code }, "en")).toBe("This Codex session lacks a required tool.");
+  });
+
+  it("names what was wrong with a refused file", () => {
+    const refused = (...codes: unknown[]) => ({
+      code: "codex_result_invalid", message: "The submitted result does not meet the task requirements.",
+      details: { problems: codes.map(code => ({ code, expected: "16:9", actual: "1254x1254" })) },
+    });
+    expect(codexErrorMessage(refused("aspect_ratio_mismatch", "video_frozen", "video_frozen"), "zh"))
+      .toBe("回传结果未通过检查：画面比例不对、画面没有动。请让 Codex 修正后重新提交。");
+    expect(codexErrorMessage(refused("aspect_ratio_mismatch", "video_frozen"), "en"))
+      .toBe("The result failed validation: wrong aspect ratio, no motion. Ask Codex to fix it and submit again.");
+    // Codes from a newer server or malformed entries fall back to the general sentence.
+    expect(codexErrorMessage(refused("future_check", null, "constructor"), "zh"))
+      .toMatch(/^回传结果未通过检查，请让 Codex 修正后重新提交。/);
   });
 
   it("preserves the server message after a localized explanation for unknown errors", () => {

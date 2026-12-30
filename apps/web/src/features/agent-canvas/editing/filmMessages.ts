@@ -24,10 +24,14 @@ function knownProblem(code: string): code is FilmProblemCodeV1 {
 
 export function filmProblems(film: FilmCheckV1, zh: boolean): string[] {
   const shot = (n: number) => zh ? `第 ${n} 镜` : `Shot ${n}`;
-  const messages = film.problems.map(({ code, shot_number, message }) => {
+  const messages = film.problems.map(({ code, severity, shot_number, message }) => {
     const prefix = shot_number ? shot(shot_number) + " · " : "";
     if (code === "music_missing" && !film.sound.music_ready) {
       return prefix + (zh ? "计划中的音乐还没完成。" : "The planned music is not ready yet.");
+    }
+    // A silent film is fine as long as nobody asked for sound.
+    if (code === "sound_missing" && severity === "notice") {
+      return prefix + (zh ? "这支视频没有声音。" : "This film has no sound.");
     }
     return prefix + (knownProblem(code)
       ? problems[code][zh ? 0 : 1]

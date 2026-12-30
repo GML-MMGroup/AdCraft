@@ -23,8 +23,30 @@ const messages = {
   codex_tool_error: ["工具未能完成这项任务，请稍后重试。", "The tool could not finish this task. Try again later."],
   codex_other: ["Codex 未能完成任务，请在对话中查看原因。", "Codex could not finish the task. Check the conversation for details."],
   image_size_differs: ["图片尺寸与首选尺寸不同，已保留结果。", "The image was accepted at a different size than requested."],
-  aspect_ratio_mismatch: ["画面比例与要求不符。", "The aspect ratio does not match the request."],
+  video_size_differs: ["视频尺寸与首选尺寸不同，已保留结果。", "The clip was accepted at a different size than requested."],
+  file_already_used: ["另一个节点也用了同一个文件，请确认没有放错。", "Another node uses the same file. Check that it belongs here."],
 } as const;
+
+// What AdCraft found when it checked a returned file.
+const resultProblems: Record<string, readonly [string, string]> = {
+  aspect_ratio_mismatch: ["画面比例不对", "wrong aspect ratio"],
+  audio_silent: ["声音是静音", "silent sound"],
+  audio_stream_missing: ["缺少声音", "no sound"],
+  duration_missing: ["读不到时长", "unreadable length"],
+  duration_too_long: ["时长过长", "too long"],
+  duration_too_short: ["时长不足", "too short"],
+  file_missing: ["没有收到文件", "no file"],
+  file_sha256_mismatch: ["文件在检查后又变了", "changed after its review"],
+  file_too_large: ["文件太大", "file too large"],
+  flat_color: ["画面只有一种颜色", "a single flat colour"],
+  media_decode_failed: ["文件无法完整打开", "cannot be opened completely"],
+  media_type_mismatch: ["文件类型不对", "wrong file type"],
+  script_invalid: ["脚本格式不对", "invalid script format"],
+  text_empty: ["文本是空的", "empty text"],
+  text_too_long: ["文本太长", "text too long"],
+  video_frozen: ["画面没有动", "no motion"],
+  video_stream_missing: ["文件里没有视频画面", "no picture in the file"],
+};
 
 const missingAbility = {
   video: ["当前会话没有视频生成工具。", "This conversation has no video generation tool."],
@@ -47,6 +69,15 @@ export function codexErrorMessage(error: unknown, language: "zh" | "en"): string
     if (!shots.length) return summary;
     if (zh) return `第 ${shots.join("、")} 镜缺少视频。`;
     return shots.length === 1 ? `Shot ${shots[0]} needs a clip.` : `Clips are missing for shots ${shots.join(", ")}.`;
+  }
+  const problems = item?.details?.problems;
+  if (code === "codex_result_invalid" && Array.isArray(problems)) {
+    const found = [...new Set(problems.map(problem => String((problem as { code?: unknown } | null)?.code)))]
+      .filter(name => Object.hasOwn(resultProblems, name)).map(name => resultProblems[name][zh ? 0 : 1]);
+    if (found.length) {
+      return zh ? `回传结果未通过检查：${found.join("、")}。请让 Codex 修正后重新提交。`
+        : `The result failed validation: ${found.join(", ")}. Ask Codex to fix it and submit again.`;
+    }
   }
   // A tool may report a more specific reason than the general error category.
   const reason = item?.details?.reason;

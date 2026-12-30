@@ -153,6 +153,15 @@ describe("Codex canvas response contracts", () => {
       .toThrow("film.problems[0].code");
   });
 
+  it("does not ask for an audio track when a silent film was intended", () => {
+    const problem = { code: "sound_missing", shot_number: null, severity: "notice", message: "Silent." };
+    const film = normalizeFilmCheckV1({ ...finalFilm, problems: [problem] });
+    expect(filmProblems(film, false)).toEqual(["This film has no sound."]);
+    expect(filmProblems(film, true)).toEqual(["这支视频没有声音。"]);
+    const needed = normalizeFilmCheckV1({ ...finalFilm, problems: [{ ...problem, severity: "blocking" }] });
+    expect(filmProblems(needed, false)).toEqual(["Sound is missing. Add an audio track."]);
+  });
+
   it("reports the path of a malformed shot, problem, soundtrack or export", () => {
     for (const [patch, path] of [
       [{ state: "finished" }, "film.state"],

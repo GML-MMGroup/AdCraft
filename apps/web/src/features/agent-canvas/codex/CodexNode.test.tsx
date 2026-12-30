@@ -301,6 +301,7 @@ describe("Codex node details", () => {
   it("allows uploading a clip without changing the executor or running a task", async () => {
     const { onUpload, onRun } = openDetails(blocked);
     await screen.findByText("Current version");
+    expect(screen.getByText(/Use my uploaded clip for shot 3/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Upload your own clip" }));
     expect(onUpload).toHaveBeenCalledOnce();
     expect(onRun).not.toHaveBeenCalled();

@@ -116,7 +116,7 @@ function NodeDialog({ node, workflow, onRun, onUpload, disabled, onClose }: Deta
         {error != null && <p role="alert">{codexErrorMessage(error, language)}</p>}
         {blockedVideo && (
           <section className="codex-node-recovery">
-            {onUpload && <p>{copy.uploadHint}</p>}
+            {onUpload && <p>{copy.uploadHint(task.shot_number)}</p>}
             <div className="codex-node-recovery__actions">
               {onUpload && <button type="button" disabled={busy} onClick={() => {
                 onClose();
