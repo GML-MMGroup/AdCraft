@@ -896,6 +896,10 @@ class AgentCanvasExecutionSettingsRow(Base):
             name="ck_agent_canvas_execution_settings_mode",
         ),
         CheckConstraint(
+            "generation_executor IN ('provider', 'codex')",
+            name="ck_agent_canvas_execution_settings_executor",
+        ),
+        CheckConstraint(
             "revision > 0",
             name="ck_agent_canvas_execution_settings_revision",
         ),
@@ -905,6 +909,9 @@ class AgentCanvasExecutionSettingsRow(Base):
         ForeignKey("agent_canvas_workflows.workflow_id"), primary_key=True
     )
     media_execution_mode: Mapped[str] = mapped_column(Text, nullable=False)
+    generation_executor: Mapped[str] = mapped_column(
+        Text, nullable=False, default="provider", server_default="provider"
+    )
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False)
@@ -2838,3 +2845,172 @@ class AgentCanvasEditingDefaultExportRow(Base):
     error_code: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class AgentCanvasNodeExecutorRow(Base):
+    """A node that deliberately differs from its project's executor."""
+
+    __tablename__ = "agent_canvas_node_executors"
+    __table_args__ = (
+        CheckConstraint(
+            "executor IN ('provider', 'codex')",
+            name="ck_agent_canvas_node_executors_executor",
+        ),
+        Index("ix_agent_canvas_node_executors_workflow", "workflow_id"),
+    )
+
+    node_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_canvas_workflows.workflow_id", ondelete="CASCADE"), nullable=False
+    )
+    executor: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class AgentCanvasCodexSessionRow(Base):
+    """What one Codex conversation said it can do, and when it was last heard from."""
+
+    __tablename__ = "agent_canvas_codex_sessions"
+    __table_args__ = (Index("ix_agent_canvas_codex_sessions_seen", "last_seen_at"),)
+
+    session_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    report_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    last_seen_at: Mapped[str] = mapped_column(Text, nullable=False)
+    ended_at: Mapped[str | None] = mapped_column(Text)
+
+
+class AgentCanvasCodexTaskRow(Base):
+    """One node attempt that waits for, or was finished by, a Codex conversation."""
+
+    __tablename__ = "agent_canvas_codex_tasks"
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('text', 'image', 'video', 'audio')",
+            name="ck_agent_canvas_codex_tasks_kind",
+        ),
+        CheckConstraint(
+            "status IN ('waiting', 'claimed', 'publishing', 'succeeded', 'blocked', "
+            "'failed', 'cancelled', 'superseded')",
+            name="ck_agent_canvas_codex_tasks_status",
+        ),
+        CheckConstraint(
+            "attempt_no > 0 AND revision > 0 AND claim_count >= 0",
+            name="ck_agent_canvas_codex_tasks_counters",
+        ),
+        UniqueConstraint("node_id", "attempt_no", name="uq_agent_canvas_codex_tasks_attempt"),
+        Index("ix_agent_canvas_codex_tasks_workflow", "workflow_id", "status", "created_at"),
+        Index("ix_agent_canvas_codex_tasks_version", "version_id"),
+        Index(
+            "uq_agent_canvas_codex_tasks_open_node",
+            "node_id",
+            unique=True,
+            sqlite_where=text("status IN ('waiting', 'claimed', 'publishing')"),
+        ),
+    )
+
+    task_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_canvas_workflows.workflow_id", ondelete="CASCADE"), nullable=False
+    )
+    execution_id: Mapped[str] = mapped_column(Text, nullable=False)
+    member_id: Mapped[str] = mapped_column(Text, nullable=False)
+    node_id: Mapped[str] = mapped_column(Text, nullable=False)
+    attempt_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False)
+    stage: Mapped[str | None] = mapped_column(Text)
+    stage_note: Mapped[str | None] = mapped_column(Text)
+    input_version: Mapped[str] = mapped_column(Text, nullable=False)
+    brief_json: Mapped[str] = mapped_column(Text, nullable=False)
+    claim_id: Mapped[str | None] = mapped_column(Text)
+    session_id: Mapped[str | None] = mapped_column(Text)
+    agent_json: Mapped[str | None] = mapped_column(Text)
+    claimed_at: Mapped[str | None] = mapped_column(Text)
+    claim_expires_at: Mapped[str | None] = mapped_column(Text)
+    claim_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    result_digest: Mapped[str | None] = mapped_column(Text)
+    result_json: Mapped[str | None] = mapped_column(Text)
+    asset_id: Mapped[str | None] = mapped_column(Text)
+    version_id: Mapped[str | None] = mapped_column(Text)
+    error_json: Mapped[str | None] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+    finished_at: Mapped[str | None] = mapped_column(Text)
+
+
+class AgentCanvasOutsideCallRow(Base):
+    """One request to an outside model provider that AdCraft sent or refused."""
+
+    __tablename__ = "agent_canvas_outside_calls"
+    __table_args__ = (
+        CheckConstraint(
+            "decision IN ('sent', 'refused')", name="ck_agent_canvas_outside_calls_decision"
+        ),
+        CheckConstraint(
+            "executor IN ('provider', 'codex')", name="ck_agent_canvas_outside_calls_executor"
+        ),
+        Index("ix_agent_canvas_outside_calls_workflow", "workflow_id", "created_at"),
+    )
+
+    call_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_canvas_workflows.workflow_id", ondelete="CASCADE"), nullable=False
+    )
+    node_id: Mapped[str | None] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    operation: Mapped[str] = mapped_column(Text, nullable=False)
+    provider: Mapped[str | None] = mapped_column(Text)
+    model_id: Mapped[str | None] = mapped_column(Text)
+    decision: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    executor: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class AgentCanvasCodexPlanItemRow(Base):
+    """The canvas node behind one stable key of a Codex storyboard plan."""
+
+    __tablename__ = "agent_canvas_codex_plan_items"
+    __table_args__ = (
+        UniqueConstraint("workflow_id", "node_id", name="uq_agent_canvas_codex_plan_items_node"),
+    )
+
+    workflow_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_canvas_workflows.workflow_id", ondelete="CASCADE"), primary_key=True
+    )
+    item_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    node_id: Mapped[str] = mapped_column(Text, nullable=False)
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    shot_number: Mapped[int | None] = mapped_column(Integer)
+    shot_seconds: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class AgentCanvasNodeTextVersionRow(Base):
+    """An immutable copy of a text result; the node itself holds the current text."""
+
+    __tablename__ = "agent_canvas_node_text_versions"
+    __table_args__ = (
+        CheckConstraint(
+            "origin IN ('user', 'codex', 'provider', 'unknown')",
+            name="ck_agent_canvas_node_text_versions_origin",
+        ),
+        UniqueConstraint("node_id", "version_no", name="uq_agent_canvas_node_text_versions_number"),
+        Index("ix_agent_canvas_node_text_versions_workflow", "workflow_id", "node_id"),
+    )
+
+    text_version_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    workflow_id: Mapped[str] = mapped_column(
+        ForeignKey("agent_canvas_workflows.workflow_id", ondelete="CASCADE"), nullable=False
+    )
+    node_id: Mapped[str] = mapped_column(Text, nullable=False)
+    version_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    content_json: Mapped[str] = mapped_column(Text, nullable=False)
+    content_digest: Mapped[str] = mapped_column(Text, nullable=False)
+    origin: Mapped[str] = mapped_column(Text, nullable=False)
+    task_id: Mapped[str | None] = mapped_column(Text)
+    detail_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)

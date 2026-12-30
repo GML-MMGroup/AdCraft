@@ -4687,6 +4687,8 @@ def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
         "presentation_stream_unavailable": 503,
         "presentation_timing_invalid": 422,
         "agent_settings_revision_conflict": 412,
+        "provider_billing_confirmation_required": 409,
+        "codex_executor_active": 409,
         "agent_document_not_found": 404,
         "agent_document_workflow_mismatch": 409,
         "agent_document_kind_unsupported": 422,

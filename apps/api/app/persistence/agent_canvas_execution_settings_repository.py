@@ -13,6 +13,7 @@ from app.persistence.event_repository import EventRepository
 from app.persistence.models import AgentCanvasExecutionSettingsRow, WorkflowRow
 from app.schemas.agent_canvas_execution_settings import (
     AgentExecutionSettingsV2,
+    GenerationExecutorV1,
     MediaExecutionModeV2,
 )
 from app.schemas.v2_persistence import V2EventInsert
@@ -79,6 +80,7 @@ class AgentCanvasExecutionSettingsRepository:
                     insert(AgentCanvasExecutionSettingsRow).values(
                         workflow_id=workflow_id,
                         media_execution_mode="manual",
+                        generation_executor="provider",
                         revision=1,
                         created_at=timestamp,
                         updated_at=timestamp,
@@ -100,10 +102,14 @@ class AgentCanvasExecutionSettingsRepository:
         self,
         workflow_id: str,
         *,
-        media_execution_mode: MediaExecutionModeV2,
+        media_execution_mode: MediaExecutionModeV2 | None = None,
+        generation_executor: GenerationExecutorV1 | None = None,
+        confirm_provider_billing: bool = False,
         expected_revision: int,
         now: datetime,
     ) -> AgentExecutionSettingsV2:
+        """Change the given fields; omitted fields keep their stored value."""
+
         timestamp = _iso(now)
         try:
             with self._database.engine.connect() as connection:
@@ -127,6 +133,20 @@ class AgentCanvasExecutionSettingsRepository:
                     current_revision = int(current["revision"])
                     if current_revision != expected_revision:
                         raise _revision_conflict(current_revision)
+                    next_mode = media_execution_mode or str(current["media_execution_mode"])
+                    current_executor = str(current["generation_executor"])
+                    next_executor = generation_executor or current_executor
+                    if (
+                        current_executor == "codex"
+                        and next_executor == "provider"
+                        and not confirm_provider_billing
+                    ):
+                        raise V2PersistenceError(
+                            "provider_billing_confirmation_required",
+                            "Model providers charge for each result. "
+                            "Confirm this before leaving Codex.",
+                            stage="agent_canvas_execution_settings",
+                        )
                     next_revision = current_revision + 1
                     result = connection.execute(
                         update(AgentCanvasExecutionSettingsRow)
@@ -135,7 +155,8 @@ class AgentCanvasExecutionSettingsRepository:
                             AgentCanvasExecutionSettingsRow.revision == expected_revision,
                         )
                         .values(
-                            media_execution_mode=media_execution_mode,
+                            media_execution_mode=next_mode,
+                            generation_executor=next_executor,
                             revision=next_revision,
                             updated_at=timestamp,
                         )
@@ -150,7 +171,8 @@ class AgentCanvasExecutionSettingsRepository:
                             transition_key=(f"agent-settings:{workflow_id}:{next_revision}"),
                             created_at=timestamp,
                             payload={
-                                "media_execution_mode": media_execution_mode,
+                                "media_execution_mode": next_mode,
+                                "generation_executor": next_executor,
                                 "revision": next_revision,
                             },
                         ),

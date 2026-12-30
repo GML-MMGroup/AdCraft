@@ -48,6 +48,8 @@ class AgentCanvasExecutionSettingsService:
         return self._settings.update(
             workflow_id,
             media_execution_mode=request.media_execution_mode,
+            generation_executor=request.generation_executor,
+            confirm_provider_billing=request.confirm_provider_billing,
             expected_revision=expected_revision,
             now=self._clock(),
         )
