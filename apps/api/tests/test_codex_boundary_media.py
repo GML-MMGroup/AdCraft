@@ -11,6 +11,7 @@ from codex_boundary_support import (
     cancel_codex_task,
     outside_calls,
     set_executor,
+    small_video,
 )
 from app.core.config import Settings
 from app.main import _recover_agent_canvas_provider_tasks, create_app
@@ -183,13 +184,15 @@ def test_switch_while_resolving_audio_callback_stops_submit(media, monkeypatch):
     cancel_codex_task(client, workflow_id, node_id)
 
 
-def test_ark_local_reference_upload_and_generation_are_separately_guarded(media, monkeypatch):
+def test_ark_local_reference_upload_and_generation_are_separately_guarded(
+    media, monkeypatch, tmp_path
+):
     client, workflow_id, requests = media
     path = f"/api/v2/workflows/{workflow_id}"
     uploaded = client.post(
         f"{path}/assets/upload",
         headers={"Idempotency-Key": "upload"},
-        files={"file": ("source.mp4", b"local video", "video/mp4")},
+        files={"file": ("source.mp4", small_video(tmp_path / "source.mp4"), "video/mp4")},
         data={"metadata": '{"media_type":"video","title":"Source"}'},
     )
     assert uploaded.status_code == 201, uploaded.text

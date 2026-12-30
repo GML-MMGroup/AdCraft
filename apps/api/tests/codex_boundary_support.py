@@ -1,7 +1,9 @@
 """Offline helpers shared by the canvas boundary integration tests."""
 
 from contextvars import ContextVar
+import os
 import socket
+import subprocess
 
 
 def block_sockets(monkeypatch):
@@ -28,6 +30,17 @@ def block_sockets(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", blocked)
     monkeypatch.setattr(socket, "create_connection", blocked)
+
+
+def small_video(path):
+    """A real clip: an installation may measure what the user uploads."""
+    subprocess.run(
+        [os.getenv("FFMPEG_PATH") or "ffmpeg", "-v", "error", "-f", "lavfi"]
+        + ["-i", "testsrc=size=64x36:rate=8:duration=1", "-pix_fmt", "yuv420p", str(path)],
+        check=True,
+        timeout=25,
+    )
+    return path.read_bytes()
 
 
 def set_executor(client, workflow_id, executor="codex"):

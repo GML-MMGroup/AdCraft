@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import json
 from types import SimpleNamespace
 
-from codex_boundary_support import block_sockets, outside_calls, set_executor
+from codex_boundary_support import block_sockets, outside_calls, set_executor, small_video
 from fastapi.testclient import TestClient
 import httpx
 import pytest
@@ -178,7 +178,7 @@ def test_brand_director_rejects_before_admission_then_accepts_same_request(setti
         assert outside_calls(client, workflow_id)["sent_count"] == 1
 
 
-def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monkeypatch):
+def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monkeypatch, tmp_path):
     sent = []
 
     def post(url, **kwargs):
@@ -216,7 +216,7 @@ def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monke
         upload = client.post(
             f"{path}/assets/upload",
             headers={"Idempotency-Key": "upload"},
-            files={"file": ("sample.mp4", b"offline video", "video/mp4")},
+            files={"file": ("sample.mp4", small_video(tmp_path / "sample.mp4"), "video/mp4")},
             data={"metadata": json.dumps({"media_type": "video", "title": "Video"})},
         )
         assert upload.status_code == 201, upload.text
