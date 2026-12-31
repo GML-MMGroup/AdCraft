@@ -154,7 +154,7 @@ export type FilmProblemCodeV1 =
   | "no_shots" | "clip_missing" | "clip_not_ready" | "clip_too_short" | "clip_outdated" | "clip_not_on_timeline"
   | "clip_length_wrong" | "clip_order_wrong" | "timeline_gap" | "timeline_length_wrong"
   | "music_missing" | "voice_missing" | "sound_missing" | "clip_is_local_composition"
-  | "export_missing" | "export_outdated" | "export_length_wrong";
+  | "timeline_edited_by_hand" | "export_missing" | "export_outdated" | "export_length_wrong";
 
 const filmProblem = record("filmProblem", {
   // Keep new problem codes visible with the server's explanation.
@@ -182,6 +182,10 @@ export const normalizeFilmCheckV1 = record("film", {
   }),
   problems: list(filmProblem),
   exporting: optional(expectBoolean),
+  hand_cut: optional(nullable(record("handCut", {
+    export_asset_id: optionalId,
+    export_is_current: expectBoolean,
+  }))),
   export: nullable(record("export", {
     export_id: optionalId,
     node_id: optionalId,
@@ -219,4 +223,5 @@ export type FilmClipStateV1 = FilmShotV1["clip_state"];
 export type FilmProblemV1 = ReturnType<typeof filmProblem>;
 export type FilmSoundV1 = FilmCheckV1["sound"];
 export type FilmExportV1 = NonNullable<FilmCheckV1["export"]>;
+export type FilmHandCutV1 = NonNullable<FilmCheckV1["hand_cut"]>;
 export type FilmAssembleResultV1 = ReturnType<typeof normalizeFilmAssembleResultV1>;

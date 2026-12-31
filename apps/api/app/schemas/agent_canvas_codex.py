@@ -731,6 +731,8 @@ FilmProblemCodeV1 = Literal[
     "voice_missing",
     "sound_missing",
     "clip_is_local_composition",
+    # The page's editor keeps a timeline that a person changed. The server never renders it.
+    "timeline_edited_by_hand",
     "export_missing",
     "export_outdated",
     "export_length_wrong",
@@ -786,6 +788,15 @@ class FilmExportV1(_CodexModel):
     created_at: datetime | None = None
 
 
+class FilmHandCutV1(_CodexModel):
+    """A timeline that a person changed in the page's editor. The server cannot check it."""
+
+    # The page's own render of that timeline.
+    export_asset_id: str | None = Field(default=None, max_length=160)
+    # Nothing was changed since that render.
+    export_is_current: bool = False
+
+
 class FilmCheckV1(_CodexModel):
     workflow_id: Identifier
     editing_node_id: str | None = Field(default=None, max_length=160)
@@ -804,6 +815,8 @@ class FilmCheckV1(_CodexModel):
     export: FilmExportV1 | None = None
     # An export of the present timeline is queued or running.
     exporting: bool = False
+    # Set while the editor on the page keeps a cut that differs from the timeline checked here.
+    hand_cut: FilmHandCutV1 | None = None
 
 
 class FilmAssembleRequestV1(_CodexModel):

@@ -18,6 +18,11 @@ const problems: Record<FilmProblemCodeV1, [string, string]> = {
   ],
   sound_missing: ["缺少声音，请补上音轨。", "Sound is missing. Add an audio track."],
   clip_is_local_composition: ["本地合成的片段只供预览，请换成完成的视频。", "This local composition is for preview. Replace it with a finished clip."],
+  timeline_edited_by_hand: [
+    "你在编辑器里手动改过时间线，自动导出不包含这些修改。请在编辑器里导出，或恢复自动时间线。",
+    "The timeline was changed by hand in the editor. The automatic export does not contain these changes. "
+      + "Export in the editor or go back to the automatic timeline.",
+  ],
   export_missing: ["还没有导出视频。", "The video has not been exported yet."],
   export_outdated: ["素材或时间线有变化，请重新导出。", "The edit or clips changed. Export again."],
   export_length_wrong: ["导出视频的时长与计划不符。", "The exported video differs from the planned length."],

@@ -3198,6 +3198,17 @@
      "title": "Exporting",
      "type": "boolean"
     },
+    "hand_cut": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FilmHandCutV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
     "missing_shot_numbers": {
      "default": [],
      "items": {
@@ -3380,6 +3391,32 @@
    "title": "FilmExportV1",
    "type": "object"
   },
+  "FilmHandCutV1": {
+   "additionalProperties": false,
+   "description": "A timeline that a person changed in the page's editor. The server cannot check it.",
+   "properties": {
+    "export_asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Export Asset Id"
+    },
+    "export_is_current": {
+     "default": false,
+     "title": "Export Is Current",
+     "type": "boolean"
+    }
+   },
+   "title": "FilmHandCutV1",
+   "type": "object"
+  },
   "FilmProblemV1": {
    "additionalProperties": false,
    "properties": {
@@ -3399,6 +3436,7 @@
       "voice_missing",
       "sound_missing",
       "clip_is_local_composition",
+      "timeline_edited_by_hand",
       "export_missing",
       "export_outdated",
       "export_length_wrong"
