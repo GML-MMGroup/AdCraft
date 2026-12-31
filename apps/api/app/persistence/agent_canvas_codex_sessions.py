@@ -20,11 +20,13 @@ from app.persistence.agent_canvas_codex_tasks import (
     task_view,
     transaction,
 )
+from app.persistence.agent_canvas_codex_text import assignment_text_versions, save_text_version
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
     AgentCanvasCodexSessionRow as Session,
     AgentCanvasCodexTaskRow as Task,
+    AgentCanvasNodeRow as Node,
 )
 from app.schemas.agent_canvas_codex import (
     CODEX_CLAIM_TTL_SECONDS,
@@ -264,6 +266,14 @@ class CodexSessions:
                     **frozen,
                 )
                 return error
+            if not row["claim_count"] and (versions := assignment_text_versions(brief)):
+                documents = conn.execute(
+                    select(Node.node_id, Node.structured_content_json, Node.updated_at).where(
+                        Node.workflow_id == workflow_id, Node.node_id.in_(versions)
+                    )
+                )
+                for node_id, content, updated_at in documents:
+                    save_text_version(conn, workflow_id, node_id, json.loads(content), updated_at)
             claim_id = f"cxc_{uuid4().hex}"
             change_task(
                 conn,

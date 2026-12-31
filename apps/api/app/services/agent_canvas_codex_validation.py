@@ -105,22 +105,25 @@ def validate_execution(
     return execution
 
 
+def text_mismatch(text: object, structured: object) -> bool:
+    return text is not None and isinstance(structured, dict) and text != structured.get("content")
+
+
 def _text(
     task: CodexTaskV1, submission: CodexTaskSubmissionV1, data: bytes | None
 ) -> dict[str, object]:
     problems: _Problems = []
     if data is not None or submission.file_sha256 is not None:
         problems.append(_problem("unexpected_file", "text", "file"))
-    structured = submission.structured_content
-    if structured is None:
-        structured = {"content": submission.text}
+    structured = submission.structured_content or {}
+    if text_mismatch(submission.text, structured):
+        problems.append(_problem("text_mismatch", "identical editable text", "different content"))
+        raise _invalid(problems)
     content = structured.get("content")
     if not isinstance(content, str) or not content.strip():
         problems.append(_problem("text_empty", "non-blank content", "missing or blank"))
     elif len(content) > CODEX_MAX_TEXT_CHARACTERS:
         problems.append(_problem("text_too_long", CODEX_MAX_TEXT_CHARACTERS, len(content)))
-    if submission.text is not None and content != submission.text:
-        problems.append(_problem("text_mismatch", "identical editable text", "different content"))
     if task.node_type == "script":
         try:
             _CodexScriptOutput.model_validate(structured, strict=True)

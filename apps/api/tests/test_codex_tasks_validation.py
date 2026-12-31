@@ -254,3 +254,39 @@ def test_script_requires_an_editable_document(canvas):
     assert result["text_version_id"]
     node = canvas.runtime.workflows.get_node(canvas.workflow_id, claim["task"]["node_id"])
     assert node.structured_content == document
+
+
+@pytest.mark.parametrize("kind", ["script", "text"])
+def test_editable_text_completes_structured_fields_and_replays_as_one_document(canvas, kind):
+    claim = _open(canvas, kind)
+    text = "开场：一杯茶。\n结尾：窗外下起了雨。"
+    fields = {"标题": "雨", "分镜": [{"镜头": 1, "描述": "一杯茶"}]}
+    document = {"content": text, **fields}
+    result = _accepted(canvas, claim, None, text=text, structured_content=fields)
+    node = canvas.runtime.workflows.get_node(canvas.workflow_id, claim["task"]["node_id"])
+    assert node.structured_content == document
+    for body in ({"text": text, "structured_content": fields}, {"structured_content": document}):
+        receipt = canvas.submit(claim, **body).json()
+        assert receipt["replayed"] and receipt["task"]["result"] == result
+    changed = canvas.submit(claim, text="改稿", structured_content=fields)
+    assert changed.status_code == 409
+    assert changed.json()["detail"]["code"] == "codex_task_already_finished"
+
+
+def test_conflicting_script_content_does_not_report_blank_text(canvas):
+    claim = _open(canvas, "script")
+    for content in ("", "other text"):
+        response = canvas.submit(claim, text="script", structured_content={"content": content})
+        assert response.status_code == 422
+        problems = response.json()["detail"]["details"]["problems"]
+        assert [problem["code"] for problem in problems] == ["text_mismatch"]
+    _accepted(canvas, claim, None, text="script", structured_content={"content": "script"})
+
+
+def test_changed_editable_text_cannot_replay_an_older_structured_document(canvas):
+    claim = _open(canvas, "script")
+    document = {"content": "original", "title": "scene"}
+    _accepted(canvas, claim, None, structured_content=document)
+    response = canvas.submit(claim, text="changed", structured_content=document)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "codex_task_already_finished"

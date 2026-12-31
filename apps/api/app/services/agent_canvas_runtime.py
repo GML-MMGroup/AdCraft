@@ -444,7 +444,7 @@ class DynamicCanvasScheduler:
         if execution.status not in {"queued", "running", "waiting"}:
             return
         if execution.cancel_requested:
-            self._cancel_members(execution.workflow_id, execution_id)
+            self._cancel_members(execution_id)
             return
         if not codex_only and self._run_snapshots is not None:
             missing_snapshot_node_ids = tuple(
@@ -474,7 +474,7 @@ class DynamicCanvasScheduler:
         while True:
             current = self._runtime.get_execution(execution_id)
             if current.cancel_requested:
-                self._cancel_members(current.workflow_id, execution_id)
+                self._cancel_members(execution_id)
                 return
             ready_wave = self.compute_ready_wave(execution_id, codex_only=codex_only)
             if ready_wave:
@@ -819,7 +819,7 @@ class DynamicCanvasScheduler:
 
     def cancel(self, execution_id: str, *, reason: str) -> CanvasRunCancelResponseV2:
         execution = self._runtime.request_cancel(execution_id, now=self._clock())
-        cancelled = self._cancel_members(execution.workflow_id, execution_id, reason=reason)
+        cancelled = self._cancel_members(execution_id, reason=reason)
         return CanvasRunCancelResponseV2(
             workflow_id=execution.workflow_id,
             execution_id=execution_id,
@@ -2407,7 +2407,6 @@ class DynamicCanvasScheduler:
 
     def _cancel_members(
         self,
-        workflow_id: str,
         execution_id: str,
         *,
         reason: str = "user_cancelled",
@@ -2441,25 +2440,16 @@ class DynamicCanvasScheduler:
                 "cancelled",
             }:
                 continue
-            cancelled.append(member.node_id)
-            self._runtime.update_member(
+            if self._runtime.update_member(
                 execution_id,
                 member.node_id,
                 state="cancelled",
                 phase=None,
                 now=now,
-                event_type="node_run_cancelled",
-                event_payload={"reason": reason},
-            )
-            self._workflows.set_node_runtime_state(
-                workflow_id,
-                member.node_id,
-                status="draft",
-                updated_at=now,
-                execution_id=execution_id,
                 event_type="node_cancelled",
                 event_payload={"reason": reason},
-            )
+            ):
+                cancelled.append(member.node_id)
         self._runtime.set_execution_status(
             execution_id,
             "cancelled",

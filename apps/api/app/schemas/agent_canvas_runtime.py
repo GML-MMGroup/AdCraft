@@ -129,7 +129,7 @@ class NodeRunIntentSnapshotV2(_RuntimeModel):
     node_type: CanvasNodeTypeV2
     creative_role: CanvasCreativeRoleV2
     role_contract_version: RoleContractVersionV2
-    summary_prompt: str | None = Field(default=None, max_length=8_192)
+    summary_prompt: str | None = Field(default=None, max_length=32_768)
     generation_prompt: str | None = Field(default=None, max_length=32_768)
     prompt_presentation: EditablePromptProjectionV1 | None = None
     structured_content_digest: str = Field(pattern=r"^[a-f0-9]{64}$")

@@ -1077,6 +1077,7 @@ def create_agent_canvas_runtime(
                 contract,
                 bundle,
                 world_setting=world_setting,
+                codex=codex,
             )
             if node.semantic_role in compiled_roles
             else None
@@ -4226,7 +4227,7 @@ def start_canvas_run(
             background_tasks.add_task(runtime.accepted_background.run, work)
         return accepted
     except V2PersistenceError as error:
-        if error.code == "node_executor_changed":
+        if error.code in {"node_executor_changed", "execution_cancelling"}:
             raise _http_error(error.code, 409, str(error), details=error.details) from error
         raise _persistence_http_error(error) from error
 

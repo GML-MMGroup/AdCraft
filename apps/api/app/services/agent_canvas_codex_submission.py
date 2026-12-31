@@ -38,7 +38,11 @@ from app.schemas.agent_canvas_codex import (
 )
 from app.services.agent_canvas_codex_files import handoff_path, temporary_handoff
 from app.services.agent_canvas_codex_recovery import CodexResultRecovery
-from app.services.agent_canvas_codex_validation import validate_execution, validate_result
+from app.services.agent_canvas_codex_validation import (
+    text_mismatch,
+    validate_execution,
+    validate_result,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -86,7 +90,9 @@ def _receipt(
 def _already_accepted(row: RowMapping, raw: dict, checksum: str) -> bool:
     require_claim(row, raw.get("claim_id") or "")
     if row["result_digest"] and row["status"] in {"publishing", "succeeded"}:
-        if row["result_digest"] != checksum:
+        if row["result_digest"] != checksum or text_mismatch(
+            raw.get("text"), raw.get("structured_content")
+        ):
             raise V2PersistenceError(
                 "codex_task_already_finished", "Another result was already accepted."
             )
@@ -188,8 +194,10 @@ def submit_result(
         task = task_view(row)
     data = file.read(CODEX_MAX_FILE_BYTES.get(task.kind, 0) + 1) if file else None
     structured = raw.get("structured_content")
-    if structured is None:
-        structured = {"content": raw.get("text")}
+    if task.kind == "text" and (structured is None or isinstance(structured, dict)):
+        # Hash, validate and store the same editable document, including extra script fields.
+        structured = {"content": raw.get("text"), **(structured or {})}
+        raw["structured_content"] = structured
     checksum = hashlib.sha256(data).hexdigest() if data is not None else digest(structured)
     if row["result_digest"]:
         with transaction(events.database, write=False) as conn:

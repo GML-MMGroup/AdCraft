@@ -7,13 +7,13 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import Connection
 
-from app.persistence.agent_canvas_codex_inputs import assignment_project, matching_text_version
+from app.persistence.agent_canvas_codex_inputs import assignment_project
+from app.persistence.agent_canvas_codex_text import assignment_text_versions, current_text_version
 from app.persistence.errors import V2PersistenceError
-from app.schemas.agent_canvas import CanvasNodeV2
+from app.schemas.agent_canvas import AgentCanvasWorkflowV2, CanvasNodeV2
 from app.schemas.agent_canvas_codex import CodexTaskBriefV1, CodexTaskV1
 from app.schemas.agent_canvas_runtime import (
     EffectiveMediaParameterSnapshotV2,
-    NodeRunBindingSnapshotV2,
     NodeRunIntentSnapshotV2,
 )
 from app.schemas.agent_canvas_video_parameters import VideoParameterCompilationSnapshotV2
@@ -71,20 +71,20 @@ def codex_parameters(
 
 
 def _current_versions(
-    connection: Connection, task: CodexTaskV1, bindings: tuple[NodeRunBindingSnapshotV2, ...]
+    connection: Connection, task: CodexTaskV1, workflow: AgentCanvasWorkflowV2
 ) -> bool:
     assert task.brief is not None
     project = assignment_project(connection, task.workflow_id, task.node_id)
     if project.shot != task.brief.shot or project.language != task.brief.language:
         return False
     # Republishing the same text advances its version without changing the node revision.
-    documents = {b.source_id: b.source_structured_content for b in bindings}
-    for item in task.brief.inputs:
-        if item.media_type == "text" and item.source_node_id:
-            version = matching_text_version(
-                connection, item.source_node_id, documents[item.source_node_id]
-            )
-            if item.version_id != (version["text_version_id"] if version else None):
+    expected = assignment_text_versions(task.brief)
+    if task.kind == "text":
+        expected.setdefault(task.node_id, None)
+    for node in workflow.nodes:
+        if node.node_id in expected:
+            version = current_text_version(connection, node.node_id, node.structured_content)
+            if expected[node.node_id] != (version["text_version_id"] if version else None):
                 return False
     return True
 
@@ -134,7 +134,7 @@ def refresh_brief(
         and prior.generation_prompt == node.generation_prompt
         and prior.binding_snapshots == intent.binding_snapshots
         and prior.requested_parameters == intent.frozen_node["parameters"]
-        and _current_versions(connection, task, intent.binding_snapshots)
+        and _current_versions(connection, task, workflow)
     ):
         return task.brief
 

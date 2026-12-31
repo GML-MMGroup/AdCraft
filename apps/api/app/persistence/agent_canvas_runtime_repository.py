@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import cast
 from uuid import uuid4
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import Update, func, insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -523,26 +523,16 @@ class AgentCanvasRuntimeRepository:
     ) -> tuple[str, ...]:
         if not node_ids:
             return ()
-        execution = self.get_execution(execution_id)
         inserted: list[str] = []
         timestamp = now.isoformat()
         try:
             with self._database.engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
-                    next_member_order = (
-                        int(
-                            connection.execute(
-                                select(
-                                    func.coalesce(
-                                        func.max(AgentCanvasExecutionMemberRow.member_order),
-                                        -1,
-                                    )
-                                ).where(AgentCanvasExecutionMemberRow.execution_id == execution_id)
-                            ).scalar_one()
-                        )
-                        + 1
-                    )
+                    execution = self._execution_in_transaction(connection, execution_id)
+                    if execution.cancel_requested or execution.status == "cancelled":
+                        return ()
+                    next_member_order = self._next_member_order(connection, execution_id)
                     for node_id in node_ids:
                         exists = connection.execute(
                             select(AgentCanvasExecutionMemberRow.member_id).where(
@@ -754,6 +744,11 @@ class AgentCanvasRuntimeRepository:
                 )
                 if current is None:
                     raise _error("execution_member_not_found", "Execution member was not found.")
+                if state == "cancelled" and current["state"] in (
+                    *_TERMINAL_MEMBER_STATES,
+                    "blocked",
+                ):
+                    return False
                 if (
                     expected_state is not None
                     and str(current["state"]) != expected_state
@@ -919,6 +914,12 @@ class AgentCanvasRuntimeRepository:
                 )
                 if row.rowcount != 1:
                     raise _error("execution_member_not_found", "Execution member was not found.")
+                if state == "cancelled":
+                    connection.execute(
+                        _cancelled_node_update(timestamp).where(
+                            AgentCanvasNodeRow.node_id == node_id
+                        )
+                    )
                 if event_type:
                     execution = self._execution_in_transaction(connection, execution_id)
                     self._events.append_in_transaction(
@@ -1084,6 +1085,29 @@ class AgentCanvasRuntimeRepository:
                 ),
             )
         return reconciled
+
+    def reconcile_cancelled_nodes(self, *, now: datetime) -> None:
+        """Repair older cancellations interrupted between the member and node commits."""
+        node = AgentCanvasNodeRow
+        member = AgentCanvasExecutionMemberRow
+        run = AgentCanvasExecutionRow
+        latest_cancelled = (
+            select((member.state == "cancelled") & run.cancel_requested)
+            .join_from(member, run, member.execution_id == run.execution_id)
+            .where(member.node_id == node.node_id)
+            .order_by(run.status.in_(_ACTIVE_EXECUTION_STATES).desc(), run.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        try:
+            with self._database.engine.begin() as connection:
+                connection.execute(
+                    _cancelled_node_update(now.isoformat()).where(
+                        node.status == "working", latest_cancelled
+                    )
+                )
+        except SQLAlchemyError as error:
+            raise _error("execution_cancel_failed", "Execution cancellation failed.") from error
 
     def request_cancel(self, execution_id: str, *, now: datetime) -> CanvasExecutionRecordV2:
         execution = self.get_execution(execution_id)
@@ -1991,6 +2015,13 @@ class AgentCanvasRuntimeRepository:
             .mappings()
             .one_or_none()
         )
+        if row is not None and row["cancel_requested"]:
+            raise V2PersistenceError(
+                "execution_cancelling",
+                "The current run is being cancelled. Retry when cancellation finishes.",
+                stage="agent_canvas_runtime_repository",
+                details={"execution_id": row["execution_id"], "retryable": True},
+            )
         return _execution(row) if row is not None else None
 
     @staticmethod
@@ -2190,6 +2221,17 @@ class AgentCanvasRuntimeRepository:
         if row is None:
             raise _error("execution_not_found", "Execution was not found.")
         return _execution(row)
+
+
+def _cancelled_node_update(timestamp: str) -> Update:
+    node = AgentCanvasNodeRow
+    return (
+        update(node)
+        .where(
+            node.status != "ready", func.json_extract(node.metadata_json, "$._deleted_at").is_(None)
+        )
+        .values(status="draft", error_json=None, updated_at=timestamp)
+    )
 
 
 def _execution(row: RowMapping) -> CanvasExecutionRecordV2:

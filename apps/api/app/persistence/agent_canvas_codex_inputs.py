@@ -8,10 +8,9 @@ import json
 from typing import Literal
 from urllib.parse import quote
 
-from sqlalchemy import Connection, RowMapping, select
+from sqlalchemy import Connection, select
 
-from app.persistence.agent_canvas_codex_tasks import digest
-from app.persistence.agent_canvas_codex_text import latest_text_version
+from app.persistence.agent_canvas_codex_text import current_text_version
 from app.persistence.agent_canvas_result_origin import media_origin, text_origin
 from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
@@ -147,13 +146,6 @@ def media_input(
     )
 
 
-def matching_text_version(
-    connection: Connection, node_id: str, document: Mapping[str, object]
-) -> RowMapping | None:
-    latest = latest_text_version(connection, node_id)
-    return latest if latest and latest["content_digest"] == digest(document) else None
-
-
 def text_input(
     connection: Connection,
     *,
@@ -167,7 +159,7 @@ def text_input(
     creative_role: str | None,
     instruction: str | None = None,
 ) -> CodexTaskInputV1:
-    current = matching_text_version(connection, source_node_id, document)
+    current = current_text_version(connection, source_node_id, document)
     return CodexTaskInputV1(
         input_id=input_id,
         order=order,
@@ -180,7 +172,7 @@ def text_input(
         version_id=current["text_version_id"] if current else None,
         version_no=current["version_no"] if current else None,
         origin=text_origin(current["origin"], json.loads(current["detail_json"]))
-        if current
+        if current and "origin" in current
         else "unknown",
         text=content,
         instruction=instruction,

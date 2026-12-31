@@ -112,18 +112,15 @@ class CodexResultRecovery:
                     logger.warning(
                         "Codex handoff %s recovery failed: %s", task_id, failure_summary(error)
                     )
+
+    def recover_due_tasks(self) -> tuple[str, ...]:
         with transaction(self.runtime.database, write=False) as conn:
+            # A Windows copy can keep the handoff open past cancellation of its member.
             cancelled = conn.scalars(
                 select(Task.task_id).where(
                     Task.status.in_(("cancelled", "superseded")), Task.result_json.is_not(None)
                 )
             ).all()
-        for task_id in cancelled:
-            self._discard(task_id)
-
-    def recover_due_tasks(self) -> tuple[str, ...]:
-        # A task parked for the conversation never claims a lease or enters this list.
-        with transaction(self.runtime.database, write=False) as conn:
             pending = conn.execute(
                 select(Task.workflow_id, Task.task_id)
                 .join(Member, Member.provider_task_id == Task.task_id)
@@ -134,6 +131,8 @@ class CodexResultRecovery:
                     ~Execution.cancel_requested,
                 )
             ).all()
+        for task_id in cancelled:
+            self._discard(task_id)
         return tuple(
             task_id for workflow_id, task_id in pending if self.recover(workflow_id, task_id)
         )

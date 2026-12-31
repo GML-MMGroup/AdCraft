@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import logging
 
 from fastapi import FastAPI
@@ -283,6 +284,7 @@ def _recover_agent_canvas_executions(
 
     runtime = (runtime_factory or create_agent_canvas_runtime)(settings)
     try:
+        runtime.runtime_repository.reconcile_cancelled_nodes(now=datetime.now(timezone.utc))
         if codex := getattr(runtime.provider_recovery, "codex", None):
             codex.sweep_handoffs()
         runtime.provider_recovery.recover_due_tasks()

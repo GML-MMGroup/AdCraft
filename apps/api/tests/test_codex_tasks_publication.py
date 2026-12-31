@@ -2,13 +2,16 @@
 
 import os
 from contextlib import closing
+import shutil
 import sqlite3
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy import select
 
 from app.main import create_app
+from app.persistence.models import AgentCanvasCodexTaskRow
 from app.services import agent_canvas_codex_validation, v2_storage_adapter
 from app.services.agent_canvas_codex_recovery import CodexResultRecovery
 from app.services.agent_canvas_execution_result_commit import (
@@ -177,6 +180,43 @@ def test_cancel_after_verified_copy_prevents_late_object_rename(canvas, monkeypa
     assert not _versions(canvas)
     assert not _files(canvas, "assets/objects")
     assert not _files(canvas, "v2/runs")
+
+
+@pytest.mark.parametrize("cancel", ["task", "run"])
+def test_regular_recovery_discards_cancelled_handoff_after_copy_closes(canvas, monkeypatch, cancel):
+    claim = _claim_picture(canvas)
+    task = claim["task"]
+    copied = []
+
+    def cancel_during_copy(source, destination):
+        with source.open("rb") as reader, destination.open("wb") as writer:
+            shutil.copyfileobj(reader, writer)
+            copied.append(source)
+            if cancel == "task":
+                response = canvas.client.post(f"{canvas.path(task)}/cancel")
+            else:
+                response = canvas.client.post(
+                    f"{canvas.url}/runs/{task['execution_id']}/cancel", json={}
+                )
+            response.raise_for_status()
+            if os.name == "nt":
+                assert source.is_file()
+
+    monkeypatch.setattr(shutil, "copyfile", cancel_during_copy)
+    _check_error(canvas.submit(claim, _picture(canvas)), "codex_task_closed")
+    assert len(copied) == 1
+    for _ in range(2):
+        canvas.runtime.provider_recovery.recover_due_tasks()
+    assert not _versions(canvas)
+    assert not _files(canvas, "assets/objects")
+    assert not _files(canvas, "v2/runs")
+    task_row = AgentCanvasCodexTaskRow
+    with canvas.runtime.database.engine.connect() as conn:
+        assert conn.execute(
+            select(task_row.status, task_row.result_json, task_row.result_digest).where(
+                task_row.task_id == task["task_id"]
+            )
+        ).one() == ("cancelled", None, None)
 
 
 @pytest.mark.parametrize("cleanup", ["restart", "permanent_deletion"])

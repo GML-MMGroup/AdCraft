@@ -16,7 +16,12 @@ from app.persistence.models import (
     AgentCanvasExecutionMemberRow as Member,
     AgentCanvasNodeTextVersionRow as TextVersion,
 )
-from app.schemas.agent_canvas_codex import CodexTaskAgentV1, CodexTaskExecutionV1, CodexTaskV1
+from app.schemas.agent_canvas_codex import (
+    CodexTaskAgentV1,
+    CodexTaskBriefV1,
+    CodexTaskExecutionV1,
+    CodexTaskV1,
+)
 
 
 def latest_text_versions(connection: Connection, node_ids: Sequence[str]) -> dict[str, RowMapping]:
@@ -62,6 +67,21 @@ def pending_text_version(
     if latest and latest["content_digest"] == digest(content):
         return None
     return _version_values(node_id, content, latest["version_no"] + 1 if latest else 1)
+
+
+def current_text_version(
+    connection: Connection, node_id: str, content: Mapping[str, object]
+) -> dict | RowMapping | None:
+    latest = latest_text_version(connection, node_id)
+    return pending_text_version(node_id, content, latest) or latest
+
+
+def assignment_text_versions(brief: CodexTaskBriefV1) -> dict[str, str | None]:
+    return {
+        item.source_node_id: item.version_id
+        for item in (*brief.inputs, brief.previous_result)
+        if item and item.media_type == "text" and item.source_node_id
+    }
 
 
 def save_text_version(
@@ -154,16 +174,15 @@ def require_current_text(connection: Connection, task: CodexTaskV1, node: RowMap
 
     assert task.brief is not None
     previous = task.brief.previous_result
-    latest = latest_text_version(connection, task.node_id)
+    content = json.loads(node["structured_content_json"])
+    current = current_text_version(connection, task.node_id, content)
     frozen_digest = connection.scalar(
         select(
             func.json_extract(Member.run_intent_snapshot_json, "$.structured_content_digest")
         ).where(Member.provider_task_id == task.task_id)
     )
-    if frozen_digest != digest(json.loads(node["structured_content_json"])) or (
-        previous
-        and previous.version_id
-        and (not latest or latest["text_version_id"] != previous.version_id)
+    if frozen_digest != digest(content) or (previous.version_id if previous else None) != (
+        current["text_version_id"] if current else None
     ):
         raise V2PersistenceError(
             "node_version_changed", "The editable text changed during the assignment."

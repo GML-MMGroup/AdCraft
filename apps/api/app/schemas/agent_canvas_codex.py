@@ -27,6 +27,7 @@ CODEX_CLAIM_TTL_SECONDS = 30 * 60
 CODEX_SESSION_TTL_SECONDS = 3 * 60
 CODEX_ASPECT_RATIO_TOLERANCE = 0.03
 CODEX_MAX_TEXT_CHARACTERS = 60_000
+CODEX_MAX_FULL_PROMPT_CHARACTERS = 2 * CODEX_MAX_TEXT_CHARACTERS
 CODEX_MAX_FILE_BYTES = {"image": 40_000_000, "video": 600_000_000, "audio": 120_000_000}
 CODEX_OPEN_TASK_STATUSES = frozenset({"waiting", "claimed", "publishing"})
 
@@ -215,7 +216,7 @@ class CodexTaskBriefV1(_CodexModel):
     # The creative request the user sees on the node.
     request: str = Field(max_length=CODEX_MAX_TEXT_CHARACTERS)
     # AdCraft's complete instructions for this result, with its own rules added.
-    full_prompt: str = Field(max_length=2 * CODEX_MAX_TEXT_CHARACTERS)
+    full_prompt: str = Field(max_length=CODEX_MAX_FULL_PROMPT_CHARACTERS)
     negative_prompt: str | None = Field(default=None, max_length=20_000)
     world_setting: str | None = Field(default=None, max_length=CODEX_MAX_TEXT_CHARACTERS)
     shot: CodexShotV1 | None = None

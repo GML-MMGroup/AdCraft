@@ -236,9 +236,15 @@ def _previous_result(
             version_id=node.output_asset_version_id,
             **common,
         )
-    content = node.structured_content.get("content")
-    if node.node_type in {"text", "script"} and isinstance(content, str) and content.strip():
-        return text_input(connection, content=content, document=node.structured_content, **common)
+    if node.node_type in {"text", "script"}:
+        content = node.structured_content.get("content")
+        previous = text_input(
+            connection,
+            content=content if isinstance(content, str) else "",
+            document=node.structured_content,
+            **common,
+        )
+        return previous if previous.version_id else None
     return None
 
 
@@ -275,7 +281,8 @@ def build_brief(connection: Connection, context: NodeExecutionContext) -> CodexT
             allowed_version_ids=tuple(
                 dict.fromkeys(item.version_id for item in authorized if item.version_id)
             ),
-            replaces_current_result=previous is not None,
+            replaces_current_result=previous is not None
+            and (previous.media_type != "text" or bool((previous.text or "").strip())),
         ),
         previous_result=previous,
     )

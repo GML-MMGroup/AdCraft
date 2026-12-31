@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from app.persistence.models import AgentCanvasDocumentRow, AgentCanvasNodeTextVersionRow
 from app.schemas.agent_canvas import CanvasBindingV2
+from app.services.agent_canvas_codex_recovery import CodexResultRecovery
 from test_codex_tasks_helpers import canvas as canvas
 
 
@@ -32,6 +33,19 @@ def _edit(canvas, node_id, **changes):
 
 def _task(canvas, node_id):
     return next(task for task in canvas.tasks() if task["node_id"] == node_id)
+
+
+def _versions(canvas, node):
+    return canvas.client.get(f"{canvas.url}/nodes/{node}/versions").json()["versions"]
+
+
+def _patch_document(canvas, node, content):
+    response = canvas.client.patch(
+        f"{canvas.url}/nodes/{node}",
+        headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
+        json={"structured_content": content},
+    )
+    assert response.status_code == 200, response.text
 
 
 def _bind_image(canvas, node, asset_id, version_id, index=0):
@@ -165,7 +179,11 @@ def test_first_claim_refreshes_exact_media_version_and_keeps_it_after_another_re
     assert image["size_bytes"] == len(second)
     assert image["content_url"].endswith(f"?v={version2['version_id']}")
     assert text["text"] == "Keep the horizon level."
-    assert assignment["scope"]["allowed_version_ids"] == [version2["version_id"]]
+    assert text["version_id"] == _versions(canvas, note)[0]["version_id"]
+    assert assignment["scope"]["allowed_version_ids"] == [
+        version2["version_id"],
+        text["version_id"],
+    ]
     member = next(
         m
         for m in canvas.runtime.runtime_repository.list_members(pending["execution_id"])
@@ -246,13 +264,14 @@ def test_structured_script_edit_cannot_reuse_a_text_only_version(canvas):
     assert source["source_structured_content"] == document
     (item,) = task["brief"]["inputs"]
     assert item["text"] == "Hello"
-    assert item["version_id"] is None and item["version_no"] is None
+    assert item["version_id"] == _versions(canvas, script)[0]["version_id"]
+    assert item["version_no"] == 2
     assert item["origin"] == "unknown"
     assert saved["text_version_id"] not in task["brief"]["scope"]["allowed_version_ids"]
     canvas.run(script)
     redo = canvas.claim(_task(canvas, script))
     previous = redo["task"]["brief"]["previous_result"]
-    assert previous["version_id"] is None and previous["origin"] == "unknown"
+    assert previous["version_id"] == item["version_id"] and previous["origin"] == "unknown"
     assert _publish(canvas, redo, text="Next")["version_no"] == 3
 
 
@@ -269,7 +288,7 @@ def test_claim_distinguishes_boolean_and_numeric_script_fields(canvas):
     assert waiting["brief"]["inputs"][0]["version_id"] == original["text_version_id"]
     _edit(canvas, script, structured_content={"content": "Hello", "metadata": {"caption": 1}})
     task = canvas.claim(waiting)["task"]
-    assert task["brief"]["inputs"][0]["version_id"] is None
+    assert task["brief"]["inputs"][0]["version_id"] == _versions(canvas, script)[0]["version_id"]
     assert task["input_version"] != waiting["input_version"]
 
 
@@ -351,7 +370,112 @@ def test_text_edited_after_claim_cannot_be_overwritten_by_a_late_result(canvas):
     current = canvas.runtime.workflows.get_node(canvas.workflow_id, node)
     assert current.structured_content == {"content": "Saved locally after claim"}
     with canvas.runtime.database.engine.connect() as connection:
-        assert not connection.scalar(select(AgentCanvasNodeTextVersionRow.text_version_id))
+        assert connection.scalars(select(AgentCanvasNodeTextVersionRow.text_version_id)).all() == [
+            claim["task"]["brief"]["previous_result"]["version_id"]
+        ]
+
+
+@pytest.mark.parametrize("when", ["before_submission", "before_publication"])
+def test_same_words_restored_over_a_pending_edit_fence_the_redo(canvas, monkeypatch, when):
+    node = canvas.add("text")
+    for words in ("same", "second"):
+        canvas.run(node)
+        _publish(canvas, canvas.claim(_task(canvas, node)), text=words)
+    _patch_document(canvas, node, {"content": "same"})
+    edit, _, first = _versions(canvas, node)
+    canvas.run(node)
+    claim = canvas.claim(_task(canvas, node))
+    if when == "before_publication":
+        with monkeypatch.context() as patch:
+            patch.setattr(CodexResultRecovery, "recover", lambda *_: False)
+            response = canvas.submit(claim, text="overtaken")
+            assert response.json()["task"]["status"] == "publishing"
+    restored = canvas.client.post(
+        f"{canvas.url}/nodes/{node}/versions/{first['version_id']}/restore",
+        json={"expected_current_version_id": edit["version_id"]},
+    )
+    assert restored.status_code == 200, restored.text
+    if when == "before_submission":
+        response = canvas.submit(claim, text="overtaken")
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["code"] == "node_version_changed"
+    else:
+        canvas.runtime.provider_recovery.recover_due_tasks()
+    assert _versions(canvas, node) == restored.json()["versions"]["versions"]
+    assert claim["task"]["brief"]["previous_result"]["version_id"] == edit["version_id"]
+    task = canvas.client.get(canvas.path(claim["task"])).json()
+    assert task["status"] == "superseded" and task["error"]["code"] == "node_version_changed"
+
+
+def test_pending_script_identity_refreshes_at_claim_and_stays_in_result_history(canvas):
+    script = canvas.add("script")
+    canvas.run(script)
+    _publish(canvas, canvas.claim(_task(canvas, script)), text="Hello")
+    document = {"content": "Hello", "total_duration_seconds": 8}
+    _patch_document(canvas, script, document)
+    eight = _versions(canvas, script)[0]["version_id"]
+    target = canvas.add("text", inputs=(script,))
+    canvas.run(target)
+    waiting = _task(canvas, target)
+    _patch_document(canvas, script, {**document, "total_duration_seconds": 9})
+    nine = _versions(canvas, script)[0]["version_id"]
+    assert eight != nine
+    claim = canvas.claim(waiting)
+    stale = canvas.submit(claim, text="Earlier", input_version=waiting["input_version"])
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"]["code"] == "codex_input_version_mismatch"
+    assert waiting["brief"]["inputs"][0]["version_id"] == eight
+    assert claim["task"]["input_version"] != waiting["input_version"]
+    (item,) = claim["task"]["brief"]["inputs"]
+    assert (item["version_id"], item["version_no"], item["origin"]) == (nine, 2, "unknown")
+    with canvas.runtime.database.engine.connect() as connection:
+        stored = connection.scalar(
+            select(AgentCanvasNodeTextVersionRow.content_json).where(
+                AgentCanvasNodeTextVersionRow.text_version_id == nine
+            )
+        )
+    assert json.loads(stored) == {**document, "total_duration_seconds": 9}
+    _patch_document(canvas, script, {**document, "total_duration_seconds": 10})
+    _publish(canvas, claim, text="Read at nine seconds")
+    history = _versions(canvas, script)
+    assert [v["version_no"] for v in history] == [3, 2, 1]
+    assert history[1]["version_id"] == nine and history[1]["origin"] == "unknown"
+    assert _versions(canvas, target)[0]["inputs"][0]["version_id"] == nine
+
+
+def test_pending_script_redo_checks_the_whole_document_and_ignores_noop_edits(canvas):
+    node = canvas.add("script")
+    document = {"content": "Hello", "total_duration_seconds": 8}
+    _patch_document(canvas, node, document)
+    canvas.run(node)
+    waiting = _task(canvas, node)
+    _patch_document(canvas, node, {**document, "total_duration_seconds": 9})
+    claim = canvas.claim(waiting)
+    assert claim["task"]["input_version"] != waiting["input_version"]
+    _patch_document(canvas, node, {"total_duration_seconds": 9, "content": "Hello"})
+    assert len(_versions(canvas, node)) == 1
+    assert _publish(canvas, claim, text="Hello")["version_no"] == 2
+    canvas.run(node)
+    redo = canvas.claim(_task(canvas, node))
+    _patch_document(canvas, node, document)
+    response = canvas.submit(redo, text="Late result")
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "node_version_changed"
+
+
+def test_cleared_document_with_history_keeps_a_version_without_a_usable_result(canvas):
+    node = canvas.add("text")
+    canvas.run(node)
+    _publish(canvas, canvas.claim(_task(canvas, node)), text="First")
+    _patch_document(canvas, node, {})
+    blank = _versions(canvas, node)[0]["version_id"]
+    canvas.run(node)
+    claim = canvas.claim(_task(canvas, node))
+    brief = claim["task"]["brief"]
+    assert not brief["scope"]["replaces_current_result"]
+    assert brief["previous_result"]["version_id"] == blank
+    _patch_document(canvas, node, {"content": "Newer"})
+    assert _versions(canvas, node)[1]["version_id"] == blank
 
 
 def test_all_uploaded_references_survive_the_default_eight_slot_provider_limit(canvas, picture):
