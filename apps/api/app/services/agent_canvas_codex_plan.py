@@ -14,7 +14,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.persistence import agent_canvas_codex_plan as store
 from app.persistence.agent_canvas_codex_tasks import digest
 from app.persistence.agent_canvas_editing_default_export_repository import DEFAULT_EXPORT_INTENT
-from app.persistence.agent_canvas_repository import _load_idempotency, _store_idempotency
+from app.persistence.agent_canvas_repository import (
+    _load_idempotency,
+    _store_idempotency,
+    reconcile_editor,
+)
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import (
     node_text,
@@ -37,7 +41,7 @@ from app.schemas.agent_canvas_codex import (
     CodexPlanResultV1,
     CodexTaskAgentV1,
 )
-from app.schemas.agent_canvas_editing import EditingNodeContentV2, default_editing_content
+from app.schemas.agent_canvas_editing import default_editing_content
 from app.services.agent_canvas_codex_plan_graph import PURPOSE, PlanGraph, invalid
 from app.services.agent_canvas_codex_plan_layout import place_cards
 from app.services.agent_canvas_node_revision_authority import reconcile_node_prompt_revision
@@ -141,29 +145,11 @@ def _marked(node: CanvasNodeV2, key: str, purpose: str) -> CanvasNodeV2:
     return node.model_copy(update={"metadata": metadata})
 
 
-def _remove_dropped_entries(content: dict, removed: set[str]) -> dict:
-    """A removed edge cannot remain a reference in a saved manual timeline."""
-    editing = EditingNodeContentV2.model_validate(content)
-    manifest = editing.manifest
-    videos = tuple(e for e in manifest.video_entries if e.binding_id not in removed)
-    audio = manifest.bgm
-    if audio and audio.binding_id in removed:
-        audio = None
-    if videos != manifest.video_entries or audio != manifest.bgm:
-        manifest.video_entries = videos
-        manifest.bgm = audio
-        manifest.manifest_revision += 1
-        editing.dirty = True
-        return editing.model_dump(mode="json")
-    return content
-
-
 def _role_content(
     content: dict,
     item: CodexPlanItemV1,
     prompt: str | None,
     target: float | None,
-    removed: set[str],
 ) -> dict:
     if item.text is not None:
         return {**content, "content": item.text}
@@ -191,7 +177,7 @@ def _role_content(
             negative_constraints=content.get("negative_constraints", ()),
         ).model_dump(mode="json")
     if item.purpose == "film":
-        return _remove_dropped_entries(content, removed) if content else default_editing_content()
+        return content or default_editing_content()
     return content
 
 
@@ -204,9 +190,8 @@ def _author(
     target: float | None,
     revision: int,
     now: datetime,
-    removed: set[str],
 ) -> CanvasNodeV2:
-    content = _role_content(base.structured_content, item, prompt, target, removed)
+    content = _role_content(base.structured_content, item, prompt, target)
     authority = _manual_parameter_provenance(parameters)
     authority.update(
         {
@@ -311,7 +296,10 @@ def _decide(
             node = _marked(base, item.item_key, row.purpose)
     elif not before or changed:
         action = "created" if not before else "updated"
-        removed = {b.binding_id for b in current} - {b.binding_id for b in inputs}
+        if before and kind == "editing" and inputs != current:
+            wanted = {b.binding_id for b in inputs}
+            removed = tuple(b for b in current if b.binding_id not in wanted)
+            node = reconcile_editor(graph.connection, node, inputs, removed=removed)
         node = _author(
             node,
             item,
@@ -319,7 +307,6 @@ def _decide(
             parameters=parameters,
             target=target,
             now=now,
-            removed=removed,
             revision=before.revision + 1 if before else 1,
         )
         if before:

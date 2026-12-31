@@ -929,7 +929,14 @@ def _candidate_with_reconciled_editing(
     return workflow.model_copy(
         update={
             "nodes": tuple(
-                reconcile_editing_sources(node, bindings, added=added)
+                reconcile_editing_sources(
+                    node,
+                    bindings,
+                    added=added,
+                    removed=tuple(b for b in workflow.bindings if b not in bindings),
+                    source_assets={n.node_id: n.output_asset_id for n in workflow.nodes},
+                    source_durations={},
+                )
                 if node.node_id == target_node_id and node.node_type == "editing"
                 else node
                 for node in workflow.nodes

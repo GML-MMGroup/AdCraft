@@ -181,6 +181,21 @@ def write_node(
 def write_item(
     connection: Connection, workflow_id: str, item_key: str, fields: dict, now: str
 ) -> None:
+    # Once another shot takes a deleted item's slot, even deleting the
+    # replacement must not let an older undo silently reclaim that slot.
+    if fields["purpose"] in ("clip", "keyframe", "film"):
+        deleted = select(Node.node_id).where(
+            Node.workflow_id == workflow_id,
+            func.json_extract(Node.metadata_json, "$._deleted_at").is_not(None),
+        )
+        connection.execute(
+            delete(Item).where(
+                Item.workflow_id == workflow_id,
+                Item.purpose == fields["purpose"],
+                Item.shot_number == fields["shot_number"],
+                Item.node_id.in_(deleted),
+            )
+        )
     values = {**fields, "updated_at": now}
     connection.execute(
         sqlite_insert(Item)

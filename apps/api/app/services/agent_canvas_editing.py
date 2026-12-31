@@ -29,12 +29,16 @@ from app.schemas.agent_canvas_editing import (
     EditingSkippedInputV2,
     EditingVideoEntryV2,
 )
-from app.services.agent_canvas_editing_timeline import normalize_manifest
+from app.services.agent_canvas_editing_timeline import CODEX_CLIP_TOLERANCE as CODEX_CLIP_TOLERANCE
+from app.services.agent_canvas_editing_timeline import (
+    fit_manifest,
+    normalize_manifest,
+    playable_duration,
+)
 
 
 AssetResolver = Callable[[str, str | None], ProjectAssetSummaryV2]
 AssetPathResolver = Callable[[str, str | None], Path]
-CODEX_CLIP_TOLERANCE = 0.05
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,11 +98,13 @@ class EditingNodeService:
         selected = self._validate_manifest_bindings_from_snapshot(
             workflow, node_id, content.manifest, reading=True
         )
-        manifest = self._response_manifest(workflow, node_id, selected, current_manifest=selected)
+        durations = self.source_durations(workflow, node_id, selected)
+        fitted = fit_manifest(selected, durations)
+        manifest = self._response_manifest(fitted, durations)
         return content.model_copy(
             update={
                 "manifest": manifest,
-                "dirty": content.dirty or selected != content.manifest,
+                "dirty": content.dirty or fitted != content.manifest,
                 "preview": self._preview_from_manifest(workflow, node_id, manifest),
             }
         )
@@ -202,6 +208,8 @@ class EditingNodeService:
             raise _error("node_not_found", "Node was not found.")
         if node.node_type != "editing":
             raise _error("node_type_mismatch", "Node is not an Editing node.")
+        if manifest is None:
+            return self.content_from_snapshot(workflow, node_id).preview
         current_manifest = EditingNodeContentV2.model_validate(node.structured_content).manifest
         selected = self._canonical_manifest(
             workflow,
@@ -297,28 +305,16 @@ class EditingNodeService:
             warnings=tuple(warnings),
         )
 
+    @staticmethod
     def _response_manifest(
-        self,
-        workflow: AgentCanvasWorkflowV2,
-        node_id: str,
-        manifest: EditingManifestV2,
-        *,
-        current_manifest: EditingManifestV2 | None = None,
+        manifest: EditingManifestV2, durations: dict[tuple[str, str], float]
     ) -> EditingManifestV2:
-        try:
-            return self._canonical_manifest(
-                workflow,
-                node_id,
-                manifest,
-                current_manifest=current_manifest,
-            )
-        except V2PersistenceError as error:
-            if (
-                error.code != "editing_timeline_duration_invalid"
-                or manifest.timeline_duration_seconds is not None
-            ):
-                raise
+        if manifest.timeline_duration_seconds is not None:
             return manifest
+        if any(durations.get(entry.source_key, 0) <= 0 for entry in manifest.video_entries):
+            return manifest
+        # Legacy provider timelines store an ordered list without a fixed extent.
+        return normalize_manifest(manifest, source_durations=durations)
 
     def _canonical_manifest(
         self,
@@ -331,10 +327,10 @@ class EditingNodeService:
         return normalize_manifest(
             manifest,
             current_manifest=current_manifest,
-            source_durations=self._source_durations(workflow, node_id, manifest),
+            source_durations=self.source_durations(workflow, node_id, manifest),
         )
 
-    def _source_durations(
+    def source_durations(
         self,
         workflow: AgentCanvasWorkflowV2,
         node_id: str,
@@ -588,14 +584,15 @@ def _manifest_source_durations(
     planned: bool,
 ) -> dict[tuple[str, str], float]:
     durations: dict[tuple[str, str], float] = {}
-    for entry in manifest.video_entries:
+    for entry in (*manifest.video_entries, *((manifest.bgm,) if manifest.bgm else ())):
         source = (
             _source_node(bindings.get(entry.binding_id), nodes)
             if entry.binding_id is not None
             else None
         )
         asset = _entry_asset(entry, source=source, resolver=resolver)
-        asset = _playable_asset(entry, asset, planned)
+        if isinstance(entry, EditingVideoEntryV2):
+            asset = _playable_asset(entry, asset, planned)
         if asset is not None and asset.duration_seconds is not None:
             durations[entry.source_key] = asset.duration_seconds
     return durations
@@ -606,17 +603,10 @@ def _playable_asset(
     asset: ProjectAssetSummaryV2 | None,
     planned: bool,
 ) -> ProjectAssetSummaryV2 | None:
-    # A Codex clip accepted within 50 ms of the planned cut can hold its last
-    # frame until that cut. Keep both the stored duration and fingerprint exact.
-    if (
-        planned
-        and asset is not None
-        and asset.duration_seconds is not None
-        and entry.trim_end_seconds is not None
-        and entry.trim_start_seconds < asset.duration_seconds < entry.trim_end_seconds
-        and entry.trim_end_seconds <= asset.duration_seconds + CODEX_CLIP_TOLERANCE
-    ):
-        return asset.model_copy(update={"duration_seconds": entry.trim_end_seconds})
+    if planned and asset is not None and asset.duration_seconds:
+        duration = playable_duration(entry, asset.duration_seconds)
+        if duration != asset.duration_seconds:
+            return asset.model_copy(update={"duration_seconds": duration})
     return asset
 
 

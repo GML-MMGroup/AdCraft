@@ -142,6 +142,11 @@ class AgentCanvasAssetService:
         staging = self._data_dir / "v2" / "staging" / f"{uuid4().hex}.{extension}.upload"
         staging.parent.mkdir(parents=True, exist_ok=True)
         staging.write_bytes(content)
+        duration = None
+        if media_type in ("video", "audio"):
+            probe = self._media_facts_probe(staging, media_type)
+            if not probe.error and probe.duration_seconds and probe.duration_seconds > 0:
+                duration = probe.duration_seconds
         storage_key = self._storage.content_storage_key(checksum, extension)
         version = self._publish_asset_version(
             AssetRecordCreate(
@@ -157,6 +162,7 @@ class AgentCanvasAssetService:
                 sha256=checksum,
                 size_bytes=len(content),
                 mime_type=mime_type,
+                duration_seconds=duration,
                 source_workflow_id=workflow_id,
                 metadata={
                     "display_name": title,

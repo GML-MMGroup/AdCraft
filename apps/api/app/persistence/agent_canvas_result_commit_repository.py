@@ -27,6 +27,7 @@ from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import 
 from app.persistence.agent_canvas_repository import (
     invalidate_prompt_preparations_for_source_in_transaction,
     node_output_versions,
+    reconcile_editing_manifests,
 )
 from app.persistence.agent_canvas_result_publication_repository import (
     AgentCanvasResultPublicationIntentRepository,
@@ -427,6 +428,20 @@ class AgentCanvasResultCommitRepository:
                                 receipt_json=receipt.model_dump_json(),
                                 committed_at=timestamp,
                             )
+                        )
+                    if (
+                        asset_id
+                        and command.outcome == "succeeded"
+                        and not history_only
+                        and node["node_type"] in ("video", "audio")
+                    ):
+                        reconcile_editing_manifests(
+                            connection,
+                            command.workflow_id,
+                            timestamp,
+                            previous=(command.node_id, prior_version_id)
+                            if prior_version_id
+                            else None,
                         )
                     self._insert_effects(
                         connection, command, commit_id=commit_id, history_only=history_only

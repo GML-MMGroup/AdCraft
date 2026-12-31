@@ -24,8 +24,12 @@ from app.schemas.agent_canvas_editing import (
     EditingVideoEntryV2,
 )
 from app.services.agent_canvas_codex_plan import apply_plan
-from app.services.agent_canvas_editing import CODEX_CLIP_TOLERANCE
-from app.services.agent_canvas_editing_timeline import TIMELINE_EPSILON
+
+from app.services.agent_canvas_editing_timeline import (
+    CODEX_CLIP_TOLERANCE,
+    TIMELINE_EPSILON,
+    fit_manifest,
+)
 from app.services.agent_canvas_film_sources import AudioMeasurement, FilmSources
 
 if TYPE_CHECKING:
@@ -88,7 +92,11 @@ class AgentCanvasFilmService:
             )
             sources = FilmSources(self.runtime, self.settings, workflow_id, result.items[0].node_id)
         manifest = _assemble(sources, film)
-        if manifest == sources.content.manifest:
+        manifest = fit_manifest(
+            manifest,
+            sources.editing.source_durations(sources.workflow, sources.editor.node_id, manifest),
+        )
+        if manifest == sources.stored_manifest:
             return FilmAssembleResultV1(changed=False, film=film)
         self.runtime.editing_nodes.update_manifest(
             workflow_id,
@@ -136,17 +144,13 @@ def _place_sound(sources: FilmSources, sound: FilmSoundV1) -> EditingBgmEntryV2 
     entry = sources.content.manifest.bgm
     if entry and not sources.resolves(entry):
         entry = None
+    if sources.disconnected(sound.music_node_id):
+        return None
     if not sound.music_node_id or not sound.music_ready:
         return entry
     if not entry or not sources.matches(sound.music_node_id, entry):
         return EditingBgmEntryV2(**sources.reference(sound.music_node_id))
-    seconds = sources.version(sound.music_node_id).duration_seconds
-    changes = {"enabled": True}
-    if seconds and (
-        entry.trim_start_seconds >= seconds or (entry.trim_end_seconds or 0.0) > seconds
-    ):
-        changes.update(trim_start_seconds=0.0, trim_end_seconds=None)
-    return entry.model_copy(update=changes)
+    return entry.model_copy(update={"enabled": True})
 
 
 def _assemble(sources: FilmSources, film: FilmCheckV1) -> EditingManifestV2:
@@ -154,7 +158,9 @@ def _assemble(sources: FilmSources, film: FilmCheckV1) -> EditingManifestV2:
     entries = []
     cursor = 0.0
     for shot in film.shots:
-        if shot.number not in film.missing_shot_numbers:
+        if shot.number not in film.missing_shot_numbers and not sources.disconnected(
+            shot.clip_node_id
+        ):
             entries.append(_place_clip(sources, shot, cursor, _tolerance(sources)))
         # Preserve a missing shot's slot in an incomplete cut.
         cursor += shot.planned_seconds or 0.0

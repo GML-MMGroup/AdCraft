@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
+import math
 
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import CanvasBindingV2, CanvasNodeV2
@@ -16,7 +17,132 @@ from app.schemas.agent_canvas_editing import (
 
 
 TIMELINE_EPSILON = 1e-6
+CODEX_CLIP_TOLERANCE = 0.05
 SourceKey = tuple[str, str]
+
+
+def playable_duration(entry: EditingVideoEntryV2, duration: float) -> float:
+    # Planned cuts can hold the final frame of a take up to 50 ms short.
+    end = entry.trim_end_seconds
+    if end and entry.trim_start_seconds < duration < end <= duration + CODEX_CLIP_TOLERANCE:
+        return end
+    return duration
+
+
+def fit_manifest(
+    manifest: EditingManifestV2,
+    source_durations: Mapping[SourceKey, float],
+    *,
+    previous_durations: Mapping[SourceKey, float] | None = None,
+    returning: Collection[SourceKey] = (),
+) -> EditingManifestV2:
+    """Fit a cut after a media change. Missing durations belong to pending inputs."""
+    previous = previous_durations or {}
+    extent = manifest.timeline_duration_seconds
+    # A provider's implicit sequence follows its footage until an explicit edit.
+    placed = extent is not None or any(
+        e.timeline_start_seconds is not None for e in manifest.video_entries
+    )
+
+    def slot_end(entry, start, old, duration):
+        """A longer take keeps its open end where it fits. Otherwise it stops at the next clip."""
+        position = entry.timeline_start_seconds
+        if position is None or entry.source_key in returning:
+            return old
+        limits = [
+            e.timeline_start_seconds
+            for e in manifest.video_entries
+            if e.enabled and (e.timeline_start_seconds or 0) > position + TIMELINE_EPSILON
+        ]
+        room = min((*limits, *(() if extent is None else (extent,))), default=math.inf) - position
+        if duration - start <= room + TIMELINE_EPSILON:
+            return None
+        return round(start + room, 12) if room > TIMELINE_EPSILON else old
+
+    def fit_trim(entry):
+        duration = source_durations.get(entry.source_key)
+        if not duration or duration <= TIMELINE_EPSILON:
+            return entry
+        start, end = entry.trim_start_seconds, entry.trim_end_seconds
+        old = previous.get(entry.source_key)
+        if (
+            placed
+            and isinstance(entry, EditingVideoEntryV2)
+            and end is None
+            and old
+            and start < old < duration
+        ):
+            end = slot_end(entry, start, old, duration)
+        if start >= duration or (end is not None and end > duration + TIMELINE_EPSILON):
+            if end is not None:
+                end = min(duration, round(end - start, 12))
+            start = 0.0
+        if (start, end) == (entry.trim_start_seconds, entry.trim_end_seconds):
+            return entry
+        return entry.model_copy(update={"trim_start_seconds": start, "trim_end_seconds": end})
+
+    videos = [fit_trim(e) for e in manifest.video_entries]
+    bgm = fit_trim(manifest.bgm) if manifest.bgm else None
+    if placed:
+        order = sorted(
+            range(len(videos)),
+            key=lambda i: (
+                videos[i].timeline_start_seconds is None,
+                videos[i].timeline_start_seconds,
+            ),
+        )
+        # Display order can differ from time order. Use a saved index only when
+        # a later clip has moved into the returning clip's slot.
+        for i, entry in enumerate(videos):
+            if (
+                entry.source_key not in returning
+                or not entry.enabled
+                or entry.timeline_start_seconds is None
+            ):
+                continue
+            for j in order:
+                if j == i:
+                    break
+                other = videos[j]
+                if j < i or not other.enabled:
+                    continue
+                end = other.trim_end_seconds or source_durations.get(other.source_key)
+                if (
+                    end
+                    and other.timeline_start_seconds + end - other.trim_start_seconds
+                    > entry.timeline_start_seconds + TIMELINE_EPSILON
+                ):
+                    order.remove(i)
+                    order.insert(order.index(j), i)
+                    break
+        cursor = 0.0
+        for i in order:
+            entry = videos[i]
+            start = entry.timeline_start_seconds
+            if start is None or (entry.enabled and start < cursor - TIMELINE_EPSILON):
+                start = cursor
+                videos[i] = entry.model_copy(update={"timeline_start_seconds": start})
+            if not entry.enabled:
+                continue
+            end = entry.trim_end_seconds or source_durations.get(entry.source_key)
+            if end is not None:
+                cursor = start + (end - entry.trim_start_seconds)
+        limit = (
+            extent
+            if extent is not None
+            else sum(source_durations.get(e.source_key, 0) for e in videos)
+        )
+        if cursor > limit + TIMELINE_EPSILON:
+            extent = cursor
+    if (
+        tuple(videos) == manifest.video_entries
+        and bgm == manifest.bgm
+        and extent == manifest.timeline_duration_seconds
+    ):
+        return manifest
+    return manifest.model_copy(
+        update={"video_entries": tuple(videos), "bgm": bgm, "timeline_duration_seconds": extent}
+    )
 
 
 def reconcile_editing_sources(
@@ -24,64 +150,138 @@ def reconcile_editing_sources(
     bindings: Collection[CanvasBindingV2],
     *,
     added: CanvasBindingV2 | None = None,
+    removed: Collection[CanvasBindingV2] = (),
     removed_assets: Collection[str] = (),
     restored_asset: str | None = None,
+    source_assets: Mapping[str, str | None],
+    source_durations: Mapping[SourceKey, float],
+    previous_durations: Mapping[SourceKey, float] | None = None,
 ) -> CanvasNodeV2:
     """Detach missing sources and retain their precise cuts for canvas undo."""
-    live = {b.binding_id for b in bindings if b.target_node_id == editor.node_id}
+    live = {
+        b.source.source_node_id: b.binding_id
+        for b in bindings
+        if b.target_node_id == editor.node_id and b.source.kind == "node_output"
+    }
+    lost = {
+        b.binding_id: b.source.source_node_id
+        for b in removed
+        if b.target_node_id == editor.node_id and b.source.kind == "node_output"
+    }
     metadata = dict(editor.metadata)
     detached = metadata.pop("_detached_editing_inputs", {})
+    sources = {**detached.get("sources", {}), **lost}
+    previous = dict(previous_durations or {})
+    lengths = detached.get("durations", {})
     content = EditingNodeContentV2.model_validate(editor.structured_content)
     manifest = content.manifest
 
-    # Reinsert the hidden slots before counting positions. A group can be
-    # restored in the same order it was deleted, including nonadjacent shots.
-    videos = list(manifest.video_entries)
-    selected = {entry.source_key for entry in videos}
+    # A redraw has a new binding ID. Match it to the saved edit by source node.
+    by_asset = {source_assets[node]: key for key, node in lost.items() if source_assets.get(node)}
+    # A manual cut can use both the binding and its asset as separate entries.
+    # Keep both identities while hiding them together on disconnect.
+    used = {e.binding_id for e in manifest.video_entries if e.binding_id}
+    for entry in manifest.video_entries:
+        if (binding := by_asset.get(entry.asset_id)) in used:
+            sources[entry.asset_id] = lost[binding]
+    reconnected = {key: live[node] for key, node in sources.items() if node in live}
+    saved_ids = {raw.get("binding_id") for _, raw in detached.get("videos", ())}
+    saved_ids.update(raw.get("binding_id") for raw in detached.get("sounds", ()))
+    aliases = {
+        source_assets.get(node)
+        for node, key in live.items()
+        if key in saved_ids or key in reconnected.values()
+    }
+    aliases.discard(None)
+    returning = set()
+
+    def current(entry):
+        if entry.asset_id in by_asset and entry.asset_id not in sources:
+            return entry.model_copy(
+                update={"asset_id": None, "binding_id": by_asset[entry.asset_id]}
+            )
+        return entry
+
+    def recover(entry):
+        key = entry.binding_id
+        if key in reconnected:
+            entry = entry.model_copy(update={"binding_id": reconnected[key]})
+        if (
+            entry.binding_id in live.values()
+            or entry.asset_id in reconnected
+            or (entry.asset_id and entry.asset_id == restored_asset)
+        ):
+            returning.add(entry.source_key)
+            if key in lengths:
+                previous[entry.source_key] = lengths[key]
+        return entry
+
+    videos = [current(e) for e in manifest.video_entries if e.asset_id not in aliases]
+    sounds = (
+        [current(manifest.bgm)] if manifest.bgm and manifest.bgm.asset_id not in aliases else []
+    )
+    selected = {e.source_key for e in (*videos, *sounds)}
+    # Restore hidden slots before counting positions, including nonadjacent group deletions.
     for index, raw in detached.get("videos", ()):
-        hidden = EditingVideoEntryV2.model_validate(raw)
+        hidden = recover(EditingVideoEntryV2.model_validate(raw))
         if hidden.source_key not in selected:
             videos.insert(index, hidden)
-    sounds = [EditingBgmEntryV2.model_validate(raw) for raw in detached.get("sounds", ())]
-    if manifest.bgm:
-        sounds.insert(0, manifest.bgm)
-        selected.add(manifest.bgm.source_key)
+    for raw in detached.get("sounds", ()):
+        hidden = recover(EditingBgmEntryV2.model_validate(raw))
+        if hidden.source_key not in selected:
+            sounds.append(hidden)
     if (
         added
         and added.input_role == "video_reference"
-        and not any(entry.binding_id == added.binding_id for entry in videos)
+        and not any(e.binding_id == added.binding_id for e in videos)
     ):
         videos.append(EditingVideoEntryV2(binding_id=added.binding_id))
     if (
         added
         and added.input_role == "audio_reference"
-        and not any(entry.binding_id == added.binding_id for entry in sounds)
+        and not any(e.binding_id == added.binding_id for e in sounds)
     ):
         sounds.append(EditingBgmEntryV2(binding_id=added.binding_id))
 
-    def available(entry: EditingVideoEntryV2 | EditingBgmEntryV2) -> bool:
+    def available(entry):
         if entry.binding_id:
-            return entry.binding_id in live
+            return entry.binding_id in live.values()
+        if entry.asset_id in sources:
+            return entry.asset_id in reconnected
         return entry.asset_id not in removed_assets and (
             entry.asset_id == restored_asset or entry.source_key in selected
         )
 
-    kept = tuple(entry for entry in videos if available(entry))
-    bgm = next((entry for entry in sounds if available(entry)), None)
-    if kept == manifest.video_entries and bgm == manifest.bgm:
+    kept = tuple(e for e in videos if available(e))
+    bgm = next((e for e in sounds if available(e)), None)
+    fitted = fit_manifest(
+        manifest.model_copy(update={"video_entries": kept, "bgm": bgm}),
+        source_durations,
+        previous_durations=previous,
+        returning=returning,
+    )
+    missing = [[i, e.model_dump(mode="json")] for i, e in enumerate(videos) if not available(e)]
+    missing_sounds = [e.model_dump(mode="json") for e in sounds if not available(e)]
+    disconnected = {k: node for k, node in sources.items() if node not in live}
+    if missing or missing_sounds or disconnected:
+        hidden_ids = {e.binding_id for e in videos if e.binding_id and not available(e)}
+        metadata["_detached_editing_inputs"] = {
+            "videos": missing,
+            "sounds": missing_sounds,
+            "sources": disconnected,
+            "durations": {
+                k: lengths.get(k) or source_durations.get(("binding", k)) for k in hidden_ids
+            },
+        }
+    if fitted == manifest and metadata == editor.metadata:
         return editor
-    missing = [
-        [i, entry.model_dump(mode="json")] for i, entry in enumerate(videos) if not available(entry)
-    ]
-    missing_sounds = [entry.model_dump(mode="json") for entry in sounds if not available(entry)]
-    if missing or missing_sounds:
-        metadata["_detached_editing_inputs"] = {"videos": missing, "sounds": missing_sounds}
-    content.manifest.video_entries = kept
-    content.manifest.bgm = bgm
-    content.manifest.manifest_revision += 1
-    content.dirty = True
-    content.active_export = None
-    content.preview = EditingPreviewV2()
+    if fitted != manifest:
+        content.manifest = fitted.model_copy(
+            update={"manifest_revision": manifest.manifest_revision + 1}
+        )
+        content.dirty = True
+        content.active_export = None
+        content.preview = EditingPreviewV2()
     return editor.model_copy(
         update={
             "metadata": metadata,

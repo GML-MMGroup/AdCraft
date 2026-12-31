@@ -18,7 +18,7 @@ from app.persistence.agent_canvas_executor_repository import (
     RUN_BILLING_REQUIRED,
 )
 from app.persistence.agent_canvas_node_revision_write import node_revision_values
-from app.persistence.agent_canvas_repository import reconcile_editing_manifests
+from app.persistence.agent_canvas_repository import _binding_from_row, reconcile_editing_manifests
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -620,6 +620,7 @@ class AgentCanvasCommandRepository:
         updated_node_ids: list[str] = []
         deleted_node_ids: list[str] = []
         removed_assets: set[str] = set()
+        removed_bindings = []
         created_binding_ids: list[str] = []
         deleted_binding_ids: list[str] = []
         run_node_ids: list[str] = []
@@ -952,17 +953,24 @@ class AgentCanvasCommandRepository:
                                 status="applied",
                             )
                         elif operation_type == "delete_binding":
-                            deleted = connection.execute(
-                                delete(AgentCanvasBindingRow).where(
-                                    AgentCanvasBindingRow.workflow_id == plan.workflow_id,
-                                    AgentCanvasBindingRow.binding_id == operation.binding_id,
+                            deleted = (
+                                connection.execute(
+                                    delete(AgentCanvasBindingRow)
+                                    .where(
+                                        AgentCanvasBindingRow.workflow_id == plan.workflow_id,
+                                        AgentCanvasBindingRow.binding_id == operation.binding_id,
+                                    )
+                                    .returning(AgentCanvasBindingRow)
                                 )
+                                .mappings()
+                                .one_or_none()
                             )
-                            if deleted.rowcount != 1:
+                            if deleted is None:
                                 raise _error(
                                     "canvas_binding_not_found",
                                     "Canvas binding was not found.",
                                 )
+                            removed_bindings.append(_binding_from_row(deleted))
                             deleted_binding_ids.append(operation.binding_id)
                             result = AgentOperationResultV2(
                                 operation_id=operation.operation_id,
@@ -1026,9 +1034,13 @@ class AgentCanvasCommandRepository:
                                 f"Operation {operation_type} is not implemented.",
                             )
                         operation_results.append(result)
-                    if deleted_node_ids or deleted_binding_ids:
+                    if deleted_node_ids or deleted_binding_ids or created_binding_ids:
                         reconcile_editing_manifests(
-                            connection, plan.workflow_id, now, removed_assets=removed_assets
+                            connection,
+                            plan.workflow_id,
+                            now,
+                            removed_assets=removed_assets,
+                            removed=tuple(removed_bindings),
                         )
                     next_revision = current_revision + 1
                     connection.execute(

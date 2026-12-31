@@ -201,6 +201,7 @@ class FilmSources:
         ]
         # The timeline has one sound track. It plays the planned music, the director's
         # music or, without either, a planned voice. Other planned sounds are mixed into it.
+        self.stored_manifest = self.content.manifest
         bgm = self.content.manifest.bgm
         sounds = {p.node_id: p.purpose for p in plan if p.purpose in ("music", "voice")}
         music = [key for key, purpose in sounds.items() if purpose == "music"] or [
@@ -242,7 +243,7 @@ class FilmSources:
             for key in selected
             if key in self.nodes
             and self.nodes[key].output_asset_id
-            and not self.nodes[key].output_asset_version_id
+            and (not self.nodes[key].output_asset_version_id or key not in self.bindings)
         }
         asset_ids.update(e.asset_id for e in self.content.manifest.video_entries if e.asset_id)
         if bgm and bgm.asset_id:
@@ -269,17 +270,9 @@ class FilmSources:
         self.sound_requested = bool(
             self.track_id or self.audio_mode not in (None, "none") or self.required_audio_shots
         )
-        if self.editor and any(
-            entry.timeline_start_seconds is None for entry in self.content.manifest.video_entries
-        ):
-            # Older director manifests may only carry an ordered list of inputs.
-            try:
-                self.content = EditingNodeService(
-                    runtime.workflows, self._asset
-                ).content_from_snapshot(self.workflow, self.editor.node_id)
-            except V2PersistenceError:
-                # A missing or shortened source must surface as a shot problem.
-                pass
+        self.editing = EditingNodeService(runtime.workflows, self._asset)
+        if self.editor:
+            self.content = self.editing.content_from_snapshot(self.workflow, self.editor.node_id)
         self.submissions = clip_submissions(runtime.database, workflow_id, self._pinned.values())
 
     def _director_shot(self, number: int, node_id: str) -> ShotSource:
@@ -364,6 +357,12 @@ class FilmSources:
 
     def probe(self, path: Path, media_type: str) -> V2MediaProbeResult:
         return _probe_cached(self._ffprobe, path, media_type)
+
+    def disconnected(self, node_id: str | None) -> bool:
+        if not self.editor or not node_id or node_id in self.bindings:
+            return False
+        detached = self.editor.metadata.get("_detached_editing_inputs", {})
+        return node_id in detached.get("sources", {}).values()
 
     def reference(self, node_id: str) -> dict[str, str]:
         if node_id in self.bindings:

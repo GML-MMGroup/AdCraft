@@ -36,6 +36,7 @@ from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
     AgentCanvasCodexTaskRow,
+    AgentCanvasCodexPlanItemRow,
     AgentCanvasExecutionMemberRow,
     AgentCanvasExecutionResultCommitRow,
     AgentCanvasExecutionRow,
@@ -85,7 +86,8 @@ from app.schemas.agent_canvas_prompt_assertion import (
     PromptAssertionEvidenceV1,
     safe_prompt_assertion_metadata,
 )
-from app.services.agent_canvas_editing_timeline import reconcile_editing_sources
+from app.schemas.agent_canvas_editing import EditingNodeContentV2
+from app.services.agent_canvas_editing_timeline import playable_duration, reconcile_editing_sources
 from app.schemas.v2_persistence import V2EventInsert
 from app.schemas.workflow_v2_projects import ProjectCreate
 from app.services.agent_canvas_requirements import (
@@ -1000,6 +1002,18 @@ class AgentCanvasWorkflowRepository:
                     edit_text_document(
                         connection, current_row, node.structured_content, node.revision, now
                     )
+                    if (
+                        node.node_type in ("video", "audio")
+                        and node.output_asset_id
+                        and node.output_asset_id != current_node.output_asset_id
+                    ):
+                        previous = node_output_versions(connection, [current_row]).get(node.node_id)
+                        reconcile_editing_manifests(
+                            connection,
+                            node.workflow_id,
+                            now,
+                            previous=(node.node_id, previous) if previous else None,
+                        )
                     if node.node_type == "editing" and not same_json(
                         node.parameters, current_node.parameters
                     ):
@@ -1834,6 +1848,14 @@ class AgentCanvasWorkflowRepository:
                     )
                     .values(**values)
                 )
+                if output_asset_id and current["node_type"] in ("video", "audio"):
+                    previous = node_output_versions(connection, [current]).get(node_id)
+                    reconcile_editing_manifests(
+                        connection,
+                        workflow_id,
+                        timestamp,
+                        previous=(node_id, previous) if previous else None,
+                    )
                 invalidate_prompt_preparations_for_source_in_transaction(
                     connection,
                     events=self._events,
@@ -2136,6 +2158,7 @@ class AgentCanvasWorkflowRepository:
                         connection,
                         workflow_id,
                         now,
+                        removed=tuple(_binding_from_row(b) for b in binding_rows),
                         removed_assets={node_row["output_asset_id"]}
                         if node_row["output_asset_id"]
                         else set(),
@@ -2251,6 +2274,15 @@ class AgentCanvasWorkflowRepository:
                     metadata = dict(current.metadata)
                     snapshot = cast(dict[str, JsonValue], metadata.pop("_deletion_snapshot", {}))
                     metadata.pop("_deleted_at")
+                    superseded = "codex_plan_item_key" in metadata and not connection.scalar(
+                        select(AgentCanvasCodexPlanItemRow.item_key).where(
+                            AgentCanvasCodexPlanItemRow.workflow_id == workflow_id,
+                            AgentCanvasCodexPlanItemRow.node_id == node_id,
+                        )
+                    )
+                    if superseded:
+                        metadata.pop("codex_plan_item_key")
+                        metadata.pop("codex_plan_purpose", None)
                     status = snapshot.get("prior_status", current.status)
                     if status == "working":
                         status = "ready" if current.output_asset_id else "draft"
@@ -2269,7 +2301,7 @@ class AgentCanvasWorkflowRepository:
                         .values(**_node_values(node))
                     )
                     restored_ids, skipped_ids = _restore_snapshot_bindings(
-                        connection, node, snapshot, updated_at=now
+                        connection, node, snapshot, updated_at=now, superseded=superseded
                     )
                     self._restore_snapshot_directives(
                         connection, workflow_id, node_id, snapshot, now=now
@@ -2636,7 +2668,11 @@ class AgentCanvasWorkflowRepository:
                         target_node_id=binding.target_node_id,
                     )
                     reconcile_editing_manifests(
-                        connection, workflow_id, now, target_node_id=binding.target_node_id
+                        connection,
+                        workflow_id,
+                        now,
+                        target_node_id=binding.target_node_id,
+                        removed=(binding,),
                     )
                     if user_authoring:
                         _make_target_prompt_user_owned(
@@ -3347,6 +3383,7 @@ def _restore_snapshot_bindings(
     snapshot: dict[str, JsonValue],
     *,
     updated_at: str,
+    superseded: bool,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     restored: list[CanvasBindingV2] = []
     skipped: list[str] = []
@@ -3387,14 +3424,39 @@ def _restore_snapshot_bindings(
         if not set(endpoint_ids).issubset(live_ids) or duplicate is not None:
             skipped.append(str(saved["binding_id"]))
             continue
+        binding = _binding_from_row(values)
+        if superseded and saved["source_node_id"] == node.node_id:
+            editor = (
+                connection.execute(
+                    select(AgentCanvasNodeRow).where(
+                        AgentCanvasNodeRow.node_id == binding.target_node_id,
+                        AgentCanvasNodeRow.node_type == "editing",
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if editor:
+                before = _node_from_row(editor)
+                bindings = _load_target_bindings(
+                    connection, node.workflow_id, binding.target_node_id
+                )
+                candidate = reconcile_editor(connection, before, (*bindings, binding))
+                if not _slot_is_free(before, candidate, audio=node.node_type == "audio"):
+                    skipped.append(binding.binding_id)
+                    continue
         connection.execute(insert(AgentCanvasBindingRow).values(**values))
-        restored.append(_binding_from_row(values))
+        restored.append(binding)
     for target_id in dict.fromkeys(binding.target_node_id for binding in restored):
         _normalize_target_binding_order(
             connection, workflow_id=restored[0].workflow_id, target_node_id=target_id
         )
     reconcile_editing_manifests(
-        connection, node.workflow_id, updated_at, restored_asset=node.output_asset_id
+        connection,
+        node.workflow_id,
+        updated_at,
+        restored_asset=node.output_asset_id,
+        only_if_free=superseded,
     )
     return tuple(binding.binding_id for binding in restored), tuple(skipped)
 
@@ -3413,6 +3475,119 @@ def _restore_node_document(connection: Connection, node: CanvasNodeV2, *, now: s
     )
 
 
+def _slot_is_free(before: CanvasNodeV2, candidate: CanvasNodeV2, *, audio: bool = False) -> bool:
+    """A superseded node can fill a gap but cannot move an active cut."""
+    original = EditingNodeContentV2.model_validate(before.structured_content).manifest
+    restored = EditingNodeContentV2.model_validate(candidate.structured_content).manifest
+    if original.bgm and (audio or original.bgm != restored.bgm):
+        return False
+    if any(e not in restored.video_entries for e in original.video_entries):
+        return False
+    hidden = before.metadata.get("_detached_editing_inputs", {})
+    for _, raw in hidden.get("videos", ()):
+        for entry in restored.video_entries:
+            if (entry.binding_id or entry.asset_id) == (
+                raw.get("binding_id") or raw.get("asset_id")
+            ):
+                if raw.get("timeline_start_seconds") != entry.timeline_start_seconds:
+                    return False
+    return True
+
+
+def _editing_media(
+    connection: Connection,
+    editor: CanvasNodeV2,
+    bindings: tuple[CanvasBindingV2, ...],
+    previous: tuple[str, str] | None,
+    restored_asset: str | None,
+):
+    """Read the same visible takes used by the renderer, under the mutation's lock."""
+    bound = {
+        b.binding_id: b.source.source_node_id
+        for b in bindings
+        if b.target_node_id == editor.node_id and b.source.kind == "node_output"
+    }
+    nodes = (
+        connection.execute(
+            select(AgentCanvasNodeRow).where(
+                AgentCanvasNodeRow.workflow_id == editor.workflow_id,
+                AgentCanvasNodeRow.node_id.in_(set(bound.values())),
+            )
+        )
+        .mappings()
+        .all()
+    )
+    assets = {row["node_id"]: row["output_asset_id"] for row in nodes}
+    pins = node_output_versions(connection, nodes)
+    manifest = EditingNodeContentV2.model_validate(editor.structured_content).manifest
+    entries = list(manifest.video_entries)
+    if manifest.bgm:
+        entries.append(manifest.bgm)
+    direct = {entry.asset_id for entry in entries if entry.asset_id}
+    detached = editor.metadata.get("_detached_editing_inputs", {})
+    direct.update(raw["asset_id"] for _, raw in detached.get("videos", ()) if raw.get("asset_id"))
+    if restored_asset:
+        direct.add(restored_asset)
+    version = AssetVersionRow
+    ids = set(pins.values())
+    if previous:
+        ids.add(previous[1])
+    lengths = {}
+    durations = {}
+    prior = {}
+    for row in connection.execute(
+        select(version.asset_id, version.version_id, version.duration_seconds)
+        .where(
+            version.status == "ready", version.version_id.in_(ids) | version.asset_id.in_(direct)
+        )
+        .order_by(version.version_no.desc())
+    ):
+        if row.duration_seconds:
+            lengths[row.version_id] = row.duration_seconds
+            if row.asset_id in direct:
+                durations.setdefault(("asset", row.asset_id), row.duration_seconds)
+                if previous and row.version_id == previous[1]:
+                    prior["asset", row.asset_id] = row.duration_seconds
+    for binding_id, source_id in bound.items():
+        key = ("binding", binding_id)
+        if duration := lengths.get(pins.get(source_id)):
+            durations[key] = duration
+        if previous and source_id == previous[0] and previous[1] in lengths:
+            prior[key] = lengths[previous[1]]
+    if editor.metadata.get("codex_plan_purpose") == "film":
+        for entry in manifest.video_entries:
+            if entry.source_key in durations:
+                durations[entry.source_key] = playable_duration(entry, durations[entry.source_key])
+    return assets, durations, prior
+
+
+def reconcile_editor(
+    connection: Connection,
+    node: CanvasNodeV2,
+    bindings: tuple[CanvasBindingV2, ...],
+    *,
+    removed: tuple[CanvasBindingV2, ...] = (),
+    added: CanvasBindingV2 | None = None,
+    previous: tuple[str, str] | None = None,
+    removed_assets: set[str] | None = None,
+    restored_asset: str | None = None,
+) -> CanvasNodeV2:
+    assets, durations, prior = _editing_media(
+        connection, node, bindings + removed, previous, restored_asset
+    )
+    return reconcile_editing_sources(
+        node,
+        bindings,
+        added=added,
+        removed=removed,
+        source_assets=assets,
+        source_durations=durations,
+        previous_durations=prior,
+        removed_assets=removed_assets or (),
+        restored_asset=restored_asset,
+    )
+
+
 def reconcile_editing_manifests(
     connection: Connection,
     workflow_id: str,
@@ -3420,8 +3595,11 @@ def reconcile_editing_manifests(
     *,
     target_node_id: str | None = None,
     added: CanvasBindingV2 | None = None,
+    removed: tuple[CanvasBindingV2, ...] = (),
+    previous: tuple[str, str] | None = None,
     removed_assets: set[str] | None = None,
     restored_asset: str | None = None,
+    only_if_free: bool = False,
 ) -> None:
     """Keep editor changes in the graph mutation's write transaction."""
     query = select(AgentCanvasNodeRow).where(
@@ -3447,14 +3625,18 @@ def reconcile_editing_manifests(
     # Undo can restore a direct asset's owner before restoring the editor itself.
     for row in editors:
         node = _node_from_row(row)
-        updated = reconcile_editing_sources(
+        bindings = _load_target_bindings(connection, workflow_id, node.node_id)
+        updated = reconcile_editor(
+            connection,
             node,
-            _load_target_bindings(connection, workflow_id, node.node_id),
+            bindings,
             added=added,
-            removed_assets=removed_assets or (),
+            removed=removed,
+            previous=previous,
+            removed_assets=removed_assets,
             restored_asset=restored_asset,
         )
-        if updated is node:
+        if updated is node or (only_if_free and not _slot_is_free(node, updated)):
             continue
         connection.execute(
             update(AgentCanvasNodeRow)

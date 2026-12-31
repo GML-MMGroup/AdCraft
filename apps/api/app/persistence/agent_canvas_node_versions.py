@@ -20,6 +20,7 @@ from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import 
 )
 from app.persistence.agent_canvas_repository import (
     invalidate_prompt_preparations_for_source_in_transaction,
+    reconcile_editing_manifests,
 )
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -137,6 +138,7 @@ def restore_version(
     node: RowMapping,
     version: NodeVersionV1,
     now: str,
+    previous_version_id: str | None,
 ) -> None:
     workflow_id, node_id = node["workflow_id"], node["node_id"]
     require_workflow_not_purged(connection, workflow_id)
@@ -157,6 +159,13 @@ def restore_version(
         .where(AgentCanvasNodeRow.node_id == node_id)
         .values(**node_revision_values(node, values))
     )
+    if asset_id and node["node_type"] in ("video", "audio"):
+        reconcile_editing_manifests(
+            connection,
+            workflow_id,
+            now,
+            previous=(node_id, previous_version_id) if previous_version_id else None,
+        )
     revision = connection.scalar(
         update(AgentCanvasWorkflowRow)
         .where(AgentCanvasWorkflowRow.workflow_id == workflow_id)

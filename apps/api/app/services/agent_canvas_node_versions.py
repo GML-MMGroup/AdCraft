@@ -346,6 +346,7 @@ class AgentCanvasNodeVersionService:
                         node,
                         target,
                         datetime.now(timezone.utc).isoformat(),
+                        current,
                     )
                     history = self._list(connection, get_node(connection, workflow_id, node_id))
                 connection.commit()
