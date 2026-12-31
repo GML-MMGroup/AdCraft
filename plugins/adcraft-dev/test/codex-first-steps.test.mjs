@@ -266,18 +266,24 @@ test("an unavailable tool may say that it runs nowhere", async t => {
   assert.deepEqual(body.abilities.video, { state: "unavailable", reason: "No tool generates video." });
 });
 
-test("the worker's language model is not recorded as the picture's generator", async t => {
+test("only the model that made a picture is recorded as its generator", async t => {
   const { mock, call, takeover } = await connect(t);
-  success("takeover", await takeover());
-  success("plan", await call("plan", { items: [picture, { ...picture, item_key: "second", title: "Second" }] }));
+  const { agent_model } = success("takeover", await takeover());
+  const other = agent_model.available.find(name => name !== agent.model);
+  const cases = [
+    ["native_tool", agent.model.toUpperCase()], ["native_tool", abilities.text.model], ["native_tool", other], ["native_tool", "None"],
+    ["native_tool", "n/a"], ["user_file", "real-generator"], ["native_tool", "real-generator", "real-generator"],
+  ];
+  const keys = cases.map((_, i) => "bowl" + i);
+  success("plan", await call("plan", { items: keys.map(item_key => ({ ...picture, item_key, title: item_key })) }));
   success("run", await call("run", { all_drafts: true, wait_seconds: 0 }));
-  for (const [node, model, recorded] of [["node_bowl", agent.model.toUpperCase(), undefined], ["node_second", "real-generator", "real-generator"]]) {
-    const { task_id } = mock.latest(node);
+  for (const [i, [method, model, recorded]] of cases.entries()) {
+    const { task_id } = mock.latest("node_" + keys[i]);
     const { claims: [{ out }] } = success("claim", await call("claim", { task_ids: [task_id], ...agent }));
     const { file, file_sha256 } = await handIn(out);
-    success("submit", await call("submit", { task_id, file, file_sha256, agent, method: "native_tool",
+    success("submit", await call("submit", { task_id, file, file_sha256, agent, method,
       tool: "image_gen__imagegen", model, review_note: "One complete bowl." }));
-    assert.equal(mock.submissions.at(-1).execution.model, recorded);
+    assert.equal(mock.submissions.at(-1).execution.model, recorded, model);
     assert.equal(mock.submissions.at(-1).execution.agent.model, agent.model);
   }
 });

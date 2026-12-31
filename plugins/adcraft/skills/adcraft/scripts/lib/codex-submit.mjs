@@ -129,8 +129,11 @@ export async function returnResult(ctx, work, input) {
   if (!script && (!file || text)) invalid("Supply only the actual media file.");
   const { claim_id, input_version } = record;
   const execution = { agent: { ...agent, model: agent.model ?? record.agent.model }, method, tool };
-  // The language model that called a tool is not the model that made the picture or sound.
-  if (method !== "native_tool" || !sameModel(model, execution.agent.model)) execution.model = model;
+  // A language model that calls a tool does not make the picture or sound. Neither does "none".
+  const { used, requested, available = [] } = report?.agent_model ?? {};
+  const writers = [execution.agent.model, report?.abilities?.text?.model, used, requested, ...available];
+  const maker = method === "model_text" || method !== "user_file" && !writers.some(name => sameModel(model, name));
+  if (maker && !/^\s*(none|null|unknown|n\/?a|-*)\s*$/i.test(model ?? "")) execution.model = model;
   const submission = { claim_id, input_version, execution, review_note, text, structured_content, contains_version_ids };
   const form = new FormData();
   const pending = { execution: JSON.parse(JSON.stringify(execution, publicField)) };
