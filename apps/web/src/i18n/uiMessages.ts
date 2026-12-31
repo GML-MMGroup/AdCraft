@@ -933,6 +933,8 @@ export const uiMessages = {
   "Checking whether the run can start.": "正在确认能否开始。",
   "Will retry after cancellation finishes.": "上一次运行取消完成后会自动开始。",
   "Add a prompt and run the node again.": "请先填写提示词，再重新运行。",
+  "The canvas changed after you confirmed. Check the nodes and run them again.": "确认之后画布有改动，请核对节点后重新运行。",
+  "The project was in the trash. Run the nodes again if needed.": "项目当时在回收站里，如仍需要请重新运行。",
   "This project uses Codex. Confirm provider charges before running these nodes.": "本项目使用 Codex。运行这些节点前，请先确认供应商费用。",
   "Confirm command": "确认指令",
   "Reject command": "拒绝指令",

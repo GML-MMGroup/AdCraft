@@ -1652,6 +1652,7 @@ def create_agent_canvas_runtime(
         workflow_id: str,
         node_ids: tuple[str, ...],
         idempotency_key: str,
+        expected_revision: int | None = None,
     ) -> tuple[str, ...]:
         accepted = run_service.start_or_extend(
             workflow_id,
@@ -1661,6 +1662,7 @@ def create_agent_canvas_runtime(
                 source_action="agent_command",
             ),
             idempotency_key=idempotency_key,
+            expected_revision=expected_revision,
         )
         return (accepted.execution_id,)
 

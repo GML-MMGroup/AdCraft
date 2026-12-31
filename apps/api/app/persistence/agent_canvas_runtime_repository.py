@@ -42,6 +42,7 @@ from app.persistence.models import (
     AgentCanvasVideoParameterCompilationSnapshotRow,
     AgentCanvasWorkflowRow,
     AssetVersionRow,
+    ProjectRow,
 )
 from app.schemas.agent_canvas import CanvasNodeErrorV2
 from app.schemas.agent_canvas_codex import CodexTaskBriefV1
@@ -2081,14 +2082,15 @@ class AgentCanvasRuntimeRepository:
         connection: Connection,
         command: CanvasExecutionStartCommandV2,
     ) -> dict[str, GenerationExecutorV1]:
-        workflow_revision = connection.execute(
-            select(AgentCanvasWorkflowRow.revision).where(
-                AgentCanvasWorkflowRow.workflow_id == command.workflow_id
-            )
-        ).scalar_one_or_none()
-        if workflow_revision is None:
+        workflow = connection.execute(
+            select(AgentCanvasWorkflowRow.revision, ProjectRow.status)
+            .outerjoin(ProjectRow, ProjectRow.project_id == AgentCanvasWorkflowRow.project_id)
+            .where(AgentCanvasWorkflowRow.workflow_id == command.workflow_id)
+        ).one_or_none()
+        # Work that was waiting must not start, and cost, in a project the user threw away.
+        if workflow is None or workflow.status == "trashed":
             raise _error("workflow_not_found", "Workflow was not found.")
-        if not command.node_scoped and int(workflow_revision) != command.expected_workflow_revision:
+        if not command.node_scoped and workflow.revision != command.expected_workflow_revision:
             raise _error(
                 "run_intent_stale",
                 "Workflow authoring changed before Run admission.",

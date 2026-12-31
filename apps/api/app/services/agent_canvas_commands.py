@@ -23,7 +23,7 @@ from app.services.agent_canvas_command_replan import AgentCommandReplanService
 from app.services.agent_canvas_outside_calls import provider_enabled
 
 
-RunNodes = Callable[[str, tuple[str, ...], str], tuple[str, ...]]
+RunNodes = Callable[[str, tuple[str, ...], str, int], tuple[str, ...]]
 
 
 class AgentCanvasCommandService:
@@ -227,8 +227,12 @@ class AgentCanvasCommandService:
         error_code = "run_queue_failed"
         try:
             if self._run_nodes:
+                # A start that had to wait must not pick up what was edited since.
                 queued_execution_ids = self._run_nodes(
-                    plan.workflow_id, node_ids, f"agent-command:{plan.plan_id}"
+                    plan.workflow_id,
+                    node_ids,
+                    f"agent-command:{plan.plan_id}",
+                    receipt.workflow_revision,
                 )
         except Exception as error:
             error_code = str(getattr(error, "code", "run_queue_failed"))

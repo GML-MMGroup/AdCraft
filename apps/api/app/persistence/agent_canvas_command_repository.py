@@ -51,6 +51,7 @@ from app.services.agent_canvas_authoring_validation import (
 
 ModelSelectionValidator = Callable[[str, str, str | None], object]
 PENDING_COMMAND_RUN = {"run_admission_pending", "execution_cancelling"}
+CANVAS_CHANGED = "The canvas changed after you confirmed. Check the nodes and run them again."
 
 
 class AgentCanvasCommandRepository:
@@ -1510,6 +1511,9 @@ def _run_receipt(
             "execution_cancelling": "Will retry after cancellation finishes.",
             RUN_BILLING_REQUIRED: RUN_BILLING_MESSAGE,
             "node_prompt_empty": "Add a prompt and run the node again.",
+            "workflow_state_conflict": CANVAS_CHANGED,
+            "run_intent_stale": CANVAS_CHANGED,
+            "workflow_not_found": "The project was in the trash. Run the nodes again if needed.",
         }.get(error_code, f"Review the selected nodes and try again ({error_code}).")
         summary = (summary + " " if local_edits else "") + "Run not started. " + reason
     return receipt.model_copy(

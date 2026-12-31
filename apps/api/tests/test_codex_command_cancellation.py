@@ -177,6 +177,58 @@ def test_refused_command_is_never_shown_as_queued(settings, recorder, deferred):
             runtime.database.dispose()
 
 
+def _change(client, path, node, change):
+    if change == "trash":
+        project = "/api/v2/projects/" + client.get(path).json()["project_id"]
+        etag = client.get(project).headers["etag"]
+        removed = client.delete(project, headers={"If-Match": etag})
+        assert removed.status_code in (200, 204), removed.text
+        return
+    prompt = {"generation_prompt": "Written after the confirmation"}
+    other = create_node(client, path.rpartition("/")[2], "text") if change == "input" else None
+    headers = {"If-Match": client.get(path).headers["etag"]}
+    if change == "prompt":
+        client.patch(f"{path}/nodes/{node}", headers=headers, json=prompt).raise_for_status()
+        return
+    client.post(
+        f"{path}/bindings",
+        headers=headers,
+        json={
+            "source": {"kind": "node_output", "source_node_id": other},
+            "target_node_id": node,
+            "input_role": "text_context",
+        },
+    ).raise_for_status()
+
+
+@pytest.mark.parametrize("change", ["prompt", "input", "trash"])
+def test_waiting_command_never_starts_anything_but_what_was_confirmed(settings, recorder, change):
+    with TestClient(create_app(settings)) as client:
+        wf = new_project(client)
+        path = f"/api/v2/workflows/{wf}"
+        node = create_node(client, wf, "text")
+        runtime = create_agent_canvas_runtime(settings, bootstrap_model_policy=False)
+        try:
+            stopped = _cancel(client, runtime, wf)
+            plan_id = _plan(runtime, wf, (node,))
+            _confirm(client, path, plan_id, client.get(path).headers["etag"])
+            assert _receipt(client, path, plan_id)["error_code"] == "execution_cancelling"
+            _change(client, path, node, change)
+            for _ in range(2):
+                _recover_agent_canvas_continuations(settings)
+                _recover_agent_canvas_provider_tasks(settings)
+            assert recorder == []
+            (only,) = runtime.runtime_repository.list_executions()
+            assert only.execution_id == stopped
+            receipt = _receipt(client, path, plan_id)
+            assert receipt["status"] == "not_applied"
+            assert receipt["queued_execution_ids"] == []
+            assert receipt["operation_results"][0]["status"] == "failed"
+            assert "not started" in receipt["summary"].lower()
+        finally:
+            runtime.database.dispose()
+
+
 @pytest.mark.parametrize("already_admitted", [False, True])
 def test_restart_either_side_of_admission_preserves_edits_once(
     settings, recorder, monkeypatch, already_admitted
