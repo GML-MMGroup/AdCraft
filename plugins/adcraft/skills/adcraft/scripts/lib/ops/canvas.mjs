@@ -167,7 +167,7 @@ function skippedNode(workflow, node, byId, zh) {
   return { status: "blocked", error: zh ? `先补齐${names}，再重新运行这个节点。` : `Finish ${names} first, then run this node again.` };
 }
 
-function mediaUrl(endpoints, assetId, versionId) {
+export function mediaUrl(endpoints, assetId, versionId) {
   const url = new URL(`/api/v2/assets/${encodeURIComponent(assetId)}/content`, endpoints.web || endpoints.api);
   if (versionId) url.searchParams.set("v", versionId);
   return url.href;

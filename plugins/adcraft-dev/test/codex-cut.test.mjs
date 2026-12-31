@@ -91,6 +91,37 @@ for (const language of ["zh", "en"]) {
     assert.equal(mock.editor, editor);
   });
 
+  test("saving a hand-made cut never delivers the automatic film instead, in " + language, async t => {
+    const { mock, call } = await setup(t, { language });
+    mock.export();
+    const film = async args => {
+      const result = await call("save", args);
+      const node = result.nodes?.find(node => node.id === "node_film");
+      return { ...result, bytes: node && await readFile(node.saved_to), node };
+    };
+    for (const args of [{}, { node_ids: ["node_film"] }]) {
+      mock.editor = { automatic: true };
+      const automatic = success("save", await film(args));
+      assert.deepEqual(automatic.bytes, media.video);
+      assert.equal(automatic.state, "ready");
+      mock.editor = editor;
+      mock.editorCurrent = true;
+      const own = await film(args);
+      assert.deepEqual(own.bytes, hand);
+      assert.equal(own.node.asset_id, "asset_hand");
+      assert.match(own.node.media_url, /asset_hand/);
+      assert.equal(own.state, "partial");
+      assert.match(own.summary, language === "zh" ? /手动剪辑.*未核对/ : /hand-made cut.*not checked by AdCraft/i);
+      mock.editorCurrent = false;
+      const choice = language === "zh" ? /手动剪辑.*编辑器.*自动/ : /hand-made cut.*editor.*automatic/i;
+      const stale = await film(args);
+      assert.equal(stale.node, undefined);
+      if (args.node_ids) assert.match(stale.error.message, choice);
+      else assert.ok(stale.files.length && stale.warnings.some(text => choice.test(text)));
+    }
+    assert.equal(renders(mock).length, 0);
+  });
+
   test("film, canvas and wait prioritize missing shots and a required mix over export in " + language, async t => {
     const { mock, call } = await setup(t, { language });
     mock.export();
@@ -150,6 +181,9 @@ for (const legacy of [false, true]) {
       assert.equal(/does not include.*editor/i.test(result.summary), !mock.editor.automatic);
       assert.equal(result.film_state, undefined);
       assert.deepEqual(await readFile(result.nodes[0].saved_to), media.video);
+      const saved = success("save", await call("save", { project_id, node_ids: ["node_film"] }));
+      assert.equal(/does not include.*editor/i.test(saved.summary), !mock.editor.automatic);
+      assert.deepEqual(await readFile(saved.nodes[0].saved_to), media.video);
     }
     assert.equal(renders(mock).length, 3);
     assert.ok(!mock.requests.some(request => request.path === "/film"));

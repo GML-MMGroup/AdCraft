@@ -74,7 +74,7 @@ function checkInputs(workflow, node, manifest) {
 
 const running = (item) => item?.status === "queued" || item?.status === "exporting";
 
-function edited(node) {
+export function edited(node) {
   const timeline = node.parameters?.cutia_editor_v1;
   return timeline != null && timeline.automatic !== true;
 }

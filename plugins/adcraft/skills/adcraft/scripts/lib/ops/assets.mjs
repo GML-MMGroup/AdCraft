@@ -5,7 +5,9 @@ import { projectWork, readReport } from "../codex-folder.mjs";
 import { saveMedia } from "../media.mjs";
 import { sanitizeTitle } from "../title.mjs";
 import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
-import { summarizeNodes } from "./canvas.mjs";
+import { mediaUrl, summarizeNodes } from "./canvas.mjs";
+import { checkFilm, filmSummary, projectState, usesCodex } from "./executor.mjs";
+import { edited } from "./film.mjs";
 import { resolveProject } from "./projects.mjs";
 import { resolveReferences } from "./references.mjs";
 
@@ -85,8 +87,9 @@ export async function upload(ctx, { project_id, paths, place_on_canvas = true })
   };
 }
 
-async function selectResults(ctx, api, project, { node_ids, asset_ids }) {
+async function selectResults(ctx, api, project, { node_ids, asset_ids }, zh) {
   const { workflow } = await loadWorkflow(api, project.workflow_id);
+  const endpoints = await ctx.getEndpoints();
   const assets = new Map(workflow.assets.map((asset) => [asset.asset_id, asset]));
   if (asset_ids?.length) {
     // Unplaced uploads do not appear in workflow.assets.
@@ -98,11 +101,31 @@ async function selectResults(ctx, api, project, { node_ids, asset_ids }) {
   const all = node_ids === undefined && asset_ids === undefined;
   const selected = summarizeNodes(workflow, null, {
     nodeIds: all ? undefined : node_ids ?? [],
-    endpoints: await ctx.getEndpoints(),
+    endpoints,
   });
+  const codex = selected.some((node) => node.type === "editing") && usesCodex(await projectState(ctx, project));
   const nodes = [];
   const results = new Map();
   const warnings = [];
+  const notes = [];
+  // An editing node's output is the automatic render, even after the user edits the cut.
+  async function replaceByHandCut(node) {
+    const title = sanitizeTitle(node.title);
+    if (!codex) {
+      const source = workflow.nodes.find((item) => item.node_id === node.id);
+      if (node.asset_id && edited(source)) {
+        notes.push(`“${title}” is the automatic timeline. It does not include changes made in the editor.`);
+      }
+      return;
+    }
+    const film = await checkFilm(ctx, project, node.id);
+    if (!film.hand_cut) return;
+    const { export_asset_id: id, export_is_current: current } = film.hand_cut;
+    for (const key of ["asset_id", "asset_version_id", "media_url"]) delete node[key];
+    if (!current || !id) return filmSummary(film, zh);
+    Object.assign(node, { status: "ready", asset_id: id, media_url: mediaUrl(endpoints, id) });
+    notes.push(zh ? `《${title}》是手动剪辑，AdCraft 未核对。` : `“${title}” is the hand-made cut, not checked by AdCraft.`);
+  }
   function include(id, version, title, mediaType, node) {
     const key = id + "@" + version;
     if (!results.has(key)) {
@@ -115,8 +138,10 @@ async function selectResults(ctx, api, project, { node_ids, asset_ids }) {
     if (node) results.get(key).nodes.push(node);
   }
   for (const node of selected) {
+    const unexported = node.type === "editing" && await replaceByHandCut(node);
     if (!node.asset_id) {
-      if (!all) warnings.push(`No finished media for ${node.title || node.id}. ${node.error ?? "Check adcraft_canvas."}`);
+      if (unexported) warnings.push(unexported);
+      else if (!all) warnings.push(`No finished media for ${node.title || node.id}. ${node.error ?? "Check adcraft_canvas."}`);
       continue;
     }
     const asset = assets.get(node.asset_id);
@@ -133,13 +158,14 @@ async function selectResults(ctx, api, project, { node_ids, asset_ids }) {
     }
     include(id, asset.version_id, asset.display_name, asset.media_type);
   }
-  return { nodes, results, warnings };
+  return { nodes, results, warnings, notes };
 }
 
 export async function save(ctx, input) {
   const project = await resolveProject(ctx, input.project_id);
   const api = await ctx.getApi();
-  const { nodes, results, warnings } = await selectResults(ctx, api, project, input);
+  const zh = (await readReport(projectWork(ctx, api, project)))?.language === "zh";
+  const { nodes, results, warnings, notes } = await selectResults(ctx, api, project, input, zh);
   if (!results.size) {
     throw new AdcraftError("no_ready_media", warnings[0] || "This project has no finished media to save.", {
       hint: "Check adcraft_canvas for ready results or specify an uploaded asset_id.", details: { warnings },
@@ -162,11 +188,12 @@ export async function save(ctx, input) {
     }
   }
   if (!files.length) throw failure;
-  const zh = (await readReport(projectWork(ctx, api, project)))?.language === "zh";
   const name = sanitizeTitle(project.name);
+  const issues = [...warnings, ...notes];
+  const summary = [zh ? `已从《${name}》保存 ${files.length} 个文件。` : `Saved ${files.length} file${files.length === 1 ? "" : "s"} from “${name}”.`];
+  if (warnings.length) summary.push(zh ? "部分结果暂不可用。" : "Some results were unavailable.");
   return {
-    summary: zh ? `已从《${name}》保存 ${files.length} 个文件。` + (warnings.length ? "部分结果暂不可用。" : "")
-      : `Saved ${files.length} file${files.length === 1 ? "" : "s"} from “${name}”.` + (warnings.length ? " Some results were unavailable." : ""),
-    data: { state: warnings.length ? "partial" : "ready", project, nodes, files, ...(warnings.length && { warnings }) },
+    summary: [...summary, ...notes].join(zh ? "" : " "),
+    data: { state: issues.length ? "partial" : "ready", project, nodes, files, ...(issues.length && { warnings: issues }) },
   };
 }
