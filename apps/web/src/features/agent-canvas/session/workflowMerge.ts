@@ -19,6 +19,13 @@ function newerNode(left: CanvasNodeV2, right: CanvasNodeV2): CanvasNodeV2 {
   return timestamp(right.updated_at) > timestamp(left.updated_at) ? right : left;
 }
 
+// A run can end without touching the node, so its attempt is compared on its own.
+function newerAttempt(left: CanvasNodeV2["latest_attempt"], right: CanvasNodeV2["latest_attempt"]) {
+  if (!left || !right) return left ?? right;
+  return (timestamp(right.created_at) - timestamp(left.created_at)
+    || timestamp(right.updated_at) - timestamp(left.updated_at)) > 0 ? right : left;
+}
+
 export function mergeAgentCanvasNode(
   current: CanvasNodeV2,
   incoming: CanvasNodeV2,
@@ -29,8 +36,10 @@ export function mergeAgentCanvasNode(
   ) {
     return current;
   }
+  const node = newerNode(current, incoming);
   return {
-    ...newerNode(current, incoming),
+    ...node,
+    latest_attempt: newerAttempt(node.latest_attempt, incoming.latest_attempt),
     position: current.position,
   };
 }

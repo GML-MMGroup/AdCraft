@@ -275,20 +275,28 @@ describe("Codex task badges", () => {
     expect(at("2100-01-01T00:00:00Z")).toBe("Completed");
   });
 
-  it("explains a dependency skip with no task instead of treating it as completion", () => {
+  it.each([
+    ["en-US", null, "BlockedAn input was missing, so this node did not start. Run it again once its inputs are ready."],
+    ["en-US", "A required input ended without a usable result.", "BlockedAn input was missing, so this node did not start. Run it again once its inputs are ready."],
+    ["zh-CN", "A required input ended without a usable result.", "受阻上次运行时缺少上游结果，未开始。请在输入就绪后重新运行。"],
+  ] as const)("explains a dependency skip with no task once and in plain words (%s, %s)", (locale, message, expected) => {
     const node = nodeFor(queued);
     const context = contextFor({ ...queued, queued: null });
     node.latest_attempt = {
-      status: "skipped_dependency", error: null, updated_at: state.updated_at,
+      status: "skipped_dependency",
+      error: message && { code: "skipped_dependency", message, retryable: false },
+      updated_at: state.updated_at,
       created_at: state.updated_at, execution_id: "execution", member_id: "member",
       run_intent_snapshot_id: null,
     };
     render(
-      <CodexCanvasContext.Provider value={context}>
-        <CodexNodeBadge node={node} />
-      </CodexCanvasContext.Provider>,
+      <LocaleProvider initialLocale={locale}>
+        <CodexCanvasContext.Provider value={context}>
+          <CodexNodeBadge node={node} />
+        </CodexCanvasContext.Provider>
+      </LocaleProvider>,
     );
-    expect(screen.getByRole("status").textContent).toContain("Finish the missing inputs");
+    expect(screen.getByRole("status").textContent).toBe(expected);
   });
 });
 

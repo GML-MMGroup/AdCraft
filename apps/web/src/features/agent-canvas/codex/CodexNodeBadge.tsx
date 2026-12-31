@@ -79,7 +79,7 @@ export function CodexNodeBadge({ node, asset, expanded = false, currentVersion }
     queued && copy.waitingFor(waitingOn ?? ""),
     task?.status === "waiting" && copy.unclaimed,
     skipped && copy.skipped,
-    error && codexErrorMessage(error, language),
+    error && error.code !== "skipped_dependency" && codexErrorMessage(error, language),
     task?.stage && copy.stage[task.stage],
     agent && copy.role[agent.role],
     method === "local_composition" && (node.node_type === "audio" ? copy.mix : copy.composed),

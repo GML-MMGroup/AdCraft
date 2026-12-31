@@ -186,6 +186,7 @@ const NODE_DETAIL_EVENTS = new Set([
   "node_blocked",
   "node_skipped",
   "node_cancelled",
+  "execution_member_skipped_dependency",
   "node_prompt_preparation_started",
   "node_prompt_preparation_completed",
   "node_prompt_preparation_failed",

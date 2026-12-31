@@ -331,10 +331,12 @@ describe("runtimeEventPolicy", () => {
         refreshChat: true,
       });
     }
-    expect(runtimeEventPolicy(event("execution_member_skipped_dependency"))).toMatchObject({
+    // The node's last attempt changed, so the canvas must read that node again.
+    expect(runtimeEventPolicy(event("execution_member_skipped_dependency", { node_id: "node-1" }))).toMatchObject({
       refreshRuntime: true,
       refreshChat: true,
       refreshWorkflow: false,
+      refreshNodeId: "node-1",
     });
   });
 
