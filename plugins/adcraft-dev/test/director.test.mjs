@@ -250,6 +250,36 @@ test("an accepted answer can still fail in the worker with the same question ope
   assert.deepEqual(view.next[0].arguments, { project_id: project.id, page: "canvas" });
 });
 
+test("a confirmed plan reports a refused run and waits for one that starts later", async () => {
+  const plan = fixtures.command_plan.timeline.items[0].command_plan;
+  const created = "2026-12-31T08:00:00.000000";
+  const receipt = { plan_id: plan.plan_id, status: "not_applied", created_at: created, summary: "Run not started.",
+    operation_results: [{ operation_id: "render", node_id: "node_video", status: "failed" }] };
+  const older = { ...receipt, status: "applied", summary: "Updated.", run_queue_errors: [],
+    operation_results: [{ operation_id: "render", node_id: "node_video", status: "queued" }] };
+  const refused = message => ({ ...receipt, error_code: "node_prompt_empty", error_message: message, run_queue_errors: ["node_prompt_empty"] });
+  for (const [item, state, reply, tool] of [
+    [refused("Add a prompt and run the node again."), "failed", /^No generation started\. Add a prompt/, "adcraft_run"],
+    [older, "failed", /saved the plan changes, but no generation started/, "adcraft_run"],
+    [{ ...receipt, error_code: "execution_cancelling", error_message: "Will retry after cancellation finishes.",
+      run_queue_errors: ["execution_cancelling"], summary: "Run not started. Will retry after cancellation finishes." },
+    "working", /Will retry after cancellation finishes/, "adcraft_wait"],
+  ]) {
+    const f = mock("command_plan", {
+      read(path) {
+        if (!f.posts.length) return;
+        if (path.endsWith("/timeline")) return { items: [{ entry_type: "action_receipt", speaker: "adcraft_video_agent",
+          sequence_no: 9, content: item.summary, action_receipt: item }], next_cursor: 10, guidance_session: null };
+        if (path.endsWith("/turns/turn_next")) return { turn_id: "turn_next", status: "completed",
+          turn_kind: "command_action", request: { plan_id: plan.plan_id, action: "confirm" } };
+      },
+    });
+    const view = await f.respond((await f.read()).pending, { action: "confirm", confirm_cost: true });
+    assert.equal(view.state, state);
+    assert.match(view.reply, reply);
+    assert.equal(view.next[0].tool, tool);
+  }
+});
 test("a plan expiring in the worker closes confirmation even if the local clock is behind", async () => {
   const plan = fixtures.command_plan.timeline.items[0].command_plan;
   const f = mock("command_plan", {

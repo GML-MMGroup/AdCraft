@@ -311,6 +311,9 @@ after uninstalling, run `codex plugin marketplace remove adcraft-local` or
   that use Codex check which clip versions went into an export. Exports made
   before the update have no such record. The old file still plays. Export the
   film again to mark it as finished. Rendering is local and free.
+- **A film exported before the update shows another take than the canvas** — If
+  you copied a clip and its original then got a new version, the old export used
+  that newer take. Export the film again to use the take on the canvas.
 - **Missing provider model, poor result or placeholder** — The assistant should
   report the actual result. Ask to open **API Space** to check the model
   or request another AdCraft attempt. A retry may cost money.

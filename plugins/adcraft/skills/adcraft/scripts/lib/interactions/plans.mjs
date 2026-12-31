@@ -71,11 +71,19 @@ function restart(project_id, node) {
   return { tool: "adcraft_open", arguments: { project_id, page: "canvas" }, why: "Review the target on the canvas." };
 }
 
+// AdCraft starts these runs itself, without another confirmation.
+const STARTS_LATER = ["execution_cancelling", "run_admission_pending"];
+
 export async function checkPlanRuns(ctx, project, planId, items, view) {
   const receipt = items.findLast(item => item.action_receipt?.plan_id === planId)?.action_receipt;
-  const queued = receipt?.operation_results?.filter(op => op.status === "queued" && op.node_id) ?? [];
-  if (!queued.length) return [];
-  const ids = [...new Set(queued.map(op => op.node_id))];
+  if (STARTS_LATER.includes(receipt?.error_code)) {
+    view.state = "working";
+    return [];
+  }
+  const refused = receipt?.run_queue_errors?.length > 0;
+  const runs = receipt?.operation_results?.filter(op => op.node_id && (op.status === "queued" || refused && op.status === "failed")) ?? [];
+  if (!runs.length) return [];
+  const ids = [...new Set(runs.map(op => op.node_id))];
   const { workflow, runtime, settled } = await waitForNodes(ctx, project, ids, { waitSeconds: 0 });
   // The timeline receipt predates queue admission. Keep UTC microseconds when comparing attempts.
   const created = receipt.created_at.replace(/Z$/, "");
@@ -93,7 +101,9 @@ export async function checkPlanRuns(ctx, project, planId, items, view) {
     view.state = started.length ? "partial" : "failed";
     view.error_code = "run_queue_failed";
     view.reply = started.length ? "Only part of the plan started. Check the remaining drafts before trying again."
-      : "AdCraft saved the plan changes, but no generation started. Any existing results are from earlier runs.";
+      : (receipt.status === "not_applied" ? "No generation started."
+        : "AdCraft saved the plan changes, but no generation started. Any existing results are from earlier runs.")
+        + (receipt.error_message ? " " + receipt.error_message : "");
     view.next.push(...missed.map(node => restart(project.id, node)));
   } else if (!settled) {
     view.state = "working";

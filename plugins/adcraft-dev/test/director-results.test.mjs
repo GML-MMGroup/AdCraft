@@ -47,7 +47,8 @@ test("command plan results through FastAPI and SQLite", {
       const { data: { nodes: [node] } } = await api.get(base);
       const { data: { items } } = await api.get(base + "/chat/timeline");
       const receipt = items.findLast(i => i.action_receipt?.plan_id).action_receipt;
-      assert.equal(receipt.operation_results.filter(op => op.status === "queued").length, 2);
+      assert.equal(receipt.operation_results.filter(op => op.status === "failed").length, 2);
+      assert.equal(receipt.run_queue_errors.length, 1);
       if (existing) {
         assert.equal(node.output_asset_version_id, picture.output_asset_version_id);
         assert.equal(node.latest_attempt.execution_id, picture.latest_attempt.execution_id);
@@ -61,6 +62,7 @@ test("command plan results through FastAPI and SQLite", {
       for (const result of [outcome, later.data]) {
         assert.ok(["failed", "needs_input"].includes(result.state), result.state);
         assert.match(result.reply, /no generation started/i);
+        assert.ok(result.reply.endsWith(receipt.error_message), result.reply);
         assert.ok(!result.next.some(n => ["adcraft_wait", "adcraft_save"].includes(n.tool)));
         const step = result.next.find(n => n.tool === tool);
         assert.equal(step?.arguments.project_id, plan.project.id);
