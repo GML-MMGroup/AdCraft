@@ -3,6 +3,7 @@ import { NodeWorkbenchFeedbackContext } from "./nodeWorkbenchFeedbackContext.ts"
 
 import type { CanvasNodeTypeV2 } from "../../../types-v2.ts";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
 
 export function NodeWorkbenchShell({
   nodeType,
@@ -16,7 +17,7 @@ export function NodeWorkbenchShell({
   return (
     <section
       className={`agent-node-workbench agent-node-workbench--${nodeType}`}
-      aria-label={t("{type} node workbench", { type: nodeType })}
+      aria-label={t("{type} node workbench", { type: t(AGENT_CANVAS_NODE_LABELS[nodeType]).toLowerCase() })}
     >
       <NodeWorkbenchFeedbackContext.Provider value={feedbackTarget}>
         {children}

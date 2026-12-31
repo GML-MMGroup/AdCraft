@@ -1083,6 +1083,15 @@ function normalizeRolePromptCompactionDecisionV2(
   };
 }
 
+export function normalizePromptPreparationRetry(value: unknown, path = "promptPreparationRetry") {
+  const record = expectRecord(value, path);
+  forbidUnknownFields(record, ["operation_id", "status"], path);
+  return {
+    operation_id: expectNonEmptyString(record.operation_id, `${path}.operation_id`),
+    status: expectLiteral(record.status, new Set(["queued"] as const), `${path}.status`),
+  };
+}
+
 function normalizeNodePromptPreparationV1(
   value: unknown,
   path: string,

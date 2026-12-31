@@ -25,6 +25,7 @@ export const agentCanvasApi = {
   getFilm: v2Api.getFilm,
   assembleFilm: v2Api.assembleFilm,
   agentCanvasNode: v2Api.agentCanvasNode,
+  retryPromptPreparation: v2Api.retryPromptPreparation,
   patchAgentCanvasLayout: v2Api.patchAgentCanvasLayout,
   createAgentCanvasNode: v2Api.createAgentCanvasNode,
   patchAgentCanvasNode: v2Api.patchAgentCanvasNode,

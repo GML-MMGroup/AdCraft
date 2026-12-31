@@ -1,0 +1,412 @@
+import { describe, expect, it } from "vitest";
+import { editingFixture } from "./fixtures.test-support.ts";
+import { CUTIA_PROJECT_KEY, initialCutiaSnapshot, snapshotKey, type CutiaSnapshot } from "./project.ts";
+
+function assemble(sourceLength = 4) {
+  const { workflow, node } = editingFixture();
+  const manifest = node.structured_content.manifest as {
+    video_entries: Record<string, unknown>[];
+    timeline_duration_seconds: number;
+    manifest_revision: number;
+    bgm: Record<string, unknown> | null;
+  };
+  workflow.assets[1].duration_seconds = 10;
+  for (const asset_id of ["a", "b", "c", "d"]) workflow.assets.push({
+    ...workflow.assets[0], asset_id, duration_seconds: sourceLength,
+  });
+  function cut(...shots: [string, number][]) {
+    let start = 0;
+    manifest.video_entries = shots.map(([asset_id, duration]) => {
+      const entry = { asset_id, timeline_start_seconds: start, trim_end_seconds: duration, volume: 0.6 };
+      start += duration;
+      return entry;
+    });
+    manifest.timeline_duration_seconds = start;
+    manifest.manifest_revision++;
+  }
+  cut(["a", 3], ["b", 2]);
+  function save() {
+    const snapshot = initialCutiaSnapshot(workflow, node);
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot };
+    return snapshot;
+  }
+  return { cut, save, manifest, workflow };
+}
+
+function timing(snapshot: CutiaSnapshot, trackId = "main-video") {
+  const track = snapshot.project.scenes[0].tracks.find(track => track.id === trackId);
+  return track?.elements.map(({ id, startTime, duration, trimStart, trimEnd }) =>
+    [id, startTime, duration, trimStart, trimEnd]) ?? [];
+}
+
+describe("reconciles the saved browser edit with assembly", () => {
+  it("reopens a 3+2 cut as 2+3 on unchanged assets, including the original audio", () => {
+    const { save, cut } = assemble();
+    const first = save();
+    const [video, original] = first.project.scenes[0].tracks;
+    if (video.type !== "video" || original.type !== "audio") throw new Error("Expected clips with separate audio");
+    video.transitions = [{ id: "d", type: "dissolve", duration: 0.4, fromElementId: "video:a", toElementId: "video:b" }];
+    video.elements[0].opacity = 0.65;
+    original.elements[1].volume = 0.23;
+    const rendered = snapshotKey(first);
+    cut(["a", 2], ["b", 3]);
+    const next = save();
+    expect(timing(next)).toEqual([["video:a", 0, 2, 0, 2], ["video:b", 2, 3, 0, 1]]);
+    expect(timing(next, "native-audio")).toEqual([["audio:a", 0, 2, 0, 2], ["audio:b", 2, 3, 0, 1]]);
+    expect(next.project.scenes[0].tracks[0]).toMatchObject({ transitions: video.transitions });
+    expect(next.project.scenes[0].tracks[0].elements[0]).toMatchObject({ opacity: 0.65 });
+    expect(next.project.scenes[0].tracks[1].elements[1]).toMatchObject({ volume: 0.23 });
+    expect(snapshotKey(next)).not.toBe(rendered);
+    expect(snapshotKey(first)).toBe(rendered);
+    expect(save()).toEqual(next);
+  });
+
+  it("retimes existing shots before inserting, moving and removing shots and follows the music length", () => {
+    const { save, cut, manifest } = assemble();
+    const first = save();
+    const music = first.project.scenes[0].tracks.find(track => track.id === "bgm");
+    if (music?.type !== "audio") throw new Error("Expected music");
+    music.elements[0].volume = 0.12;
+    cut(["a", 2], ["c", 1], ["b", 3]);
+    const extended = save();
+    expect(timing(extended)).toEqual([["video:a", 0, 2, 0, 2], ["video:c", 2, 1, 0, 3], ["video:b", 3, 3, 0, 1]]);
+    expect(timing(extended, "bgm")).toEqual([["bgm:0", 0, 6, 0, 4]]);
+    expect(extended.project.scenes[0].tracks.find(track => track.id === "bgm")?.elements[0]).toMatchObject({ volume: 0.12 });
+    cut(["b", 1], ["a", 2]);
+    manifest.video_entries.push({ asset_id: "c", enabled: false });
+    const shorter = save();
+    expect(timing(shorter)).toEqual([["video:b", 0, 1, 0, 3], ["video:a", 1, 2, 0, 2]]);
+    expect(timing(shorter, "native-audio")).toEqual([["audio:b", 0, 1, 0, 3], ["audio:a", 1, 2, 0, 2]]);
+    expect(timing(shorter, "bgm")).toEqual([["bgm:0", 0, 3, 0, 7]]);
+    expect(shorter.project.metadata.duration).toBe(3);
+    expect(save()).toEqual(shorter);
+  });
+
+  it("grows and shortens repeated music without bringing back hand-deleted clips", () => {
+    const { save, cut, workflow } = assemble();
+    workflow.assets[1].duration_seconds = 2;
+    const first = save();
+    first.project.scenes[0].tracks[0].elements.pop();
+    cut(["a", 4], ["b", 3]);
+    const extended = save();
+    expect(timing(extended, "bgm")).toEqual([
+      ["bgm:0", 0, 2, 0, 0], ["bgm:1", 2, 2, 0, 0], ["bgm:2", 4, 2, 0, 0], ["bgm:3", 6, 1, 0, 1],
+    ]);
+    expect(timing(extended)).toEqual([["video:a", 0, 4, 0, 0]]);
+    cut(["a", 1]);
+    expect(timing(save(), "bgm")).toEqual([["bgm:0", 0, 1, 0, 1]]);
+  });
+
+  it("uses the new music source when its loops change with the cut", () => {
+    const { save, cut, workflow, manifest } = assemble();
+    save();
+    workflow.assets.push({ ...workflow.assets[1], asset_id: "song", duration_seconds: 4 });
+    manifest.bgm = { asset_id: "song" };
+    cut(["a", 3], ["b", 3]);
+    const music = save().project.scenes[0].tracks.find(track => track.id === "bgm");
+    expect(music?.elements).toMatchObject([
+      { mediaId: "song", startTime: 0, duration: 4 },
+      { mediaId: "song", startTime: 4, duration: 2 },
+    ]);
+  });
+
+  it("leaves hand-shortened music alone when the new plan would add a loop", () => {
+    const { save, cut, workflow } = assemble();
+    workflow.assets[1].duration_seconds = 5;
+    const first = save();
+    const music = first.project.scenes[0].tracks.find(track => track.id === "bgm")!;
+    Object.assign(music.elements[0], { duration: 3, trimEnd: 2 });
+    cut(["a", 3], ["b", 3]);
+    expect(timing(save(), "bgm")).toEqual([["bgm:0", 0, 3, 0, 2]]);
+  });
+
+  it("keeps a temporarily unavailable clip and retimes it once available", () => {
+    const { save, cut, workflow } = assemble();
+    const first = save();
+    const a = workflow.assets.find(asset => asset.asset_id === "a")!;
+    const url = a.media_url;
+    a.media_url = null;
+    cut(["a", 2], ["b", 3]);
+    expect(timing(save())[0]).toEqual(timing(first)[0]);
+    a.media_url = url;
+    expect(timing(save())).toEqual([["video:a", 0, 2, 0, 2], ["video:b", 2, 3, 0, 1]]);
+  });
+
+  it("keeps local video and music trims over successive assemblies", () => {
+    const { save, cut } = assemble();
+    const first = save();
+    const [video, , music] = first.project.scenes[0].tracks;
+    Object.assign(video.elements[0], { trimStart: 0.5, duration: 1.5, trimEnd: 2 });
+    Object.assign(music.elements[0], { trimStart: 1, duration: 3, trimEnd: 6 });
+    cut(["a", 2], ["b", 4]);
+    const next = save();
+    expect(timing(next)).toEqual([["video:a", 0, 1.5, 0.5, 2], ["video:b", 2, 4, 0, 0]]);
+    cut(["a", 3], ["b", 1]);
+    const last = save();
+    expect(timing(last)).toEqual([["video:a", 0, 1.5, 0.5, 2], ["video:b", 3, 1, 0, 3]]);
+    expect(timing(last, "bgm")).toEqual([["bgm:0", 0, 3, 1, 6]]);
+  });
+
+  it("keeps the user's cut order when automatic lengths change", () => {
+    const { save, cut } = assemble();
+    const first = save();
+    const track = first.project.scenes[0].tracks[0];
+    track.elements.reverse();
+    track.elements[0].startTime = 0;
+    track.elements[1].startTime = 2;
+    cut(["a", 2], ["b", 3]);
+    const next = save();
+    expect(timing(next)).toEqual([["video:b", 0, 3, 0, 1], ["video:a", 3, 2, 0, 2]]);
+    expect(timing(next, "native-audio")).toEqual([["audio:b", 0, 3, 0, 1], ["audio:a", 3, 2, 0, 2]]);
+    expect(save()).toEqual(next);
+    cut(["a", 3], ["b", 1]);
+    const shorter = save();
+    expect(timing(shorter)).toEqual([["video:b", 0, 1, 0, 3], ["video:a", 1, 3, 0, 1]]);
+    expect(timing(shorter, "native-audio")).toEqual([["audio:b", 0, 1, 0, 3], ["audio:a", 1, 3, 0, 1]]);
+  });
+
+  it("makes room for a manual trim then returns to automatic starts without losing separate audio edits", () => {
+    const { save, cut } = assemble();
+    const [video, original] = save().project.scenes[0].tracks;
+    Object.assign(video.elements[0], { trimStart: 0.5, duration: 2.5 });
+    Object.assign(original.elements[1], { trimStart: 1, duration: 0.8, trimEnd: 2.2, volume: 0.22 });
+    cut(["a", 2], ["b", 3]);
+    const next = save();
+    expect(timing(next)).toEqual([["video:a", 0, 2.5, 0.5, 1], ["video:b", 2.5, 3, 0, 1]]);
+    expect(timing(next, "native-audio")).toEqual([["audio:a", 0, 2.5, 0.5, 1], ["audio:b", 2.5, 0.8, 1, 2.2]]);
+    expect(save()).toEqual(next);
+    cut(["a", 3], ["b", 2]);
+    const last = save();
+    expect(timing(last)).toEqual([["video:a", 0, 2.5, 0.5, 1], ["video:b", 3, 2, 0, 2]]);
+    expect(timing(last, "native-audio")).toEqual([["audio:a", 0, 2.5, 0.5, 1], ["audio:b", 3, 0.8, 1, 2.2]]);
+    expect(last.project.scenes[0].tracks[1].elements[1]).toMatchObject({ volume: 0.22 });
+    expect(save()).toEqual(last);
+  });
+
+  it("does not reapply a displaced assembly over later edits on an unchanged plan", () => {
+    const { save, cut } = assemble();
+    const video = save().project.scenes[0].tracks[0];
+    Object.assign(video.elements[0], { trimStart: 0.5, duration: 2.5 });
+    cut(["a", 2], ["b", 3]);
+    const next = save();
+    Object.assign(next.project.scenes[0].tracks[0].elements[0], { duration: 1.5, trimEnd: 2 });
+    expect(save()).toEqual(next);
+  });
+
+  it("adopts a baseline without changing a saved cut that has references but no timing", () => {
+    const { save, cut } = assemble();
+    const first = save();
+    delete first.manifest!.timing;
+    cut(["a", 2], ["b", 3]);
+    const adopted = save();
+    expect(adopted.project).toEqual(first.project);
+    expect(adopted.manifest?.timing?.[0]).toMatchObject({ id: "video:a", duration: 2 });
+    expect(save()).toEqual(adopted);
+  });
+
+  it("removes and recreates the generated empty tail as the plan changes", () => {
+    const { save, cut, manifest } = assemble();
+    manifest.bgm = null;
+    manifest.timeline_duration_seconds = 8;
+    save();
+    cut(["a", 2], ["b", 2]);
+    const next = save();
+    expect(timing(next, "timeline-duration")).toEqual([]);
+    expect(next.project.metadata.duration).toBe(4);
+    manifest.timeline_duration_seconds = 7;
+    manifest.manifest_revision++;
+    expect(timing(save(), "timeline-duration")).toEqual([["timeline-tail", 4, 3, 0, 0]]);
+  });
+
+  it("keeps a pre-manifest edit intact when adopting the new baseline", () => {
+    const { save, cut } = assemble();
+    const first = save();
+    delete first.manifest;
+    first.project.scenes[0].tracks[0].elements.pop();
+    cut(["a", 1], ["b", 3]);
+    const next = save();
+    expect(next.project).toEqual(first.project);
+    expect(save()).toEqual(next);
+  });
+
+  it("rejects a malformed baseline instead of overwriting a saved project", () => {
+    const { save } = assemble();
+    const first = save();
+    first.manifest!.timing![0].duration = -1;
+    expect(save).toThrow("saved editing project");
+  });
+});
+
+function editSequence(withC = true) {
+  const { cut, save } = assemble(8);
+  if (withC) cut(["a", 3], ["b", 2], ["c", 2]);
+  const scene = save().project.scenes[0];
+  const [main, original] = scene.tracks;
+  if (main.type !== "video" || original.type !== "audio") throw new Error("Expected separate audio");
+  const [a, b, c] = main.elements;
+  function closeTrim() {
+    Object.assign(a, { duration: 2, trimEnd: 6 });
+    b.startTime = 2;
+    c.startTime = 4;
+  }
+  function splitB() {
+    main.elements.push({ ...b, id: "right", startTime: 4, trimStart: 1, duration: 1 });
+    Object.assign(b, { duration: 1, trimEnd: 7 });
+  }
+  function check(...clips: [string, number, number][]) {
+    const next = save();
+    expect(timing(next).map(([id, start, duration]) => [String(id).replace("video:", ""), start, duration])).toEqual(clips);
+    expect(save()).toEqual(next);
+    return next;
+  }
+  return { a, b, c, scene, main, original, closeTrim, splitB, cut, check };
+}
+
+describe("placing the saved sequence after a plan change", () => {
+  it("keeps both halves of a hand split together after a longer opening shot", () => {
+    const { splitB, cut, check } = editSequence();
+    splitB();
+    cut(["a", 5], ["b", 2], ["c", 2]);
+    const next = check(["a", 0, 5], ["b", 5, 1], ["right", 6, 1], ["c", 7, 2]);
+    expect(timing(next, "native-audio")[1]).toEqual(["audio:b", 5, 2, 0, 6]);
+  });
+
+  it("keeps the one-second gap made by hand after a growing shot", () => {
+    const { b, cut, check } = editSequence(false);
+    b.startTime = 4;
+    cut(["a", 5], ["b", 2]);
+    check(["a", 0, 5], ["b", 6, 2]);
+  });
+
+  it("keeps a closed trim closed and moves the following shots without overlap", () => {
+    const { closeTrim, cut, check } = editSequence();
+    closeTrim();
+    cut(["a", 4], ["b", 5], ["c", 1]);
+    check(["a", 0, 2], ["b", 2, 5], ["c", 7, 1]);
+  });
+
+  it("inserts the new shot at the closed trim instead of at the end", () => {
+    const { closeTrim, cut, check } = editSequence();
+    closeTrim();
+    cut(["a", 3], ["d", 2], ["b", 2], ["c", 2]);
+    check(["a", 0, 2], ["d", 2, 2], ["b", 4, 2], ["c", 6, 2]);
+  });
+
+  it("keeps the user's clip after the growing sequence", () => {
+    const { main, b, cut, check } = editSequence(false);
+    main.elements[2] = { ...b, id: "mine", mediaId: "own", startTime: 5 };
+    cut(["a", 5], ["b", 2]);
+    check(["a", 0, 5], ["b", 5, 2], ["mine", 7, 2]);
+  });
+
+  it("keeps a split together on a plan reorder and drops transitions between former neighbours", () => {
+    const { main, splitB, cut, check } = editSequence();
+    splitB();
+    main.transitions = [
+      { id: "gone", type: "fade", duration: 0.3, fromElementId: "video:a", toElementId: "video:b" },
+      { id: "keep", type: "fade", duration: 0.2, fromElementId: "video:b", toElementId: "right" },
+    ];
+    cut(["b", 2], ["d", 1], ["a", 3], ["c", 1]);
+    const next = check(["b", 0, 1], ["right", 1, 1], ["d", 2, 1], ["a", 3, 3], ["c", 6, 1]);
+    expect(next.project.scenes[0].tracks[0]).toMatchObject({ transitions: [main.transitions[1]] });
+  });
+
+  it("drops a manual gap after its neighbours are separated and keeps edited shots removed from the plan", () => {
+    const { b, c, cut, check } = editSequence();
+    b.startTime = 4;
+    Object.assign(c, { startTime: 6, duration: 1, trimEnd: 7 });
+    cut(["a", 2], ["d", 2], ["b", 2]);
+    check(["a", 0, 2], ["d", 2, 2], ["b", 4, 2], ["c", 6, 1]);
+  });
+
+  it("moves captions, overlays and individually edited audio by their host picture's offset", () => {
+    const { main, original, scene, cut, check } = editSequence();
+    Object.assign(original.elements[1], { startTime: 3.25, duration: 0.75, trimStart: 0.5, trimEnd: 6.75, volume: 0.4 });
+    scene.tracks.push({ ...main, isMain: false, id: "overlay",
+      elements: [{ ...main.elements[0], id: "cutaway", startTime: 5.5, duration: 1 }] });
+    scene.tracks.push({ id: "titles", name: "Titles", type: "text", hidden: false, elements: [{
+      id: "caption", name: "caption", type: "text", content: "Caption", startTime: 3.5, duration: 1,
+      trimStart: 0, trimEnd: 0, fontSize: 12, fontFamily: "Arial", color: "white", backgroundColor: "black",
+      textAlign: "center", fontWeight: "normal", fontStyle: "normal", textDecoration: "none",
+      transform: main.elements[0].transform, opacity: 1,
+    }] });
+    cut(["c", 2], ["a", 4], ["b", 1]);
+    const next = check(["c", 0, 2], ["a", 2, 4], ["b", 6, 1]);
+    expect(timing(next, "titles")[0]).toEqual(["caption", 6.5, 1, 0, 0]);
+    expect(timing(next, "overlay")[0][1]).toBe(0.5);
+    expect(timing(next, "native-audio")).toEqual([
+      ["audio:c", 0, 2, 0, 6], ["audio:a", 2, 4, 0, 4], ["audio:b", 6.25, 0.75, 0.5, 6.75],
+    ]);
+  });
+
+  it("keeps a shot with hand-edited opacity when it leaves the plan", () => {
+    const { b, cut, check } = editSequence();
+    b.opacity = 0.42;
+    cut(["a", 2], ["c", 2]);
+    const next = check(["a", 0, 2], ["b", 2, 2], ["c", 4, 2]);
+    expect(next.project.scenes[0].tracks[0].elements[1]).toMatchObject({ opacity: 0.42 });
+  });
+
+  it("only keeps transitions on adjacent pictures in the resulting order", () => {
+    const { main, cut, check } = editSequence();
+    main.transitions = [
+      { id: "lost", type: "fade", duration: 0.2, fromElementId: "video:a", toElementId: "video:b" },
+      { id: "flip", type: "dissolve", duration: 0.3, fromElementId: "video:b", toElementId: "video:c" },
+    ];
+    cut(["a", 2], ["c", 3], ["b", 1]);
+    const next = check(["a", 0, 2], ["c", 2, 3], ["b", 5, 1]);
+    expect(next.project.scenes[0].tracks[0]).toMatchObject({ transitions: [
+      { id: "flip", type: "dissolve", duration: 0.3, fromElementId: "video:c", toElementId: "video:b" },
+    ] });
+  });
+
+  it("keeps a hand trim when the removed shot returns to a subsequent plan", () => {
+    const { b, cut, check } = editSequence();
+    Object.assign(b, { duration: 1, trimEnd: 7 });
+    cut(["a", 2], ["c", 2]);
+    check(["a", 0, 2], ["b", 2, 1], ["c", 3, 2]);
+    cut(["a", 2], ["b", 4], ["c", 1]);
+    const next = check(["a", 0, 2], ["b", 2, 1], ["c", 6, 1]);
+    expect(timing(next, "native-audio").filter(([id]) => id === "audio:b")).toEqual([["audio:b", 2, 1, 0, 7]]);
+  });
+
+  it("inserts after the last split piece before an unrelated clip", () => {
+    const { main, a, splitB, cut, check } = editSequence(false);
+    splitB();
+    main.elements.push({ ...a, id: "mine", mediaId: "own", startTime: 5, duration: 1 });
+    cut(["a", 4], ["b", 2], ["d", 1]);
+    check(["a", 0, 4], ["b", 4, 1], ["right", 5, 1], ["d", 6, 1], ["mine", 7, 1]);
+  });
+
+  it("leaves no generated sound from a picture deleted by hand and removes empty generated tracks", () => {
+    const { main, cut, check } = editSequence(false);
+    main.elements.pop();
+    cut(["b", 2]);
+    const next = check();
+    expect(next.project.scenes[0].tracks.some(track => track.id === "native-audio")).toBe(false);
+  });
+
+  it("matches fresh assembly for an untouched timeline with explicit empty space", () => {
+    const { save, cut, manifest } = assemble();
+    save();
+    cut(["a", 2], ["d", 1], ["b", 3]);
+    manifest.video_entries[1].timeline_start_seconds = 4;
+    manifest.video_entries[2].timeline_start_seconds = 5;
+    manifest.timeline_duration_seconds = 8;
+    expect(timing(save())).toEqual([["video:a", 0, 2, 0, 2], ["video:d", 4, 1, 0, 3], ["video:b", 5, 3, 0, 1]]);
+  });
+
+  it("does not mute the picture or double its sound when the plan changes how original sound is carried", () => {
+    const { save, cut, manifest } = assemble();
+    save();
+    cut(["a", 2], ["b", 3]);
+    for (const entry of manifest.video_entries) entry.volume = 1;
+    const combined = save();
+    expect(combined.project.scenes[0].tracks[0].elements).toMatchObject([{ muted: false }, { muted: false }]);
+    expect(combined.project.scenes[0].tracks.some(track => track.id === "native-audio")).toBe(false);
+    cut(["b", 3], ["a", 2]);
+    const separate = save();
+    expect(separate.project.scenes[0].tracks[0].elements).toMatchObject([{ muted: true }, { muted: true }]);
+    expect(timing(separate, "native-audio")).toEqual([["audio:b", 0, 3, 0, 1], ["audio:a", 3, 2, 0, 2]]);
+  });
+});

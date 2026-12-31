@@ -63,6 +63,33 @@ afterEach(() => {
 });
 
 describe("Codex task badges", () => {
+  const agentName = claimed.task!.claim!.agent.label;
+
+  it.each([
+    ["blocked", "Blocked", "受阻"], ["failed", "Failed", "失败"],
+    ["cancelled", "Cancelled", "已取消"], ["superseded", "Superseded", "已被新任务替代"],
+    ["claimed", agentName, agentName], ["publishing", agentName, agentName],
+  ] as const)("heads the %s card with the state when stopped and the agent while active", (status, en, zh) => {
+    const entry = { ...claimed, task: { ...claimed.task!, status } };
+    const node = { ...nodeFor(entry), metadata: {}, status: "working" as const, creative_role: "general_image" as const };
+    for (const [locale, title] of [["en-US", en], ["zh-CN", zh]] as const) {
+      const view = render(
+        <LocaleProvider initialLocale={locale}>
+          <CodexCanvasContext.Provider value={contextFor(entry)}>
+            <AgentCanvasNodeCard node={node} />
+          </CodexCanvasContext.Provider>
+        </LocaleProvider>,
+      );
+      expect(view.container.querySelector(".codex-task-summary strong")?.textContent).toBe(title);
+      expect(screen.getByRole("status").textContent).toContain(agentName);
+      if (title !== agentName) {
+        const line = view.container.querySelector(".codex-node-badge__line")?.textContent;
+        expect(line?.split(" · ")[1]).toBe(agentName);
+      }
+      view.unmount();
+    }
+  });
+
   it.each<[CodexTaskStatusV1, string]>([
     ["waiting", "Waiting"], ["claimed", "In progress"], ["publishing", "Saving"],
     ["succeeded", "Completed"], ["blocked", "Blocked"], ["failed", "Failed"],

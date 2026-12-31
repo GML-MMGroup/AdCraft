@@ -13,7 +13,6 @@ import type {
   CanvasRuntimeModelResolutionV2,
   CanvasRuntimeSnapshotV2,
   CanvasRunRequestV2,
-  GenerationExecutorV1,
   ProviderInputManifestAuditV2,
   ProjectAssetSummaryV2,
   UpstreamInputReadinessIssueV2,
@@ -32,7 +31,7 @@ import {
   upstreamInputReadinessIssueFromDetails,
 } from "./inputManifestAudit.ts";
 import { resolvePublishedAssets } from "./publishedAssets.ts";
-import { nodeRunRequest } from "./runRequest.ts";
+import { nodeRunRequest, type NodeRunOptions } from "./runRequest.ts";
 import { useNodeRunFeedback } from "./useNodeRunFeedback.ts";
 import { modelResolutionFromEvent } from "./modelResolution.ts";
 import type { AgentCanvasRuntimeRefreshPolicy } from "./runtimeEventPolicy.ts";
@@ -586,22 +585,29 @@ export function useAgentCanvasRuntime(
     };
   }, [clearScheduledRuntimeRefresh, processEvent, refreshRuntime, refreshWorkflow, workflowId]);
 
-  const admitRun = useCallback(async (request: CanvasRunRequestV2, key: string) => {
+  const admitRun = useCallback(async function submit(request: CanvasRunRequestV2, key: string) {
     if (!workflowId) return null;
     setRunAdmissionNotice(null);
     try {
-      return await agentCanvasApi.runAgentCanvas(workflowId, request, key);
+      // The global conflict dialog's explicit retry also needs admission feedback.
+      return await agentCanvasApi.runAgentCanvas(workflowId, request, key, async () => {
+        if (activeWorkflowIdRef.current === workflowId) await submit(request, key);
+      });
     } catch (error) {
-      if (!isV2ApiError(error) || error.status !== 409 || error.code !== "node_executor_changed") throw error;
+      if (!isV2ApiError(error) || error.status !== 409) throw error;
+      const needsBilling = error.code === "provider_billing_confirmation_required";
+      if (!needsBilling && error.code !== "node_executor_changed") throw error;
       // An executor change can leave the workflow ETag unchanged. Never replay
       // the user's intent with a different executor.
       if (activeWorkflowIdRef.current === workflowId) {
         setSettingsRevision(current => current + 1);
-        setRunAdmissionNotice(codexErrorMessage(error, language));
+        setRunAdmissionNotice(needsBilling
+          ? t("This project now uses Codex. Nothing started. Review the settings and confirm provider charges before running again.")
+          : codexErrorMessage(error, language));
       }
       return null;
     }
-  }, [language, workflowId]);
+  }, [language, t, workflowId]);
 
   const runAll = useCallback(async (usesCodex?: (nodeId: string) => boolean, codexOnly = false) => {
     if (!workflowId || !workflow) return;
@@ -666,7 +672,7 @@ export function useAgentCanvasRuntime(
       }, operationId);
       if (accepted === null) {
         feedback.forEach(item => item?.finish());
-        return;
+        return "refused" as const;
       }
       const queued = new Set([...accepted.accepted_node_ids, ...accepted.joined_node_ids]);
       if (!nodes.every(node => queued.has(node.node_id))) throw new Error(queueError);
@@ -681,7 +687,7 @@ export function useAgentCanvasRuntime(
 
   const runNode = useCallback(async (
     node: CanvasNodeV2,
-    options: { retryFailed?: boolean; requireExecutor?: GenerationExecutorV1 } = {},
+    options: NodeRunOptions = {},
   ) => {
     if (!workflowId) return;
     if (!["text", "script", "image", "video", "audio"].includes(node.node_type)) return;
@@ -690,14 +696,14 @@ export function useAgentCanvasRuntime(
     const feedback = beginRun(node);
     if (!feedback) return;
     try {
-      const request = nodeRunRequest(node, options.retryFailed, options.requireExecutor);
+      const request = nodeRunRequest(node, options);
       const accepted = await admitRun(
         request,
         createOperationKey(request.retry_failed ? "retry-node" : "run-node"),
       );
       if (accepted === null) {
         feedback.finish();
-        return;
+        return "refused" as const;
       }
       if (!feedback.isCurrent()) return;
       if (!accepted.accepted_node_ids.includes(node.node_id) && !accepted.joined_node_ids.includes(node.node_id)) {

@@ -42,11 +42,12 @@ describe("Cutia editing host", () => {
     expect(patchNode.mock.calls[0][1].parameters[CUTIA_PROJECT_KEY].snapshot.manifest).toMatchObject({ revision: 3 });
   });
 
-  it("keeps pre-version editor snapshots and exports current until edited", async () => {
+  it.each(["manifest", "timing"])("keeps pre-version editor snapshots without %s and exports current until edited", async missing => {
     const fixture = editingFixture();
     const { node, workflow, snapshot } = fixture;
     workflow.assets[0].version_id = "v1";
-    delete snapshot.manifest;
+    if (missing === "manifest") delete snapshot.manifest;
+    else delete snapshot.manifest!.timing;
     node.parameters[CUTIA_PROJECT_KEY] = { snapshot, export: { assetId: "video-1", snapshotKey: snapshotKey(snapshot) } };
     const { post, send, patchNode } = setup(fixture);
     expect(screen.queryByText("Changes not exported")).toBeNull();
@@ -59,6 +60,18 @@ describe("Cutia editing host", () => {
     await send("snapshot", { snapshot: updated });
     expect(screen.getByText("Changes not exported")).toBeTruthy();
   });
+
+  it("keeps a known source version change visible even without timing", () => {
+    const fixture = editingFixture();
+    const { node, workflow, snapshot } = fixture;
+    delete snapshot.manifest!.timing;
+    snapshot.media[0].versionId = "v1";
+    workflow.assets[0].version_id = "v2";
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, export: { assetId: "video-1", snapshotKey: snapshotKey(snapshot) } };
+    setup(fixture);
+    expect(screen.getByText("Changes not exported")).toBeTruthy();
+  });
+
   it("waits while downloads make progress and clears the inactivity timer once loaded", async () => {
     vi.useFakeTimers();
     const { send } = setup();

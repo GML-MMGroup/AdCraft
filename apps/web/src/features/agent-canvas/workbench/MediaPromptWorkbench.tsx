@@ -22,6 +22,7 @@ import {
 import { useEffect, type RefObject } from "react";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
 
 const VIDEO_TOOLBAR_PARAMETERS = ["duration_seconds", "resolution", "aspect_ratio"];
 
@@ -53,6 +54,7 @@ export function MediaPromptWorkbench({
   preparingPrompt?: boolean;
 }) {
   const t = useTranslation("en-US");
+  const type = t(AGENT_CANVAS_NODE_LABELS[node.node_type]).toLowerCase();
   const canConfigureProvider = ["draft", "failed", "ready", "working"].includes(node.status);
   const selectedModelRef = draft.modelSelectionMode === "explicit"
     ? draft.modelRef
@@ -135,7 +137,7 @@ export function MediaPromptWorkbench({
           ariaLabel={t("Generation prompt")}
           value={draft.prompt}
           disabled={draft.pending}
-          placeholder={t("Describe the {type} you want to create.", { type: node.node_type })}
+          placeholder={t("Describe the {type} you want to create.", { type })}
           preparing={preparingPrompt}
           onChange={(event) => draft.setPrompt(event.currentTarget.value)}
           onBlur={() => void draft.flushPrompt()}
@@ -211,10 +213,10 @@ export function MediaPromptWorkbench({
             type="button"
             className="agent-node-workbench__run"
             aria-label={retryingExecution
-              ? t("Retry {type} node", { type: node.node_type })
+              ? t("Retry {type} node", { type })
               : node.status === "ready" || regenerating
-                ? t("Regenerate {type} node", { type: node.node_type })
-                : t("Run {type} node", { type: node.node_type })}
+                ? t("Regenerate {type} node", { type })
+                : t("Run {type} node", { type })}
             title={retryingExecution ? t("Retry node") : node.status === "ready" || regenerating ? t("Regenerate node") : t("Run node")}
             disabled={draft.pending || publishing || !draft.prompt.trim() || nodeRunActivity(node) !== null || parametersInvalid}
             onClick={() => void draft.run()}

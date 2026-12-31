@@ -72,8 +72,10 @@ export function CodexNodeBadge({ node, asset, expanded = false, currentVersion }
   const waitingOn = queued?.waiting_for_node_ids.map(id => nodeTitles.get(id)
     ?? state?.nodes.find(item => item.node_id === id)?.task?.title
   ).filter(Boolean).join(language === "zh" ? "、" : ", ");
+  const showClaimFirst = !active && !hasOutput;
   const line = [
     shot && copy.shot(shot),
+    showClaimFirst && agent?.label,
     queued && copy.waitingFor(waitingOn ?? ""),
     task?.status === "waiting" && copy.unclaimed,
     skipped && copy.skipped,
@@ -82,7 +84,7 @@ export function CodexNodeBadge({ node, asset, expanded = false, currentVersion }
     agent && copy.role[agent.role],
     method === "local_composition" && (node.node_type === "audio" ? copy.mix : copy.composed),
     maker,
-    agent?.label,
+    !showClaimFirst && agent?.label,
     task?.stage_note,
     task?.status === "claimed" && task.claim?.expired && copy.expired,
     redo && copy.keepResult,

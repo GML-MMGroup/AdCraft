@@ -41,11 +41,12 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { onRetryLoading: ()
       const added: string[] = [];
       const snapshot = initialCutiaSnapshot(props.workflow, props.node, translateNodeName, name => added.push(name));
       const saved = savedCutiaState(props.node);
-      const baseline = saved?.snapshot.manifest ? saved.snapshot : snapshot;
+      const baseline = saved?.snapshot.manifest?.timing ? saved.snapshot : snapshot;
       let rendered = saved?.export;
       // Old exports predate versioned fingerprints. Upgrade only when the old
       // fingerprint still matches the user's unmodified saved timeline.
-      if (saved && !saved.snapshot.manifest && rendered?.snapshotKey === snapshotKey(saved.snapshot)) {
+      if (saved && !saved.snapshot.manifest?.timing && !saved.snapshot.media.some(item => item.versionId)
+        && rendered?.snapshotKey === snapshotKey(saved.snapshot)) {
         rendered = { ...rendered, snapshotKey: snapshotKey(snapshot) };
       }
       return { snapshot, baseline, rendered, added, notes: legacyMigrationNotes(props.workflow, props.node), error: null };

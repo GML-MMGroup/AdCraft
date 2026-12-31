@@ -42,7 +42,7 @@ export interface AgentCanvasInlineWorkbenchProps {
   inputManifest?: ProviderInputManifestAuditV2 | null;
   modelResolution?: CanvasRuntimeModelResolutionV2 | null;
   inputReadinessIssue?: UpstreamInputReadinessIssueV2 | null;
-  onRun: (node: CanvasNodeV2, requireExecutor: GenerationExecutorV1) => Promise<void>;
+  onRun: (node: CanvasNodeV2, requireExecutor: GenerationExecutorV1, confirmProviderBilling?: true) => Promise<void>;
   /** Starts local feedback before prompt/parameter saves; null rejects a duplicate intent. */
   onRunStart?: (node: CanvasNodeV2) => (() => void) | null;
   runPending?: boolean;

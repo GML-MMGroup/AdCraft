@@ -311,7 +311,9 @@ export function useNodeWorkbenchDraft({
       const runNode = editsGenerationPrompt
         ? { ...draftBaseRef.current, generation_prompt: prompt.trim() || null }
         : draftBaseRef.current;
-      await perform(() => onRun(runNode, usesCodex ? "codex" : "provider"));
+      await perform(() => needsBilling && confirmed
+        ? onRun(runNode, "provider", true)
+        : onRun(runNode, usesCodex ? "codex" : "provider"));
     } finally {
       releasePreparation?.();
       runInFlightRef.current = false;

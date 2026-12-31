@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import type {
   CanvasNodeStatusV2,
   CanvasNodeV2,
@@ -75,6 +76,41 @@ describe("AgentCanvasAudioPlayer", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["draft", "暂无音频"], ["working", "正在生成…"], ["failed", "生成失败"],
+  ] as const)("localizes the %s audio state and its accessible controls", (status, title) => {
+    render(
+      <LocaleProvider initialLocale="zh-CN">
+        <AgentCanvasAudioPlayer node={audioNode(status)} status={status} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByText(title)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "音频播放器" })).toBeTruthy();
+    if (status === "working") expect(screen.getByRole("status", { name: "正在生成音频波形" })).toBeTruthy();
+    for (const name of ["收藏音频", "音频后退 5 秒", "播放音频", "音频快进 5 秒"]) {
+      expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(true);
+    }
+  });
+
+  it("translates the audio controls and errors without translating the file name", async () => {
+    const { container } = render(
+      <LocaleProvider initialLocale="zh-CN">
+        <AgentCanvasAudioPlayer node={audioNode("ready")} status="ready" asset={audioAsset()} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByText("Generated BGM")).toBeTruthy();
+    expect(screen.getByRole("slider", { name: "调整音频进度" }).getAttribute("aria-valuetext")).toBe("0:00，共 0:30");
+    fireEvent.click(screen.getByRole("button", { name: "收藏音频" }));
+    expect(screen.getByRole("button", { name: "取消收藏音频" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "播放音频" }));
+    fireEvent.click(screen.getByRole("button", { name: "暂停音频" }));
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(new Error("Playback blocked"));
+    fireEvent.click(screen.getByRole("button", { name: "播放音频" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("暂时无法播放。");
+    fireEvent.error(container.querySelector("audio")!);
+    expect(screen.getByRole("alert").textContent).toBe("音频不可用");
   });
 
   it("keeps the empty player composition visible before generation", () => {

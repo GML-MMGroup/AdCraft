@@ -4150,6 +4150,7 @@ export interface AgentCanvasVideoSkillRunV2 {
 
 export interface CanvasRunRequestV2 {
   require_executor: GenerationExecutorV1;
+  confirm_provider_billing?: true;
   expected_node_revisions?: Record<string, number>;
   scope: "all_drafts" | "selected_nodes";
   node_ids: string[];

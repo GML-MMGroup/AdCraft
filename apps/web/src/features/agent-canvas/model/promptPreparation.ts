@@ -1,6 +1,12 @@
 import type { CanvasNodeV2, NodePromptPreparationV1 } from "../../../types-v2.ts";
 import { isSourceOnlyNode } from "./nodeExecutionMode.ts";
 
+export function promptInterruptionReason(code?: string | null) {
+  if (code === "codex_executor_active") return "Prompt preparation paused when execution switched to Codex.";
+  if (code === "provider_billing_confirmation_required") return "Prompt preparation paused because provider charges need confirmation.";
+  return null;
+}
+
 export function promptPreparationForNode(node: CanvasNodeV2): NodePromptPreparationV1 | null {
   return node.prompt_preparation;
 }

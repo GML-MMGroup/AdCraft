@@ -107,12 +107,12 @@ describe("build budget", () => {
       writeFileSync(join(dist, ".vite", "manifest.json"), JSON.stringify(manifest));
       return spawnSync(process.execPath, [budgetScriptPath, "--dist", dist], { encoding: "utf8" });
     };
-    for (const [file, kib] of Object.entries({ app: 10, shared: 400, orphan: 900, editor: 1200, encoder: 1210, chat: 385 })) {
+    for (const [file, kib] of Object.entries({ app: 10, shared: 400, orphan: 960, editor: 1200, encoder: 1210, chat: 385 })) {
       writeAsset(assets, file + ".js", kib * 1024);
     }
     const over = run();
     expect(over.status).toBe(1);
-    expect(over.stderr).toContain("core JS is 1310 KiB");
+    expect(over.stderr).toContain("core JS is 1370 KiB");
     expect(over.stderr).toContain("editor JS is 2410 KiB");
     expect(over.stderr).toContain("chat JS is 385 KiB");
     expect(over.stderr).not.toContain("chat must stay a lazy");

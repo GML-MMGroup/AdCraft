@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import type { ProjectAssetSummaryV2 } from "../../../types-v2.ts";
 import { AgentCanvasVideoPreviewDialog } from "./AgentCanvasVideoPreviewDialog.tsx";
 import { fitVideoDimensionsWithinStage } from "./agentCanvasVideoPreviewSizing.ts";
@@ -42,6 +43,16 @@ function makeVideoAsset(
 afterEach(() => cleanup());
 
 describe("AgentCanvasVideoPreviewDialog", () => {
+  it("uses Chinese for preview controls while preserving the video title", () => {
+    render(
+      <LocaleProvider initialLocale="zh-CN">
+        <AgentCanvasVideoPreviewDialog asset={makeVideoAsset()} title="Campaign" onClose={vi.fn()} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByRole("button", { name: "关闭视频预览" }).title).toBe("关闭");
+    expect(screen.getByLabelText("Campaign 播放器").tagName).toBe("VIDEO");
+  });
+
   it("fits a portrait video inside a landscape preview stage without cropping", () => {
     expect(
       fitVideoDimensionsWithinStage(

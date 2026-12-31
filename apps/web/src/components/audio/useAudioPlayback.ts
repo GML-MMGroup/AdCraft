@@ -39,7 +39,7 @@ export function useAudioPlayback({
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [mediaUnavailable, setMediaUnavailable] = useState(false);
-  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [playbackError, setPlaybackError] = useState(false);
 
   const hasSource = Boolean(src);
   const isLoading = hasSource && !hasDuration && !mediaUnavailable;
@@ -58,7 +58,7 @@ export function useAudioPlayback({
     setHasDuration(sourceDuration > 0);
     setIsPlaying(false);
     setMediaUnavailable(false);
-    setPlaybackError(null);
+    setPlaybackError(false);
   }, [src]);
 
   useEffect(() => {
@@ -89,7 +89,7 @@ export function useAudioPlayback({
     const syncElapsed = () => setElapsedSeconds(boundedAudioSeconds(audio.currentTime));
     const onPlay = () => {
       setIsPlaying(true);
-      setPlaybackError(null);
+      setPlaybackError(false);
     };
     const onPause = () => {
       setIsPlaying(false);
@@ -103,7 +103,7 @@ export function useAudioPlayback({
     const onError = () => {
       setIsPlaying(false);
       setMediaUnavailable(true);
-      setPlaybackError(null);
+      setPlaybackError(false);
       releasePlayback(playbackGroup, audio);
     };
 
@@ -151,7 +151,7 @@ export function useAudioPlayback({
       void result.catch(() => {
         releasePlayback(playbackGroup, audio);
         setIsPlaying(false);
-        setPlaybackError("Playback unavailable.");
+        setPlaybackError(true);
       });
     }
   }

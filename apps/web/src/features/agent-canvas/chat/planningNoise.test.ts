@@ -100,6 +100,16 @@ describe("reducePlanningNoise", () => {
       .map((item) => item.item_type)).toEqual(["action_receipt"]);
   });
 
+  it.each(["codex_executor_active", "provider_billing_confirmation_required"])(
+    "keeps the node guidance for %s when formatting the latest prompt row", code => {
+      const message = prompt(1, "node-a", "failed");
+      message.metadata = { ...message.metadata, error_code: code };
+      const text = localizePromptPreparation(message, key => key).text;
+      expect(text).toMatch(/Title node-a.*paused.*Open this node/);
+      expect(text).not.toContain(code);
+    },
+  );
+
   it("renders prompt status from metadata instead of the English template", () => {
     const t = (key: string) => (key === "Prompt ready" ? "提示词已就绪" : key === "Prompt preparation failed" ? "提示词准备失败" : key);
 

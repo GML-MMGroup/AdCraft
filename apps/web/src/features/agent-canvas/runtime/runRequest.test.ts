@@ -29,7 +29,7 @@ function draftNode(): CanvasNodeV2 {
 
 describe("nodeRunRequest", () => {
   it("preserves an explicit Retry click before Workflow status catches up with runtime", () => {
-    expect(nodeRunRequest(draftNode(), true, "codex")).toEqual({
+    expect(nodeRunRequest(draftNode(), { retryFailed: true, requireExecutor: "codex" })).toEqual({
       require_executor: "codex",
       scope: "selected_nodes",
       node_ids: ["node-video-1"],

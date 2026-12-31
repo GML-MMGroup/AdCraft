@@ -126,12 +126,14 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
       {references}
       <ProviderBillingDialog scope="run" open={draft.confirmingRun} disabled={draft.pending}
         onCancel={draft.cancelRunConfirmation} onConfirm={draft.confirmRun} />
-      {promptPreparing && node.node_type !== "image" && node.node_type !== "text" ? (
+      {requiresPreparedPrompt ? (
         <NodePromptPreparationState
+          key={`${node.workflow_id}:${node.node_id}`}
           node={node}
           onWorkflowRefresh={onWorkflowRefresh}
           onRevise={() => promptEditorRef.current?.focus()}
-          hideActiveStatus={preparingGenerationPrompt}
+          showStatus={promptPreparing && node.node_type !== "image" && node.node_type !== "text"}
+          busy={draft.pending || draft.acceptedRunActive}
         />
       ) : null}
       {node.node_type === "text" ? (

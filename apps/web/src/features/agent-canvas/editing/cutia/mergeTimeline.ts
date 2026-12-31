@@ -1,7 +1,57 @@
-import type { AudioTrack, TimelineTrack, VideoTrack } from "../../../../../vendor/cutia/src/types/timeline";
-import type { CutiaMedia, CutiaSnapshot } from "./project.ts";
+import type { AudioTrack, TimelineElement, TimelineTrack, VideoTrack } from "../../../../../vendor/cutia/src/types/timeline";
+import type { AssemblyTiming, CutiaManifest, CutiaMedia, CutiaSnapshot } from "./project.ts";
+import { placeSequence, sameTiming } from "./mainSequence.ts";
 
-type Manifest = NonNullable<CutiaSnapshot["manifest"]>;
+type Clip = VideoTrack["elements"][number];
+
+function followPictures(
+  tracks: TimelineTrack[], old: Clip[], main: VideoTrack, before: Map<string, AssemblyTiming>,
+  after: Map<string, AssemblyTiming>, original: AudioTrack | undefined, automaticMusic: boolean,
+) {
+  const pictures = new Map(main.elements.map((clip, i) => [clip.id, i]));
+  function moveWithHost(item: TimelineElement) {
+    const host = old.find(clip => item.startTime >= clip.startTime && item.startTime < clip.startTime + clip.duration);
+    if (!host) return;
+    const index = pictures.get(host.id);
+    if (index !== undefined) item.startTime = main.elements[index].startTime + (item.startTime - host.startTime);
+  }
+  for (const track of tracks) {
+    if (track === main || track.id === "timeline-duration" || track.id === "native-audio"
+      || (automaticMusic && track.id === "bgm")) continue;
+    track.elements.forEach(moveWithHost);
+  }
+
+  const native = tracks.find((track): track is AudioTrack => track.id === "native-audio" && track.type === "audio");
+  if (!native && !original) return;
+  const audio = native ?? { ...original!, elements: [] };
+  const added = original?.elements.filter(item => !before.has(item.id) && !audio.elements.some(sound => sound.id === item.id)) ?? [];
+  audio.elements = [...audio.elements, ...added].filter(item => {
+    if (!sameTiming(item, before.get(item.id)) && !added.includes(item)) {
+      moveWithHost(item);
+      return true;
+    }
+    const id = "video:" + item.id.slice("audio:".length);
+    const index = pictures.get(id);
+    if (index === undefined || (after.has(id) && !after.has(item.id))) return false;
+    const picture = main.elements[index];
+    const sound = { startTime: picture.startTime, duration: picture.duration, trimStart: picture.trimStart, trimEnd: picture.trimEnd };
+    // Splitting just the picture leaves one continuous original recording under both halves.
+    for (let i = index + 1; i < main.elements.length; i++) {
+      const right = main.elements[i];
+      if (right.mediaId !== picture.mediaId || after.has(right.id) || before.has(right.id)
+        || right.startTime !== sound.startTime + sound.duration
+        || right.trimStart !== sound.trimStart + sound.duration) break;
+      sound.duration += right.duration;
+      sound.trimEnd = right.trimEnd;
+    }
+    Object.assign(item, sound);
+    const timing = after.get(item.id);
+    if (timing) Object.assign(timing, sound);
+    return true;
+  }).sort((a, b) => a.startTime - b.startTime);
+  if (!native && audio.elements.length) tracks.splice(tracks.indexOf(main) + 1, 0, audio);
+  if (native && !audio.elements.length) tracks.splice(tracks.indexOf(native), 1);
+}
 
 function mediaFor(media: CutiaMedia[], source: CutiaMedia) {
   const item = media.find(entry => entry.assetId === source.assetId);
@@ -12,34 +62,45 @@ function mediaFor(media: CutiaMedia[], source: CutiaMedia) {
   return added;
 }
 
-function audioTrack(tracks: TimelineTrack[], source: AudioTrack): AudioTrack {
-  const found = tracks.find((track): track is AudioTrack => track.type === "audio" && track.id === source.id);
-  if (found) return found;
-  const track = { ...source, elements: [] };
-  tracks.push(track);
-  return track;
-}
-
 export function mergeTimeline(
-  saved: CutiaSnapshot, manifest: Manifest, planned: TimelineTrack[], sources: CutiaMedia[],
+  saved: CutiaSnapshot, manifest: Required<CutiaManifest>, planned: TimelineTrack[], sources: CutiaMedia[],
+  fixedDuration: boolean,
   onAdd?: (name: string) => void,
 ): CutiaSnapshot {
-  const previous = new Map(saved.manifest?.clips.map(clip => [clip.referenceId, clip]));
+  const baseline = saved.manifest;
+  // Without a baseline, guessing which cuts were automatic can destroy manual edits.
+  if (!baseline?.timing) return { ...saved, manifest };
+  const previous = new Map(baseline.clips.map(clip => [clip.referenceId, clip]));
+  if (baseline.revision === manifest.revision && previous.size === manifest.clips.length
+    && manifest.clips.every(clip => {
+      const prior = previous.get(clip.referenceId);
+      return prior?.assetId === clip.assetId && prior.versionId === clip.versionId && prior.waiting === clip.waiting;
+    })) return saved;
   const project = structuredClone(saved.project);
   const scene = project.scenes.find(item => item.isMain) ?? project.scenes[0];
   const media = saved.media;
   const video = planned.find((track): track is VideoTrack => track.type === "video" && track.isMain)!;
   const original = planned.find((track): track is AudioTrack => track.type === "audio" && track.id === "native-audio");
   const music = planned.find((track): track is AudioTrack => track.type === "audio" && track.id === "bgm");
-
+  const before = new Map(baseline.timing.map(item => [item.id, item]));
+  const after = new Map(manifest.timing.map(item => [item.id, item]));
+  let main = scene.tracks.find((track): track is VideoTrack => track.type === "video" && track.isMain);
+  if (!main) {
+    main = { ...video, elements: [] };
+    scene.tracks.unshift(main);
+  }
   for (const clip of manifest.clips) {
     const prior = previous.get(clip.referenceId);
-    if (prior?.assetId === clip.assetId) continue;
     const source = sources.find(item => item.assetId === clip.assetId);
-    if (!source) continue;
     const elementId = `video:${clip.referenceId}`;
     const audioId = `audio:${clip.referenceId}`;
-    if (prior) {
+    if (clip.waiting) {
+      const held = main.elements.find(item => item.id === elementId);
+      if (held) video.elements.push(held);
+      continue;
+    }
+    if (!source) continue;
+    if (prior && prior.assetId !== clip.assetId) {
       // Publishing a replacement of a shared asset can change its ID. Keep
       // the editor media ID for split clips where the source is unambiguous.
       const shared = [...previous.values()].some(item =>
@@ -56,36 +117,46 @@ export function mergeTimeline(
           }
         }
       }
-      continue;
     }
-    if (source.type === "audio" && music) {
-      const track = audioTrack(scene.tracks, music);
-      if (!track.elements.length) {
-        const mediaId = mediaFor(media, source).id;
-        track.elements.push(...music.elements.map(element => ({ ...element, mediaId })));
-        onAdd?.(source.name);
-      }
-      continue;
-    }
-    const element = video.elements.find(entry => entry.id === elementId);
-    if (!element || scene.tracks.some(track => track.elements.some(entry => entry.id === elementId))) continue;
-    let main = scene.tracks.find((track): track is VideoTrack => track.type === "video" && track.isMain);
-    if (!main) {
-      main = { ...video, elements: [] };
-      scene.tracks.push(main);
-    }
-    // An occupied slot belongs to the manual edit. Do not ripple later cuts.
-    const occupied = main.elements.some(entry => entry.startTime < element.startTime + element.duration
-      && entry.startTime + entry.duration > element.startTime);
-    const startTime = occupied ? Math.max(...main.elements.map(entry => entry.startTime + entry.duration)) : element.startTime;
-    const mediaId = mediaFor(media, source).id;
-    main.elements.push({ ...element, startTime, mediaId });
-    const audio = original?.elements.find(entry => entry.id === audioId);
-    if (original && audio?.sourceType === "upload") {
-      audioTrack(scene.tracks, original).elements.push({ ...audio, startTime, mediaId });
-    }
-    project.metadata.duration = Math.max(project.metadata.duration, startTime + element.duration);
-    onAdd?.(element.name);
+    if (source.type !== "video" || prior || main.elements.some(item => item.id === elementId)) continue;
+    const item = video.elements.find(element => element.id === elementId);
+    if (!item) continue;
+    item.mediaId = mediaFor(media, source).id;
+    const audio = original?.elements.find(element => element.id === audioId);
+    if (audio?.sourceType === "upload") audio.mediaId = item.mediaId;
+    onAdd?.(item.name);
   }
+
+  const { saved: old, edited } = placeSequence(main, video.elements.sort((a, b) => a.startTime - b.startTime), before, after);
+  const bgm = scene.tracks.find((track): track is AudioTrack => track.id === "bgm" && track.type === "audio");
+  const previousMusic = baseline.timing.filter(item => item.id.startsWith("bgm:"));
+  const loops = bgm?.elements ?? [];
+  // A hand trim or deletion ends the loop sequence even if the new plan calls for more music.
+  const automaticMusic = loops.length === previousMusic.length && loops.every(item => sameTiming(item, before.get(item.id)));
+  followPictures(scene.tracks, old, main, before, after, original, automaticMusic);
+
+  if (automaticMusic && music) {
+    const source = sources.find(item => item.type === "audio");
+    if (source) {
+      const mediaId = mediaFor(media, source).id;
+      if (!baseline.clips.some(clip => clip.assetId === source.assetId)) onAdd?.(source.name);
+      const track = bgm ?? music;
+      track.elements = music.elements.map((item, i) => ({
+        ...loops[i], ...item, mediaId, volume: loops[i]?.volume ?? loops.at(-1)?.volume ?? item.volume,
+      }));
+      if (!bgm) scene.tracks.push(track);
+    }
+  } else if (automaticMusic && bgm && !manifest.timing.some(item => item.id.startsWith("bgm:"))) {
+    scene.tracks = scene.tracks.filter(track => track !== bgm);
+  }
+
+  const tail = planned.find(track => track.id === "timeline-duration");
+  const spacer = scene.tracks.find(track => track.id === "timeline-duration");
+  if (spacer?.elements[0] && sameTiming(spacer.elements[0], before.get("timeline-tail"))) {
+    scene.tracks = scene.tracks.filter(track => track !== spacer);
+    if (tail) scene.tracks.push(tail);
+  } else if (tail && !spacer && !before.has("timeline-tail")) scene.tracks.push(tail);
+  const tracks = fixedDuration || !edited ? scene.tracks : [main];
+  project.metadata.duration = Math.max(0, ...tracks.flatMap(track => track.elements.map(item => item.startTime + item.duration)));
   return { ...saved, project, media, manifest };
 }

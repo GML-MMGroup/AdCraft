@@ -206,6 +206,7 @@ import {
   normalizeCanvasLayoutPatchResponseV2,
   normalizeCanvasNodeV2,
   normalizeCanvasNodeRestoreResponseV2,
+  normalizePromptPreparationRetry,
   normalizeCanvasPostReadyCheckpointV2,
   normalizeCanvasRunAcceptedV2,
   normalizeCanvasRunCancelResponseV2,
@@ -249,6 +250,7 @@ type V2PreconditionTarget = { resource: V2AuthoringResource; id: string };
 type V2RequestBehavior = {
   onUploadProgress?: (percent: number | null) => void;
   conflictHandling?: "global" | "caller";
+  retryConflict?: () => Promise<void>;
   captureAuthoringEtag?: boolean;
   explicitAuthoringPrecondition?: V2PreconditionTarget;
   allowMissingAuthoringEtag?: boolean;
@@ -451,7 +453,7 @@ async function requestV2Response(
           target: precondition,
           operationPath: path,
           message,
-          retry: async () => {
+          retry: optionsByBehavior.retryConflict ?? (async () => {
             // Adopting a newer Node revision requires this explicit user action.
             if (retryOptions.headers.has("If-Match-Node")) {
               const latest = await requestV2Response(path);
@@ -462,7 +464,7 @@ async function requestV2Response(
               ...optionsByBehavior,
               allowMissingAuthoringEtag: false,
             });
-          },
+          }),
           discard: async () => {},
         });
       }
@@ -499,7 +501,7 @@ export function v2AuthoringPreconditionTarget(path: string, method: string): V2P
     suffix === "/layout"
     || suffix === "/agent-settings"
     || /^\/codex\/tasks\/[^/]+\/cancel$/.test(suffix)
-    || /^\/nodes\/[^/]+\/(?:executor|versions\/[^/]+\/restore)$/.test(suffix)
+    || /^\/nodes\/[^/]+\/(?:executor|versions\/[^/]+\/restore|prompt-preparation\/retry)$/.test(suffix)
     || suffix === "/film/assemble"
     || suffix === "/run"
     || suffix === "/chat-target"
@@ -870,6 +872,14 @@ export const v2Api = {
         body: JSON.stringify({ executor, confirm_provider_billing: confirmed || undefined }),
       },
       normalizeNodeExecutorV1,
+    );
+  },
+
+  retryPromptPreparation(workflowId: string, nodeId: string, operationId: string) {
+    return requestV2(
+      `/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/prompt-preparation/retry`,
+      { method: "POST", body: JSON.stringify({ operation_id: operationId }) },
+      normalizePromptPreparationRetry,
     );
   },
 
@@ -1491,32 +1501,29 @@ export const v2Api = {
     workflowId: string,
     request: CanvasRunRequestV2,
     idempotencyKey: string,
+    retryConflict?: () => Promise<void>,
   ): Promise<CanvasRunAcceptedV2> {
     const path = `/workflows/${encodeURIComponent(workflowId)}/runs`;
-    const body = JSON.stringify(request);
-    try {
-      return await requestV2(
-        path,
-        { method: "POST", headers: idempotencyHeaders(idempotencyKey), body },
-        normalizeCanvasRunAcceptedV2,
-      );
-    } catch (error) {
-      if (
-        !(error instanceof V2ApiError)
-        || error.status !== 409
-        || (error.code !== "workflow_state_conflict" && error.code !== "run_intent_stale")
-      ) throw error;
+    const { confirm_provider_billing, ...run } = request;
+    const confirmed = confirm_provider_billing === true && run.require_executor === "provider"
+      && run.scope === "selected_nodes" && run.node_ids.length === 1
+      && (run.source_action === "node_run" || run.source_action === "retry_failed");
+    const body = JSON.stringify(confirmed ? request : run);
+    // A confirmed run must return to the cost question after a conflict.
+    const behavior: V2RequestBehavior = confirmed ? { conflictHandling: "caller" } : { retryConflict };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const result = await requestV2WithEtag(path,
+          { method: "POST", headers: idempotencyHeaders(idempotencyKey), body },
+          normalizeCanvasRunAcceptedV2, behavior);
+        return result.value;
+      } catch (error) {
+        if (!isV2ApiError(error) || error.status !== 409) throw error;
+        const stale = error.code === "workflow_state_conflict" || error.code === "run_intent_stale";
+        if (confirmed || attempt > 0 || !stale) throw error;
+        await fetchCurrentAuthoringEtag({ resource: "workflow", id: workflowId });
+      }
     }
-    await fetchCurrentAuthoringEtag({ resource: "workflow", id: workflowId });
-    return requestV2(
-      path,
-      {
-        method: "POST",
-        headers: idempotencyHeaders(idempotencyKey),
-        body,
-      },
-      normalizeCanvasRunAcceptedV2,
-    );
   },
 
   cancelAgentCanvasRun(

@@ -7,6 +7,7 @@ const contractCodes = [
   "codex_task_already_finished", "codex_input_version_mismatch", "codex_result_invalid",
   "codex_executor_active", "provider_billing_confirmation_required", "film_shots_missing",
   "node_version_not_found", "node_version_changed", "node_executor_changed", "codex_plan_invalid",
+  "execution_cancelling", "editing_export_stale",
   "codex_permission_denied", "codex_quota_exhausted", "codex_model_unavailable",
   "codex_content_refused", "codex_input_unusable", "codex_tool_error", "codex_other",
   "image_size_differs", "video_size_differs", "file_already_used",

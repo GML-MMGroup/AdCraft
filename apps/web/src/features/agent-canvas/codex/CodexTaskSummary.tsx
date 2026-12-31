@@ -19,6 +19,7 @@ export function CodexTaskSummary({ entry }: { entry: CodexNodeStateV1 }) {
   const title = queued ? copy.waitingFor(queued.waiting_for_node_ids.map(id => nodeTitles.get(id))
     .filter(Boolean).join(language === "zh" ? "、" : ", "))
     : status === "waiting" ? copy.unclaimed
+    : ["blocked", "failed", "cancelled", "superseded"].includes(status) ? copy.status[status]
     : agent?.label ?? copy.status[status];
   const detail = task?.error ? codexErrorMessage(task.error, language)
     : task?.stage_note || (task?.stage && copy.stage[task.stage]);

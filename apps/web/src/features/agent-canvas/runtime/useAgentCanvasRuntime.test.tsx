@@ -166,7 +166,7 @@ describe("useAgentCanvasRuntime", () => {
     expect(api.runAgentCanvas).toHaveBeenCalledWith(workflow.workflow_id, {
       scope: "selected_nodes", node_ids: ["codex"], expected_node_revisions: { codex: 2 },
       retry_failed: false, source_action: "global_run", require_executor: "codex",
-    }, expect.any(String));
+    }, expect.any(String), expect.any(Function));
     expect(patch).not.toHaveBeenCalled();
   });
 
@@ -180,7 +180,7 @@ describe("useAgentCanvasRuntime", () => {
     await result.current.actions.runAll(id => id === "codex", false);
     expect(api.runAgentCanvas).toHaveBeenCalledWith(workflow.workflow_id, expect.objectContaining({
       scope: "selected_nodes", node_ids: ["paid"], require_executor: "provider",
-    }), expect.any(String));
+    }), expect.any(String), expect.any(Function));
   });
 
   it("reloads executor state and explains a 409 without retrying or leaving a pending run", async () => {
@@ -198,6 +198,71 @@ describe("useAgentCanvasRuntime", () => {
     expect(api.runAgentCanvas.mock.calls[0][1].require_executor).toBe("codex");
   });
 
+  it.each(["node", "retry", "all", "remake"])("handles a billing refusal on %s without replaying or leaving a pending run", async action => {
+    const node = { workflow_id: workflow.workflow_id, node_id: "n", status: action === "retry" ? "failed" : "draft",
+      node_type: "video", revision: 1, generation_prompt: "A river" } as CanvasNodeV2;
+    const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
+    const active = { ...workflow, nodes: [node] };
+    const { result } = renderHook(() => useAgentCanvasRuntime(active, callbacks));
+    api.runAgentCanvas.mockRejectedValueOnce({ status: 409, code: "provider_billing_confirmation_required" });
+    const actions = result.current.actions;
+    if (action === "all") await actions.runAll();
+    else if (action === "remake") expect(await actions.runRemakeBatch([node], "op")).toBe("refused");
+    else expect(await actions.runNode(node, { requireExecutor: "provider" })).toBe("refused");
+    await waitFor(() => expect(result.current.state.runAdmissionNotice).toMatch(/Codex.*Nothing started.*charges/));
+    expect(result.current.state.settingsRevision).toBe(1);
+    expect(result.current.state.runPending).toBe(false);
+    expect(api.runAgentCanvas).toHaveBeenCalledOnce();
+    const body = api.runAgentCanvas.mock.calls[0][1];
+    expect(body.require_executor).toBe("provider");
+    expect(body.retry_failed).toBe(action === "retry");
+    expect(body).not.toHaveProperty("confirm_provider_billing");
+  });
+
+  it("also reloads settings if a user-initiated conflict retry receives a billing refusal", async () => {
+    const { v2Api } = await vi.importActual<typeof import("../../../api/v2Client.ts")>("../../../api/v2Client.ts");
+    const { v2AuthoringConflictStore } = await import("../../../api/v2AuthoringConflictStore.ts");
+    const { v2EtagStore } = await import("../../../api/v2EtagStore.ts");
+    const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
+    const { result } = renderHook(() => useAgentCanvasRuntime(workflow, callbacks));
+    v2EtagStore.set("workflow", workflow.workflow_id, '"r1"');
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ detail: { code: "workflow_state_conflict" } }, { status: 412 }))
+      .mockResolvedValueOnce(Response.json(workflow, { headers: { ETag: '"r2"' } }))
+      .mockResolvedValueOnce(Response.json({ detail: { code: "provider_billing_confirmation_required" } }, { status: 409 }));
+    vi.stubGlobal("fetch", fetchMock);
+    api.runAgentCanvas.mockImplementation(v2Api.runAgentCanvas);
+    try {
+      await expect(result.current.actions.runAll()).rejects.toMatchObject({ status: 412 });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await v2AuthoringConflictStore.retry();
+      await waitFor(() => expect(result.current.state.runAdmissionNotice).toMatch(/Codex.*Nothing started/));
+      expect(result.current.state.settingsRevision).toBe(1);
+      expect(v2AuthoringConflictStore.current()).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock.mock.calls[2][1].body).toBe(fetchMock.mock.calls[0][1].body);
+    } finally {
+      vi.unstubAllGlobals();
+      v2AuthoringConflictStore.clear();
+      v2EtagStore.clear();
+    }
+  });
+
+  it.each(["draft", "failed"])("includes the paid %s approval only in that node request", async status => {
+    const node = { workflow_id: workflow.workflow_id, node_id: "n", status, node_type: "video",
+      revision: 1, generation_prompt: "A river" } as CanvasNodeV2;
+    const active = { ...workflow, nodes: [node] };
+    const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
+    const { result } = renderHook(() => useAgentCanvasRuntime(active, callbacks));
+    await result.current.actions.runNode(node, { requireExecutor: "provider", confirmProviderBilling: true });
+    expect(api.runAgentCanvas.mock.calls[0][1]).toMatchObject({
+      require_executor: "provider", confirm_provider_billing: true,
+      source_action: status === "failed" ? "retry_failed" : "node_run",
+    });
+    await result.current.actions.runAll();
+    expect(api.runAgentCanvas.mock.calls[1][1]).not.toHaveProperty("confirm_provider_billing");
+  });
+
   it("queues only the segment drafts and keeps the same operation on admission retry", async () => {
     const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
     const videos = [1, 2].map(i => ({
@@ -213,9 +278,9 @@ describe("useAgentCanvasRuntime", () => {
       require_executor: "provider",
       scope: "selected_nodes", source_action: "node_run", node_ids: ["v1", "v2"], retry_failed: false,
       expected_node_revisions: { v1: 1, v2: 2 },
-    }, "op1"]);
+    }, "op1", expect.any(Function)]);
     unmount();
-    expect(api.runAgentCanvas.mock.calls[1]).toEqual(api.runAgentCanvas.mock.calls[0]);
+    expect(api.runAgentCanvas.mock.calls[1].slice(0, 3)).toEqual(api.runAgentCanvas.mock.calls[0].slice(0, 3));
   });
 
   it("recovers an expired replay cursor from the canonical runtime snapshot", async () => {
@@ -918,6 +983,7 @@ describe("useAgentCanvasRuntime", () => {
       "workflow-1",
       expect.objectContaining({ scope: "all_drafts" }),
       expect.any(String),
+      expect.any(Function),
     );
     expect(api.openAgentCanvasEventStream).toHaveBeenCalledOnce();
   });
@@ -1023,6 +1089,7 @@ describe("useAgentCanvasRuntime", () => {
         retry_failed: false,
       }),
       expect.any(String),
+      expect.any(Function),
     );
   });
 

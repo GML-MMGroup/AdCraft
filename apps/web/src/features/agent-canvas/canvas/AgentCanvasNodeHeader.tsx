@@ -30,7 +30,7 @@ export function AgentCanvasNodeHeader({
       <span
         className="agent-canvas-node__header-icon"
         role="img"
-        aria-label={`${name} node type`}
+        aria-label={t("{name} node type", { name })}
       >
         <AgentCanvasNodeIcon nodeType={node.node_type} />
       </span>

@@ -1,5 +1,6 @@
 import type { ChatMessageV2, ChatTimelineItemV2 } from "../../../types-v2.ts";
 import type { UiMessageKey } from "../../../i18n/uiMessages.ts";
+import { promptInterruptionReason } from "../model/promptPreparation.ts";
 
 export type PromptPreparationStatus = "queued" | "working" | "ready" | "superseded" | "waiting_user" | "failed";
 
@@ -97,6 +98,11 @@ const PROMPT_STATUS_LABELS: Record<PromptPreparationStatus, UiMessageKey> = {
   failed: "Prompt preparation failed",
 };
 
+export function promptInterruptionMessage(title: string, code: string | null, t: (key: UiMessageKey) => string) {
+  const reason = promptInterruptionReason(code);
+  return reason ? `${title} · ${t(reason)} ${t("Open this node to continue.")}` : null;
+}
+
 /** Render prompt preparation from its structured status instead of the English template text. */
 export function localizePromptPreparation(
   message: ChatMessageV2,
@@ -105,6 +111,10 @@ export function localizePromptPreparation(
   const view = promptPreparationView(message);
   const label = view ? PROMPT_STATUS_LABELS[view.status as PromptPreparationStatus] : undefined;
   if (!view || !label || !view.nodeTitle) return message;
+  if (view.status === "failed") {
+    const text = promptInterruptionMessage(view.nodeTitle, view.errorCode, t);
+    if (text) return { ...message, text };
+  }
   const detail = view.status === "failed" && view.errorCode ? ` (${view.errorCode})` : "";
   return { ...message, text: `${view.nodeTitle} · ${t(label)}${detail}` };
 }

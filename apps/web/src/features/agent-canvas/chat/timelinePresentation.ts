@@ -2,6 +2,8 @@ import type {
   ChatTimelineItemV2,
   ChatTimelinePresentationViewItemV2,
 } from "../../../types-v2.ts";
+import { translateUi } from "../../../i18n/uiMessages.ts";
+import { promptInterruptionMessage } from "./planningNoise.ts";
 
 type PresentationMessageKey =
   | "action.reference_skipped"
@@ -137,6 +139,8 @@ function promptFailureMessage(
   const title = args.node_title;
   if (typeof title !== "string" || !title.trim()) return null;
   const code = typeof args.error_code === "string" ? args.error_code : "";
+  const interrupted = promptInterruptionMessage(title.trim(), code, key => translateUi(locale, key));
+  if (interrupted) return interrupted;
   const reason = PROMPT_FAILURE_REASONS[code]?.[locale] ?? code;
   if (locale === "zh") {
     return `「${title.trim()}」的提示词生成失败${reason ? `（${reason}）` : ""}。回复「继续」即可重试。`;

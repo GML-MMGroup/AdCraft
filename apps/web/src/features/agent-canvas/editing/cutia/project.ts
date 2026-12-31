@@ -1,5 +1,5 @@
 import type { TProject } from "../../../../../vendor/cutia/src/types/project";
-import type { TimelineTrack, VideoElement, UploadAudioElement } from "../../../../../vendor/cutia/src/types/timeline";
+import type { TimelineElement, TimelineTrack, VideoElement, UploadAudioElement } from "../../../../../vendor/cutia/src/types/timeline";
 import type { AgentCanvasWorkflowV2, CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../../types-v2.ts";
 import { mediaAssetContentPath, mediaAssetPosterPath } from "../../../../workflow/mediaPreview.ts";
 import { canvasNodeDisplayName } from "../../canvas/canvasNodeDisplayName.ts";
@@ -23,15 +23,23 @@ export interface CutiaMedia {
   thumbnailUrl?: string;
 }
 
+export type AssemblyTiming = Pick<TimelineElement, "id" | "startTime" | "duration" | "trimStart" | "trimEnd"> & {
+  scale?: number;
+  muted?: boolean;
+};
+
+export interface CutiaManifest {
+  revision: number;
+  clips: { referenceId: string; assetId: string; versionId?: string; waiting?: true }[];
+  timing?: AssemblyTiming[];
+}
+
 export interface CutiaSnapshot {
   schemaVersion: 1;
   project: CutiaProject;
   media: CutiaMedia[];
   // References placed by assembly, including clips later removed by hand.
-  manifest?: {
-    revision: number;
-    clips: { referenceId: string; assetId: string; versionId?: string }[];
-  };
+  manifest?: CutiaManifest;
 }
 
 export interface CutiaSavedState {
@@ -99,6 +107,9 @@ export function savedCutiaState(node: CanvasNodeV2): CutiaSavedState | null {
   if (!isCutiaSnapshot(state.snapshot) || (manifest !== undefined && (
     !Number.isSafeInteger(manifest?.revision) || !Array.isArray(manifest.clips)
     || !manifest.clips.every(clip => typeof clip?.referenceId === "string" && typeof clip.assetId === "string")
+    || (manifest.timing !== undefined && (!Array.isArray(manifest.timing)
+      || !manifest.timing.every(item => typeof item?.id === "string"
+        && [item.startTime, item.duration, item.trimStart, item.trimEnd].every(n => Number.isFinite(n) && n >= 0))))
   ))) throw new Error("The saved editing project could not be read.");
   return state;
 }
@@ -123,15 +134,6 @@ export function initialCutiaSnapshot(
   const sequence = buildPlayableEditingSequence(inputs.videos, content.manifest.timeline_duration_seconds);
   const bgm = inputs.bgm?.entry.enabled && inputs.bgm.asset?.status === "ready" && inputs.bgm.asset.media_url
     ? inputs.bgm : null;
-  const manifest = {
-    revision: content.manifest.manifest_revision,
-    clips: [...sequence.videos, bgm]
-      .flatMap(input => input?.asset ? [{ referenceId: input.referenceId,
-        assetId: input.asset.asset_id, versionId: input.asset.version_id ?? undefined }] : []),
-  };
-  // With no previous manifest there is no way to distinguish a manual removal
-  // from a new placement. Adopt a baseline without changing the legacy cut.
-  if (restored && !restored.manifest) return { ...restored, manifest };
   const sourceIds = new Set([...inputs.videos.map((input) => input.asset?.asset_id), inputs.bgm?.asset?.asset_id]);
   const media = workflow.assets.filter((asset) => sourceIds.has(asset.asset_id) && asset.status === "ready" && asset.media_url).map((asset) => cutiaMediaFromAsset(asset, mediaOptions));
   const first = sequence.videos[0]?.asset;
@@ -189,7 +191,31 @@ export function initialCutiaSnapshot(
   const lastEnd = Math.max(0, ...tracks.flatMap(track => track.elements.map(element => element.startTime + element.duration)));
   if (sequence.duration > lastEnd + 0.001) tracks.push({ id: "timeline-duration", type: "text", name: "Timeline duration", hidden: true,
     elements: [{ type: "text", fontSize: 15, fontFamily: "Arial", color: "#ffffff", backgroundColor: "transparent", textAlign: "center", fontWeight: "normal", fontStyle: "normal", textDecoration: "none", trimStart: 0, trimEnd: 0, transform: { scale: 1, position: { x: 0, y: 0 }, rotate: 0 }, id: "timeline-tail", name: "Empty tail", content: "", startTime: lastEnd, duration: sequence.duration - lastEnd, opacity: 0 }] });
-  if (restored) return mergeTimeline(restored, manifest, tracks, media, onAdd);
+  const manifest: Required<CutiaManifest> = {
+    revision: content.manifest.manifest_revision,
+    clips: [...sequence.videos, bgm]
+      .flatMap(input => input?.asset ? [{ referenceId: input.referenceId,
+        assetId: input.asset.asset_id, versionId: input.asset.version_id ?? undefined }] : []),
+    timing: tracks.flatMap(track => track.elements.map(item => ({
+      id: item.id, startTime: item.startTime, duration: item.duration, trimStart: item.trimStart, trimEnd: item.trimEnd,
+      ...(item.type === "video" && { scale: item.transform.scale, muted: item.muted }),
+    }))),
+  };
+  if (restored) {
+    // An enabled source can be temporarily unavailable while being replaced.
+    // Keep its last placement until we can compare it with the new source.
+    const waiting = sequence.inactiveVideos.filter(input => input.entry.enabled).map(input => input.referenceId);
+    if (!bgm && inputs.bgm?.entry.enabled) waiting.push(inputs.bgm.referenceId);
+    for (const referenceId of waiting) {
+      const prior = restored.manifest?.clips.find(clip => clip.referenceId === referenceId);
+      if (!prior) continue;
+      manifest.clips.push({ ...prior, waiting: true });
+      manifest.timing.push(...(restored.manifest?.timing ?? []).filter(item =>
+        referenceId === inputs.bgm?.referenceId ? item.id.startsWith("bgm:")
+          : item.id === `video:${referenceId}` || item.id === `audio:${referenceId}`).map(item => ({ ...item })));
+    }
+    return mergeTimeline(restored, manifest, tracks, media, content.manifest.timeline_duration_seconds != null, onAdd);
+  }
   const now = new Date(node.created_at);
   const scene = { id: "main-scene", name: "Main scene", isMain: true, tracks, bookmarks: [], createdAt: now, updatedAt: now };
   return { schemaVersion: 1, media, manifest, project: {

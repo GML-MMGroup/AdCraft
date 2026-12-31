@@ -63,7 +63,8 @@ describe("Cutia project migration", () => {
     expect(JSON.parse(snapshotKey(next)).media[0].versionId).toBe("v2");
   });
 
-  it.each([[5, 5], [2, 4]])("places a new shot planned at %i without overwriting a manual cut", (planned, start) => {
+  it.each([5, 2])("places a new shot planned at %i directly after a manual cut", planned => {
+    const start = 4;
     const { workflow, node, snapshot } = editingFixture();
     const scene = snapshot.project.scenes[0];
     const main = scene.tracks[0];

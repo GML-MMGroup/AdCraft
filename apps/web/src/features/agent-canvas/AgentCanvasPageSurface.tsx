@@ -320,12 +320,15 @@ export function AgentCanvasPage() {
     runNode: submitNode,
     beginNodeRun,
   } = live.actions;
-  const runNode = useCallback(async (node: CanvasNodeV2, requireExecutor: GenerationExecutorV1) => {
+  const runNode = useCallback(async (node: CanvasNodeV2, requireExecutor: GenerationExecutorV1, confirmProviderBilling?: true) => {
     if (!executorsReady) return;
-    await submitNode(node, { requireExecutor });
+    await submitNode(node, {
+      requireExecutor,
+      ...(isCodex && requireExecutor === "provider" && confirmProviderBilling && { confirmProviderBilling }),
+    });
     // A dependency queue has no task event until its inputs become ready.
     if (requireExecutor === "codex") refreshCodex();
-  }, [executorsReady, submitNode, refreshCodex]);
+  }, [executorsReady, isCodex, submitNode, refreshCodex]);
   const [nodes, setNodes] = useNodesState<AgentCanvasFlowNode>([]);
   const references = useMemo(() => projectRemakeReferences(workflow), [workflow]);
   const renderedNodes = useMemo(() => references.cards.length
@@ -1604,8 +1607,9 @@ export function AgentCanvasPage() {
               } else {
                 focusNode(node.node_id);
               }
-              if (batch) await live.actions.runRemakeBatch(batch.nodes, batch.operationId);
-              else await runNode(node, "provider");
+              if (!executorsReady) return "refused";
+              return batch ? live.actions.runRemakeBatch(batch.nodes, batch.operationId)
+                : submitNode(node, { requireExecutor: "provider" });
             }} />
         </Suspense>
       )}

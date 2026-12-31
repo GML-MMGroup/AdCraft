@@ -335,8 +335,12 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(screen.queryByText("Execution and versions")).toBeNull();
   });
 
-  it("requires fresh consent every time a paid override runs inside a Codex project", async () => {
-    const node = makeNode("image");
+  it.each(["draft", "failed"] as const)("passes fresh consent for each paid %s run inside a Codex project", async status => {
+    const node = makeNode("image", status);
+    if (status === "failed") node.error = {
+      code: "provider_delivery_failed", message: "Try again", retryable: true,
+      actionable_failure: { failure_class: "external", retry_scope: "execution", user_action: "retry", retryable: true },
+    };
     const state = normalizeCodexProjectStateV1({ ...projectState, nodes: [
       { node_id: node.node_id, executor: "provider", executor_source: "node" },
     ] });
@@ -345,7 +349,7 @@ describe("AgentCanvasInlineWorkbench", () => {
       <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
         patchNode={vi.fn()} onRun={onRun} onClose={vi.fn()} />
     </CodexCanvasContext.Provider>);
-    const run = screen.getByRole("button", { name: "Run image node" });
+    const run = screen.getByRole("button", { name: status === "failed" ? "Retry image node" : "Run image node" });
     fireEvent.click(run);
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onRun).not.toHaveBeenCalled();
@@ -354,7 +358,7 @@ describe("AgentCanvasInlineWorkbench", () => {
       expect(onRun).toHaveBeenCalledTimes(count - 1);
       fireEvent.click(screen.getByRole("button", { name: "Allow provider charges" }));
       await waitFor(() => expect(onRun).toHaveBeenCalledTimes(count));
-      expect(onRun).toHaveBeenLastCalledWith(expect.objectContaining({ node_id: node.node_id }), "provider");
+      expect(onRun).toHaveBeenLastCalledWith(expect.objectContaining({ node_id: node.node_id }), "provider", true);
     }
   });
 
@@ -1584,6 +1588,158 @@ describe("AgentCanvasInlineWorkbench", () => {
       "Create a warm product portrait for the campaign opening.",
     );
     expect((screen.getByRole("button", { name: "Run image node" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  describe("interrupted provider prompt preparation", () => {
+    function interrupted(type: CanvasNodeTypeV2, code = "codex_executor_active") {
+      const node = makeNode(type);
+      node.summary_prompt = "Pan to the bowl";
+      node.generation_prompt = null;
+      node.prompt_preparation = {
+        ...node.prompt_preparation!, status: "failed", prompt_digest: null,
+        error: { code, message: "Internal interruption", retryable: false },
+      };
+      return node;
+    }
+
+    it.each(["image", "video", "audio", "text", "script"] as const)(
+      "continues only the interrupted %s operation once and refreshes after admission", async type => {
+        const node = interrupted(type);
+        const refresh = vi.fn();
+        const request = Promise.withResolvers<Response>();
+        const post = vi.spyOn(globalThis, "fetch").mockReturnValue(request.promise);
+        const { onRun } = renderWorkbench(node, { onWorkflowRefresh: refresh });
+        expect(post).not.toHaveBeenCalled();
+        const button = screen.getByRole("button", { name: "Continue preparing" });
+        expect(button.closest(".agent-node-workbench__feedback")).toBeNull();
+        expect(screen.getByText(/paused.*Codex/)).toBeTruthy();
+        expect(screen.queryByText("Internal interruption")).toBeNull();
+        fireEvent.click(button);
+        fireEvent.click(button);
+        expect(post).toHaveBeenCalledOnce();
+        expect(post).toHaveBeenCalledWith(
+          `/api/v2/workflows/workflow-1/nodes/${type}-node/prompt-preparation/retry`,
+          expect.objectContaining({ method: "POST", body: JSON.stringify({ operation_id: `prepare-${type}` }) }),
+        );
+        await act(async () => request.resolve(Response.json({ operation_id: "new", status: "queued" }, { status: 202 })));
+        expect(refresh).toHaveBeenCalledOnce();
+        expect(onRun).not.toHaveBeenCalled();
+        expect(screen.queryByRole("button", { name: "Continue preparing" })).toBeNull();
+      },
+    );
+
+    it.each([
+      ["prompt_preparation_revision_conflict", "This node changed. Check its latest prompt before continuing."],
+      ["prompt_preparation_dispatch_stale", "A newer prompt request replaced this one. Check the node for updates."],
+      ["codex_executor_active", "Codex is handling this node. You can run it without a prepared prompt."],
+      ["node_already_working", "This node is already running. Wait for it to finish."],
+    ])("reloads and explains %s after one request, even if the prompt is now ready", async (code, message) => {
+      const refresh = vi.fn();
+      const post = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+        detail: { code, message: "Server detail" },
+      }, { status: 409 }));
+      const { view, ...props } = renderWorkbench(interrupted("video", "provider_billing_confirmation_required"),
+        { onWorkflowRefresh: refresh });
+      expect(screen.getByText(/paused.*provider charges/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Continue preparing" }));
+      await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      expect(screen.getByRole("alert").textContent).toContain(message);
+      expect(screen.queryByRole("button", { name: "Continue preparing" })).toBeNull();
+      view.rerender(<AgentCanvasInlineWorkbench {...props} node={makeNode("video")} />);
+      expect(screen.getByRole("alert").textContent).toContain(message);
+      expect(screen.getByRole("alert").closest(".agent-node-workbench__feedback")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(post).toHaveBeenCalledOnce();
+      expect(screen.queryByRole("button", { name: "Continue preparing" })).toBeNull();
+    });
+
+    it("localizes the interruption and continuation and leaves a network failure for explicit retry", async () => {
+      const post = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Offline"));
+      const { view, ...props } = renderWorkbench(interrupted("image", "provider_billing_confirmation_required"));
+      view.rerender(<LocaleProvider initialLocale="zh-CN"><AgentCanvasInlineWorkbench {...props} /></LocaleProvider>);
+      expect(screen.getByText(/供应商费用/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "继续准备提示词" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("未能继续准备提示词");
+      expect(post).toHaveBeenCalledOnce();
+      expect((screen.getByRole("button", { name: "继续准备提示词" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("keeps the interrupted prompt editor and the adjacent controls in Chinese", () => {
+      const { view, ...props } = renderWorkbench(interrupted("video"));
+      view.rerender(<LocaleProvider initialLocale="zh-CN"><AgentCanvasInlineWorkbench {...props} /></LocaleProvider>);
+      expect(screen.getByRole("textbox").getAttribute("placeholder")).toBe("描述你想创建的视频。");
+      expect(screen.getByRole("region", { name: "视频节点工作台" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "运行视频节点" })).toBeTruthy();
+    });
+
+    it("prevents resubmission while reloading the workflow after a refusal", async () => {
+      const post = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+        detail: { code: "prompt_preparation_revision_conflict" },
+      }, { status: 409 }));
+      const reload = Promise.withResolvers<void>();
+      const refresh = vi.fn(() => reload.promise);
+      renderWorkbench(interrupted("video"), { onWorkflowRefresh: refresh });
+      const button = screen.getByRole("button", { name: "Continue preparing" });
+      fireEvent.click(button);
+      await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      fireEvent.click(button);
+      await act(async () => reload.resolve());
+      expect(post).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the admission visible and prevents a duplicate post when refreshing fails", async () => {
+      const post = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        Response.json({ operation_id: "prepare-image", status: "queued" }, { status: 202 }),
+      );
+      renderWorkbench(interrupted("image"), { onWorkflowRefresh: vi.fn().mockRejectedValue(new Error("Offline")) });
+      fireEvent.click(screen.getByRole("button", { name: "Continue preparing" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("Prompt preparation queued. Refresh");
+      expect(screen.queryByRole("button", { name: "Continue preparing" })).toBeNull();
+      expect(post).toHaveBeenCalledOnce();
+    });
+
+    it("allows a later interruption of the same operation to be resumed explicitly", async () => {
+      const post = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+        Response.json({ operation_id: "prepare-image", status: "queued" }, { status: 202 }),
+      );
+      const refresh = vi.fn();
+      const { view, ...props } = renderWorkbench(interrupted("image"), { onWorkflowRefresh: refresh });
+      fireEvent.click(screen.getByRole("button", { name: "Continue preparing" }));
+      await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      const next = interrupted("image");
+      next.prompt_preparation!.attempt_no++;
+      view.rerender(<AgentCanvasInlineWorkbench {...props} node={next} />);
+      expect(screen.getByRole("button", { name: "Continue preparing" })).toBeTruthy();
+      expect(post).toHaveBeenCalledOnce();
+    });
+
+    it.each([[true, true], [false, true], [true, false]])(
+      "never asks to resume for Codex project %s and Codex node %s", async (isCodex, usesCodex) => {
+        const post = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+        const node = interrupted("video");
+        const onRun = vi.fn();
+        render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex, usesCodex: () => usesCodex }}>
+          <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
+            patchNode={vi.fn()} onRun={onRun} onClose={vi.fn()} />
+        </CodexCanvasContext.Provider>);
+        expect(screen.queryByRole("button", { name: "Continue preparing" })).toBeNull();
+        expect(screen.queryByText("Prompt preparation needs attention")).toBeNull();
+        if (usesCodex) {
+          expect(screen.queryByRole("alert")).toBeNull();
+          fireEvent.click(screen.getByRole("button", { name: "Hand to Codex" }));
+          await waitFor(() => expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ generation_prompt: "Pan to the bowl" }), "codex"));
+        }
+        expect(post).not.toHaveBeenCalled();
+      },
+    );
+
+    it("never offers to resume a missing operation", () => {
+      const node = interrupted("video");
+      node.prompt_preparation!.operation_id = null;
+      renderWorkbench(node);
+      expect(screen.queryByRole("button", { name: "Continue preparing" })).toBeNull();
+    });
   });
 
   it("keeps preparation error presentation for video nodes", () => {

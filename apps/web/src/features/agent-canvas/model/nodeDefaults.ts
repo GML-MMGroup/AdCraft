@@ -26,14 +26,14 @@ export function isAgentCanvasVisibleNodeType(
   return AGENT_CANVAS_VISIBLE_NODE_TYPES.includes(nodeType);
 }
 
-export const AGENT_CANVAS_NODE_LABELS: Record<CanvasNodeTypeV2, string> = {
+export const AGENT_CANVAS_NODE_LABELS = {
   text: "Text",
   script: "Script",
   image: "Image",
   video: "Video",
   audio: "Audio",
   editing: "Editing",
-};
+} as const satisfies Record<CanvasNodeTypeV2, string>;
 
 const DEFAULT_CREATIVE_ROLES: Record<CanvasNodeTypeV2, CanvasCreativeRoleV2> = {
   text: "general_text",

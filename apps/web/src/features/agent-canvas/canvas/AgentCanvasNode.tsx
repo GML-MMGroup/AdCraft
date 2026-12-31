@@ -20,6 +20,7 @@ import {
 
 import { PlayIcon } from "../../../icons.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
 import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
 import { CodexNodeBadge } from "../codex/CodexNodeBadge.tsx";
@@ -29,7 +30,6 @@ import { FilmExportLabel } from "../editing/FilmStatus.tsx";
 import { FilmChecksContext } from "../editing/useFilmChecks.ts";
 import type {
   CanvasNodeStatusV2,
-  CanvasNodeTypeV2,
   CanvasNodeV2,
   NodeRuntimeV2,
   ProjectAssetSummaryV2,
@@ -60,21 +60,12 @@ import {
 } from "./canvasConnectionGeometry.ts";
 import "./AgentCanvasNode.css";
 
-const NODE_TYPE_LABELS: Record<CanvasNodeTypeV2, string> = {
-  text: "Text",
-  script: "Script",
-  image: "Image",
-  video: "Video",
-  audio: "Audio",
-  editing: "Editing",
-};
-
-const NODE_STATUS_LABELS: Record<CanvasNodeStatusV2, string> = {
+const NODE_STATUS_LABELS = {
   draft: "Draft",
   working: "Working",
   ready: "Ready",
   failed: "Failed",
-};
+} as const satisfies Record<CanvasNodeStatusV2, string>;
 
 export interface AgentCanvasNodeCallbacks {
   onRendered?: (workflowId: string, nodeId: string) => void;
@@ -137,6 +128,7 @@ function MediaSurface({
   label: string;
   revealToken?: string | null;
 }) {
+  const t = useTranslation();
   const mediaUrl = asset && node.node_type === "image"
     ? mediaAssetCanvasPreviewRenditionPath(asset)
     : "";
@@ -156,8 +148,8 @@ function MediaSurface({
           <button
             className="agent-canvas-node__video-play nodrag nopan"
             type="button"
-            aria-label="Play video output"
-            title="Play video"
+            aria-label={t("Play video output")}
+            title={t("Play video")}
             onPointerDown={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -181,7 +173,7 @@ function MediaSurface({
       className={`agent-canvas-node__media agent-canvas-node__media--${node.node_type === "image" ? "contain" : "cover"}`}
       src={mediaUrl}
       srcSet={mediaSrcSet || undefined}
-      alt={asset?.display_name || `${NODE_TYPE_LABELS[node.node_type]} output`}
+      alt={asset?.display_name || t("Image output")}
       revealToken={revealToken}
       width={asset?.width ?? undefined}
       height={asset?.height ?? undefined}
@@ -264,7 +256,7 @@ export function AgentCanvasNodeCard({
   const [generationRevealNodeId, setGenerationRevealNodeId] = useState<string | null>(null);
   const taskTitle = editingExport ? t("Editing export")
     : (usesCodex || active) && (entry?.queued?.title || entry?.task?.title)
-      || ((isCodex || usesCodex || active) && node.title !== NODE_TYPE_LABELS[node.node_type] ? node.title : undefined);
+      || ((isCodex || usesCodex || active) && node.title !== AGENT_CANVAS_NODE_LABELS[node.node_type] ? node.title : undefined);
   const label = taskTitle || canvasNodeDisplayName(node, t);
   const resolvedMediaDimensions = mediaDimensions
     ?? (validAgentCanvasMediaDimensions(asset)
@@ -319,7 +311,7 @@ export function AgentCanvasNodeCard({
       data-testid={`agent-canvas-node-${node.node_id}`}
       data-node-type={node.node_type}
       data-node-status={status}
-      aria-label={tracked ? label : `${label} node, ${activityLabel ?? NODE_STATUS_LABELS[status]}`}
+      aria-label={tracked ? label : t("{label} node, {status}", { label, status: activityLabel ?? t(NODE_STATUS_LABELS[status]) })}
     >
       <AgentCanvasNodeHeader node={node} status={status} dimensions={resolvedMediaDimensions}
         activityLabel={activityLabel} taskTitle={taskTitle} />
@@ -347,7 +339,8 @@ export function AgentCanvasNodeCard({
             statusLabel={activityLabel}
           />
         ) : !tracked && status === "working" && node.node_type !== "audio" ? (
-          <div className="agent-canvas-node__working" aria-label={`${node.node_type} node is working`}>
+          <div className="agent-canvas-node__working"
+            aria-label={t("{type} node is working", { type: t(AGENT_CANVAS_NODE_LABELS[node.node_type]).toLowerCase() })}>
             <span className="agent-canvas-node__working-orbit" aria-hidden="true" />
             <span className="agent-canvas-node__working-sheen" aria-hidden="true" />
           </div>
@@ -445,7 +438,7 @@ function AgentCanvasNodeRendererComponent({
           type="target"
           position={Position.Left}
           isConnectable={isConnectable}
-          aria-label={`${label} node input`}
+          aria-label={t("{label} node input", { label })}
         />
       ) : null}
       <AgentCanvasNodeCard
@@ -492,7 +485,7 @@ function AgentCanvasNodeRendererComponent({
           type="source"
           position={Position.Right}
           isConnectable={isConnectable}
-          aria-label={`${label} node output`}
+          aria-label={t("{label} node output", { label })}
         />
       ) : null}
     </div>

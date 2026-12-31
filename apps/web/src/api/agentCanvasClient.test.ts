@@ -62,6 +62,26 @@ afterEach(() => {
 });
 
 describe("Agent Canvas client", () => {
+  it("resumes prompt preparation by operation ID without a workflow preflight", async () => {
+    const accepted = { operation_id: "next", status: "queued" };
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(accepted, { status: 202 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(v2Api.retryPromptPreparation("w/1", "n/1", "old")).resolves.toEqual(accepted);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v2/workflows/w%2F1/nodes/n%2F1/prompt-preparation/retry");
+    const init = fetchMock.mock.calls[0][1];
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ operation_id: "old" });
+    expect(new Headers(init.headers).has("If-Match")).toBe(false);
+  });
+
+  it.each([{ operation_id: "", status: "queued" }, { operation_id: "next", status: "ready" }])(
+    "rejects malformed prompt retry receipts %o", async payload => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(payload, { status: 202 })));
+      await expect(v2Api.retryPromptPreparation("w", "n", "old")).rejects.toThrow();
+    },
+  );
+
   it("restores a node with its original id, workflow ETag and idempotency key", async () => {
     v2EtagStore.set("workflow", "workflow-1", '"r4"');
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
@@ -416,6 +436,39 @@ describe("Agent Canvas client", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(v2EtagStore.getWorkflow("workflow-1")).toBe('"workflow:workflow-1:revision:8"');
+  });
+
+  const confirmedRun = {
+    require_executor: "provider" as const, scope: "selected_nodes" as const, node_ids: [draftNode.node_id],
+    retry_failed: false, source_action: "node_run", confirm_provider_billing: true as const,
+  };
+
+  it("sends each paid confirmation directly to runs and never reuses it", async () => {
+    v2EtagStore.set("workflow", "workflow-1", '"r7"');
+    const fetchMock = vi.fn(async () => jsonResponse({
+      detail: { code: "provider_billing_confirmation_required" },
+    }, { status: 409 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const ordinary = { ...confirmedRun, confirm_provider_billing: undefined };
+    for (const [i, request] of [confirmedRun, ordinary].entries()) {
+      await expect(v2Api.runAgentCanvas("workflow-1", request, "run-" + i)).rejects.toMatchObject({ status: 409 });
+      expect(fetchMock).toHaveBeenCalledTimes(i + 1);
+      expect(fetchMock).toHaveBeenLastCalledWith("/api/v2/workflows/workflow-1/runs", expect.objectContaining({
+        method: "POST", body: JSON.stringify(request),
+      }));
+    }
+  });
+
+  it.each([409, 412, 428])("does not replay a paid run or save its consent in a conflict retry after %i", async status => {
+    v2EtagStore.set("workflow", "workflow-1", '"r7"');
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      if (init.method === "POST") return jsonResponse({ detail: { code: "workflow_state_conflict" } }, { status });
+      return jsonResponse(emptyWorkflow, { etag: '"r8"' });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(v2Api.runAgentCanvas("workflow-1", confirmedRun, "paid")).rejects.toMatchObject({ status });
+    expect(fetchMock.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(1);
+    expect(v2AuthoringConflictStore.current()).toBeNull();
   });
 
   it.each(["workflow_state_conflict", "run_intent_stale"])(
