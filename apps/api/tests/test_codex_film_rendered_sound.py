@@ -67,11 +67,11 @@ def test_required_native_sound_is_measured_after_the_transition(canvas, tmp_path
     assert _edit(canvas, editor, native=True, preserve_native_audio=False)["sound"]["silent"]
 
 
-def _mix(canvas, tmp_path, *, padded):
+def _mix(canvas, tmp_path, *, padded=False, seconds=1, mixed=None):
     ids = _ids(
         _plan(
             canvas,
-            clip(1, 1),
+            clip(1, seconds),
             item("music", "music", seconds=1),
             item("voice", "voice", seconds=1),
             item("film", "film", "clip1", "music", "voice"),
@@ -84,11 +84,11 @@ def _mix(canvas, tmp_path, *, padded):
     filters = (
         "amix=inputs=2,adelay=500:all=1,apad=whole_dur=2.5"
         if padded
-        else "[1:a]adelay=1200:all=1[v];[0:a][v]amix=inputs=2"
+        else mixed or "[1:a]adelay=1200:all=1[v];[0:a][v]amix=inputs=2"
     )
     tool("ffmpeg", "-i", music, "-i", voice, "-filter_complex", filters, mix)
     _run(canvas, ids["clip1"], ids["music"], ids["voice"])
-    _submit(canvas, _claim(canvas, ids["clip1"]), make(tmp_path / "video.mp4", seconds=1))
+    _submit(canvas, _claim(canvas, ids["clip1"]), make(tmp_path / "video.mp4", seconds=seconds))
     score = _submit(canvas, _claim(canvas, ids["music"]), music)
     line = _submit(canvas, _claim(canvas, ids["voice"]), voice)
     _run(canvas, ids["music"])
@@ -113,6 +113,26 @@ def test_audible_music_does_not_prove_the_mixed_voice_reached_the_film(canvas, t
         (issue,) = [p for p in film["problems"] if p["code"] == "voice_missing"]
         assert issue["severity"] == "blocking"
         assert all(term in issue["message"] for term in ("1.5", "mix", "film"))
+
+
+@pytest.mark.parametrize(
+    ("setting", "fine", "too_quiet"), [("fade_in_seconds", 0.3, 30), ("volume", 0.5, 0.02)]
+)
+def test_both_sounds_of_a_mix_stay_audible(canvas, tmp_path, setting, fine, too_quiet):
+    # A quiet voice comes before the music, which stays audible with every setting.
+    editor = _mix(
+        canvas,
+        tmp_path,
+        seconds=2,
+        mixed="[1:a]volume=0.05[v];[0:a]atrim=0:1[m];[v][m]concat=n=2:v=0:a=1",
+    )
+    for value, state in ((fine, "final"), (too_quiet, "preview")):
+        _edit(canvas, editor, **{setting: value})
+        _export(canvas.client, canvas.runtime, canvas.workflow_id, editor)
+        film = _get(canvas, "/film")
+        assert film["sound"]["music_on_timeline"]
+        assert film["state"] == state, (value, film["problems"])
+        assert ("voice_missing" in _problems(film)) is (state == "preview")
 
 
 def test_only_silent_padding_may_be_cut_from_a_mix(canvas, tmp_path, monkeypatch):

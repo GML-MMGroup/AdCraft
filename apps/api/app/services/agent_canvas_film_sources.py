@@ -85,9 +85,20 @@ def _probe_cached(ffprobe_path: str, path: Path, media_type: str) -> V2MediaProb
     return V2MediaProbe(ffprobe_path=ffprobe_path)(path, media_type)
 
 
+# The floor for sounds that Codex submits.
+AUDIBLE_DB = -70
+SAMPLE_RATE = 48000
+WITHOUT_SILENCE = (
+    f"aresample={SAMPLE_RATE},silenceremove=detection=peak"
+    f":start_periods=1:start_threshold={AUDIBLE_DB}dB"
+    f":stop_periods=-1:stop_threshold={AUDIBLE_DB}dB:stop_duration=0.1"
+)
+
+
 @dataclass(frozen=True)
 class AudioMeasurement:
     audible: bool = False
+    # Sound that a mix loses to the cut, the fades or the volume.
     audible_cut_seconds: float = 0.0
 
 
@@ -102,6 +113,8 @@ def _measure(
         command.extend(soundtrack_input(path))
         chains = {"render": chain.filters}
         if mix_duration:
+            # The same part of the mix as it was before the volume and the fades.
+            chains["mix"] = _audio_trim(chain.start, chain.end)
             before = chain.start
             after = max(0, mix_duration - chain.end)
             if before:
@@ -109,14 +122,18 @@ def _measure(
             if after:
                 chains["tail"] = _audio_trim(chain.end, None)
             if before or after:
-                # Measure cuts against the unlooped original, without the timeline fades.
+                # Measure cuts against the unlooped original.
                 command.extend(local_media_input(path))
     else:
         command.extend(local_media_input(path))
         chains = {"render": chain}
     for label, filters in chains.items():
-        source = "0:a:0" if label == "render" else "1:a:0"
-        stats = f"astats@{label}=measure_perchannel=none:measure_overall=Peak_level"
+        source = "1:a:0" if label in ("head", "tail") else "0:a:0"
+        stats = (
+            f"astats@{label}=measure_perchannel=none:measure_overall=Peak_level+Number_of_samples"
+        )
+        if mix_duration:
+            filters += "," + WITHOUT_SILENCE
         command.extend(["-map", source, "-af", f"{filters},{stats}", "-f", "null", "-"])
     try:
         result = subprocess.run(command, capture_output=True, check=False, timeout=30)
@@ -124,11 +141,15 @@ def _measure(
         return AudioMeasurement()
     if result.returncode:
         return AudioMeasurement()
-    # Named filters report asynchronously. Apply the Codex submission floor to each one.
+    # Named filters report asynchronously.
     peaks = re.findall(rb"astats@(\w+)[^\r\n]*Peak level dB: (-?\d+(?:\.\d+)?)", result.stderr)
-    audible = {name for name, value in peaks if float(value) > -70}
+    audible = {name for name, value in peaks if float(value) > AUDIBLE_DB}
     lost = (before if b"head" in audible else 0) + (after if b"tail" in audible else 0)
-    return AudioMeasurement(b"render" in audible, lost)
+    samples = dict(re.findall(rb"astats@(\w+)[^\r\n]*Number of samples: (\d+)", result.stderr))
+    quieter = (int(samples.get(b"mix", 0)) - int(samples.get(b"render", 0))) / SAMPLE_RATE
+    # Every fade ends in silence. Only a longer one can take a whole phrase with it.
+    lost += quieter if quieter > 0.5 else 0
+    return AudioMeasurement(b"render" in audible, round(lost, 2))
 
 
 def _audible(ffmpeg: str, path: Path, start: float, end: float | None) -> bool:

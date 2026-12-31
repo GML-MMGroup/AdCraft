@@ -250,9 +250,9 @@ def _check_sound(
             if cut_seconds:
                 problem(
                     "voice_missing" if purpose == "voice" else "music_missing",
-                    f"The cut removes {cut_seconds:g} seconds of the mix containing audible sound. "
-                    f'The {purpose} "{title}" may be lost. '
-                    "Make the mix as long as the film and use it without trimming.",
+                    f"The cut, fades or volume remove {cut_seconds:g} seconds of audible sound from "
+                    f'the mix. The {purpose} "{title}" may be lost. Make the mix as long as the film '
+                    "and use it without trimming or long fades.",
                 )
             continue
         problem(
