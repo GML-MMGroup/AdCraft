@@ -98,6 +98,7 @@ for (const language of languages) {
     success("takeover", await takeover());
     // A picture alone is not a film that lacks shots.
     let result = success("plan", await call("plan", { items: [picture] }));
+    assert.match(result.summary, language === "zh" ? /还没有排镜头/ : /No shots are planned yet/);
     assert.deepEqual(result.next.map(step => step.tool), ["adcraft_canvas"]);
     result = success("plan", await call("plan", { items: shot(1, 5) }));
     assert.match(result.summary, language === "zh" ? /1 镜，5 秒.*目标 30 秒.*还差 25 秒/ : /1 shot, 5s.*30s.*25s are missing/);

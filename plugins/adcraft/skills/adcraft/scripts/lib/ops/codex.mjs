@@ -244,8 +244,9 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
   const { shot_count, planned_seconds } = data;
-  let summary = zh ? `已保存分镜，共 ${shot_count} 镜，${planned_seconds} 秒。`
-    : `Storyboard saved. ${shot_count} shot${shot_count === 1 ? "" : "s"}, ${planned_seconds}s. `;
+  let summary = !shot_count ? (zh ? "已保存到画布，还没有排镜头。" : "Saved to the canvas. No shots are planned yet. ")
+    : zh ? `已保存分镜，共 ${shot_count} 镜，${planned_seconds} 秒。`
+      : `Storyboard saved. ${shot_count} shot${shot_count === 1 ? "" : "s"}, ${planned_seconds}s. `;
   const steps = next(project, "adcraft_canvas", zh ? "先核对各节点的执行方式，再用 adcraft_run 运行选定的草稿。"
     : "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
   const target = shot_count && (data.target_seconds ?? (await get(work, "/brief")).target_seconds);
