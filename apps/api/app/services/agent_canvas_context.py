@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
 from app.persistence.errors import V2PersistenceError
-from app.schemas.agent_canvas import AgentCanvasWorkflowV2, ProjectAssetSummaryV2
+from app.schemas.agent_canvas import AgentCanvasWorkflowV2, ProjectAssetSummaryV2, node_text
 from app.schemas.agent_canvas_conversation import ChatMediaReferenceV2, ChatTimelineEntryV2
 from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.schemas.agent_operation_contexts import (
@@ -306,7 +306,7 @@ class AgentLocalContextAssembler:
                     f"Input {binding.binding_kind}: {_node_summary(source, include_prompt=False)}"
                 )
                 if source.node_type == "script":
-                    content = str(source.structured_content.get("content") or "")
+                    content = node_text(source.structured_content) or ""
                     if content:
                         script_summaries.append(content)
 
@@ -349,7 +349,7 @@ def _node_summary(node, *, include_prompt: bool = True) -> str:
     }
     if include_prompt:
         summary["generation_prompt"] = node.generation_prompt or ""
-        summary["content"] = str(node.structured_content.get("content") or "")
+        summary["content"] = node_text(node.structured_content) or ""
     return json.dumps(summary, ensure_ascii=False, sort_keys=True)
 
 

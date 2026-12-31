@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.persistence.asset_library_repository import canvas_asset_is_referenced
 from app.persistence.database import V2Database
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks
+from app.persistence.agent_canvas_codex_text import edit_text_document, put_document
 from app.persistence.agent_canvas_executor_repository import (
     RUN_BILLING_REQUIRED,
     executor_in_transaction,
@@ -92,7 +93,7 @@ from app.services.agent_canvas_requirements import (
 )
 from app.services.agent_canvas_execution_mode import has_managed_prompt_preparation
 from app.services.agent_canvas_character_prompt_reuse import retain_legacy_character_proof
-from app.services.agent_canvas_node_change_authority import creative_node_inputs_changed
+from app.services.agent_canvas_node_change_authority import creative_node_inputs_changed, same_json
 from app.services.agent_canvas_node_revision_authority import (
     PromptRevisionIntent,
     reconcile_node_prompt_revision,
@@ -915,10 +916,10 @@ class AgentCanvasWorkflowRepository:
                     user_prompt_edit = (
                         current_node.generation_prompt != node.generation_prompt
                         and current_node.summary_prompt == node.summary_prompt
-                        and current_node.structured_content == node.structured_content
+                        and same_json(current_node.structured_content, node.structured_content)
                         and current_node.model_selection_mode == node.model_selection_mode
                         and current_node.model_ref == node.model_ref
-                        and current_node.parameters == node.parameters
+                        and same_json(current_node.parameters, node.parameters)
                         and node.node_type in {"image", "video", "audio"}
                         and requested_manual_prompt
                         and current_preparation_managed
@@ -996,7 +997,12 @@ class AgentCanvasWorkflowRepository:
                     )
                     if updated.rowcount != 1:
                         raise _node_not_found_error()
-                    if node.node_type == "editing" and node.parameters != current_node.parameters:
+                    edit_text_document(
+                        connection, current_row, node.structured_content, node.revision, now
+                    )
+                    if node.node_type == "editing" and not same_json(
+                        node.parameters, current_node.parameters
+                    ):
                         mark_browser_preview(connection, node)
                     if update_position and node.position != current_node.position:
                         connection.execute(
@@ -3396,20 +3402,14 @@ def _restore_snapshot_bindings(
 def _restore_node_document(connection: Connection, node: CanvasNodeV2, *, now: str) -> None:
     if node.node_type not in {"text", "script"} or not node.structured_content:
         return
-    content_hash = sha256(
-        json.dumps(node.structured_content, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-    connection.execute(
-        insert(AgentCanvasDocumentRow).values(
-            node_id=node.node_id,
-            workflow_id=node.workflow_id,
-            document_kind=node.node_type,
-            content_json=_json_dump(node.structured_content),
-            content_hash=content_hash,
-            node_revision=node.revision,
-            created_at=now,
-            updated_at=now,
-        )
+    put_document(
+        connection,
+        node.workflow_id,
+        node.node_id,
+        node.node_type,
+        node.structured_content,
+        node.revision,
+        now,
     )
 
 
@@ -4169,8 +4169,8 @@ def _prompt_preparation_replays(current: CanvasNodeV2, requested: CanvasNodeV2) 
         current.revision == requested.revision
         and current.prompt_preparation == requested.prompt_preparation
         and current.generation_prompt == requested.generation_prompt
-        and current.structured_content == requested.structured_content
-        and current.parameters == requested.parameters
+        and same_json(current.structured_content, requested.structured_content)
+        and same_json(current.parameters, requested.parameters)
         and current.prompt_context_snapshot_id == requested.prompt_context_snapshot_id
     )
 

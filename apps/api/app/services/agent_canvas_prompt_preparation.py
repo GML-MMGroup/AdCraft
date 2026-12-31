@@ -19,7 +19,12 @@ from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepositor
 from app.persistence.errors import V2PersistenceError
 from app.persistence.project_repository import ProjectRepository
 from app.persistence.provider_model_repository import ProviderModelRepository
-from app.schemas.agent_canvas import AgentCanvasWorkflowV2, CanvasNodeV2, ProjectAssetSummaryV2
+from app.schemas.agent_canvas import (
+    AgentCanvasWorkflowV2,
+    CanvasNodeV2,
+    ProjectAssetSummaryV2,
+    node_text,
+)
 from app.schemas.agent_canvas_errors import ActionableFailureV1, CanvasNodeErrorV2
 from app.schemas.agent_canvas_progressive_authoring import StageAuthoringContextV1
 from app.schemas.agent_canvas_prompt_preparation import (
@@ -1045,7 +1050,7 @@ class NodePromptPreparationService:
             source = nodes.get(binding.source.source_node_id)
             if source is None or source.creative_role != "world_setting":
                 continue
-            content = source.structured_content.get("content")
+            content = node_text(source.structured_content)
             projection = content if isinstance(content, str) else source.generation_prompt
             if projection:
                 projections.append(projection)

@@ -13,12 +13,12 @@ from sqlalchemy import select
 
 from app.main import create_app
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
-from app.persistence.models import AssetVersionRow
+from app.persistence.models import AssetRow, AssetVersionRow
 from app.services import agent_canvas_codex_submission
 from app.services.agent_canvas_execution_result_commit import (
     AgentCanvasExecutionResultCommitService,
 )
-from test_codex_tasks_helpers import canvas as canvas
+from test_codex_tasks_helpers import AGENT, canvas as canvas
 
 
 def _picture(canvas, pattern="testsrc2"):
@@ -66,6 +66,43 @@ def _check_error(response, code):
     assert response.status_code == 409, response.text
     assert response.json()["detail"]["code"] == code, response.text
     return response.json()["detail"]["details"]
+
+
+@pytest.mark.parametrize("own_file", [True, False])
+def test_project_assets_use_the_upload_name_or_node_title(canvas, own_file):
+    node = canvas.add("image")
+    canvas.run(node)
+    task = canvas.tasks()[0]
+    claim = canvas.claim(task, own_file=own_file)
+    execution = {
+        "agent": AGENT,
+        "method": "user_file" if own_file else "native_tool",
+        "tool": "offline.tool",
+    }
+    response = canvas.client.post(
+        f"{canvas.path(task)}/submit",
+        data={
+            "submission": json.dumps(
+                {
+                    "claim_id": claim["claim_id"],
+                    "input_version": task["input_version"],
+                    "execution": execution,
+                    "review_note": "Reviewed",
+                }
+            )
+        },
+        files={"file": ("folder/产品.春季.png", _picture(canvas), "image/png")},
+    )
+    assert response.status_code == 200, response.text
+    asset_id = response.json()["task"]["result"]["asset_id"]
+    expected = "产品.春季.png" if own_file else task["title"]
+    assets = canvas.client.get(f"{canvas.url}/assets").json()["assets"]
+    assert next(a for a in assets if a["asset_id"] == asset_id)["display_name"] == expected
+    with canvas.runtime.database.engine.connect() as conn:
+        assert (
+            conn.scalar(select(AssetRow.display_name).where(AssetRow.asset_id == asset_id))
+            == expected
+        )
 
 
 def test_an_edit_in_progress_keeps_the_result_that_arrives_meanwhile(canvas, monkeypatch):

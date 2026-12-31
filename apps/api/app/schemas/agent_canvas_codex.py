@@ -682,7 +682,7 @@ class NodeVersionV1(_CodexModel):
     media: CodexMediaFactsV1 | None = None
     preview_url: str | None = Field(default=None, max_length=600)
     content_url: str | None = Field(default=None, max_length=600)
-    text: str | None = Field(default=None, max_length=CODEX_MAX_TEXT_CHARACTERS)
+    text: str | None = None
     prompt: str | None = Field(default=None, max_length=2 * CODEX_MAX_TEXT_CHARACTERS)
     provider: str | None = Field(default=None, max_length=160)
     model_id: str | None = Field(default=None, max_length=320)

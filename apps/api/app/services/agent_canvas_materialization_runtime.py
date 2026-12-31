@@ -17,7 +17,7 @@ from app.persistence.agent_canvas_requirement_repository import (
 )
 from app.persistence.agent_working_document_repository import AgentWorkingDocumentRepository
 from app.persistence.event_repository import EventRepository
-from app.schemas.agent_canvas import ProjectAssetSummaryV2
+from app.schemas.agent_canvas import ProjectAssetSummaryV2, node_text
 from app.schemas.agent_canvas_materialization import (
     CAPABILITY_MATERIALIZATION_RESULT_CONTRACTS,
     CapabilityMaterializationContextV1,
@@ -322,7 +322,7 @@ def materialization_context_from_state(
             if binding_ids:
                 summary["binding_ids"] = list(binding_ids)
             if node.creative_role == "world_setting":
-                content = node.structured_content.get("content")
+                content = node_text(node.structured_content)
                 if isinstance(content, str):
                     world_excerpt = content[:8_192]
             source_identity_facts = canonical_node_reference_facts(node)

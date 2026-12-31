@@ -130,6 +130,7 @@ from app.persistence.agent_canvas_presentation_repository import PresentationStr
 from app.persistence.project_repository import ProjectRepository
 from app.persistence.provider_model_repository import ProviderModelRepository
 from app.schemas.agent_canvas import (
+    node_text,
     AgentCanvasWorkflowV2,
     AgentTargetResolutionV2,
     CanvasBindingCreateRequestV2,
@@ -295,7 +296,7 @@ from app.services.agent_canvas_ad_media import (
 from app.services.agent_canvas_bindings import AgentCanvasBindingService
 from app.services.agent_canvas_connected_authoring import AgentCanvasConnectedAuthoringService
 from app.services.agent_canvas_connection_policy import AgentCanvasConnectionPolicyService
-from app.services.agent_canvas_nodes import AgentCanvasNodeService
+from app.services.agent_canvas_nodes import AgentCanvasNodeService, validate_prompt_length
 from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
@@ -2688,6 +2689,7 @@ def patch_node(
         runtime.editing_responses.validate_workflow(runtime.projects.get_workflow(workflow_id))
         expected_revision = _expected_revision(if_match, workflow_id)
         if current.node_type == "editing" and request.structured_content is not None:
+            validate_prompt_length(request.generation_prompt, request.summary_prompt)
             raw_manifest = request.structured_content.get("manifest", request.structured_content)
             manifest = EditingManifestV2.model_validate(raw_manifest)
             node = runtime.editing_nodes.update_manifest(
@@ -2870,6 +2872,7 @@ def create_connected_node(
     if not idempotency_key:
         raise _http_error("idempotency_key_required", 422, "Idempotency-Key is required.")
     try:
+        validate_prompt_length(request.node.generation_prompt, request.node.summary_prompt)
         runtime.editing_responses.validate_workflow(runtime.projects.get_workflow(workflow_id))
         runtime.editing_responses.validate_content_payload(
             workflow_id=workflow_id,
@@ -4671,7 +4674,7 @@ def _persist_text_document(
     node: CanvasNodeV2,
 ) -> None:
     content = node.structured_content
-    if content is None or not isinstance(content.get("content"), str):
+    if node_text(content) is None:
         raise V2PersistenceError(
             "text_output_invalid",
             "Text Node output must contain text content.",
@@ -5011,6 +5014,8 @@ def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
         "failed_node_retry_required": 409,
         "node_model_incompatible": 409,
         "node_prompt_empty": 409,
+        "node_prompt_too_long": 422,
+        "codex_text_too_long": 409,
         "prompt_preparation_in_progress": 409,
         "node_prompt_preparation_incomplete": 409,
         "prompt_revision_conflict": 409,

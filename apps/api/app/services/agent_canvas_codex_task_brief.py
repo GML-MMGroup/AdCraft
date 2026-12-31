@@ -15,7 +15,7 @@ from app.persistence.agent_canvas_codex_inputs import (
     text_input,
 )
 from app.persistence.errors import V2PersistenceError
-from app.schemas.agent_canvas import CanvasNodeV2, ResolvedMediaBindingInputV2
+from app.schemas.agent_canvas import CanvasNodeV2, ResolvedMediaBindingInputV2, node_text
 from app.schemas.agent_canvas_codex import (
     CODEX_MAX_FILE_BYTES,
     CodexOutputSpecV1,
@@ -203,8 +203,8 @@ def _inputs(
             )
         else:
             # Provider prompt context may be capped at 16k. Keep the complete authored text.
-            content = item.source_structured_content.get("content")
-            if not isinstance(content, str) or not content.strip():
+            content = node_text(item.source_structured_content)
+            if content is None:
                 content = item.content
             result.append(
                 text_input(
@@ -237,10 +237,9 @@ def _previous_result(
             **common,
         )
     if node.node_type in {"text", "script"}:
-        content = node.structured_content.get("content")
         previous = text_input(
             connection,
-            content=content if isinstance(content, str) else "",
+            content=node_text(node.structured_content) or "",
             document=node.structured_content,
             **common,
         )

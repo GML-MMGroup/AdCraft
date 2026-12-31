@@ -78,7 +78,11 @@ from app.services.agent_canvas_codex_task_brief import (
     build_brief,
     codex_resolution,
 )
-from app.services.agent_canvas_codex_dispatch import codex_dependencies, codex_prompt
+from app.services.agent_canvas_codex_dispatch import (
+    codex_dependencies,
+    codex_prompt,
+    codex_text_errors,
+)
 from app.services.agent_canvas_codex_refresh import codex_parameters
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
@@ -256,6 +260,10 @@ class AgentCanvasRunService:
             project_uses_codex=self._runtime.uses_codex(workflow_id),
             confirm_provider_billing=request.confirm_provider_billing,
         )
+        text_errors = codex_text_errors(
+            workflow,
+            {node.node_id for node, codex, reason in candidates if codex and reason is None},
+        )
         for node, codex, reason in candidates:
             if (
                 not codex
@@ -277,6 +285,10 @@ class AgentCanvasRunService:
                 reason = None
             if reason is None:
                 try:
+                    if problem := text_errors.get(node.node_id):
+                        raise V2PersistenceError(
+                            problem.code, problem.message, details=problem.details
+                        )
                     if not codex and self._eligibility_validator is not None:
                         self._eligibility_validator(node)
                 except V2PersistenceError as error:
@@ -665,7 +677,9 @@ class DynamicCanvasScheduler:
             for item in members
             if item.state in {"queued", "waiting"} and self._uses_codex(item)
         }
-        codex_waiting, unavailable = codex_dependencies(workflow, members_by_node, codex_ids)
+        codex_waiting, unavailable, errors = codex_dependencies(
+            workflow, members_by_node, codex_ids
+        )
         candidates: list[CanvasExecutionMembershipV2] = []
         for member in members:
             if member.state not in {"queued", "waiting"}:
@@ -676,10 +690,23 @@ class DynamicCanvasScheduler:
                 waiting = codex_waiting.get(member.node_id, ())
                 blocked = tuple(source for source in waiting if source in unavailable)
                 if waiting:
+                    problem = errors[member.node_id]
+                    error = None
+                    if blocked:
+                        error = CanvasNodeErrorV2(
+                            code="skipped_dependency",
+                            message="A required input ended without a usable result.",
+                            retryable=False,
+                        )
+                    elif problem.code == "codex_text_too_long":
+                        error = CanvasNodeErrorV2(
+                            code=problem.code, message=problem.message, retryable=True
+                        )
                     if (
                         blocked
                         or member.state != "waiting"
                         or member.waiting_for_node_ids != waiting
+                        or member.error != error
                     ):
                         self._runtime.update_member(
                             execution_id,
@@ -689,13 +716,7 @@ class DynamicCanvasScheduler:
                             phase="blocked_by_upstream" if blocked else "waiting_for_input",
                             waiting_for_node_ids=waiting,
                             now=self._clock(),
-                            error=CanvasNodeErrorV2(
-                                code="skipped_dependency",
-                                message="A required input ended without a usable result.",
-                                retryable=False,
-                            )
-                            if blocked
-                            else None,
+                            error=error,
                             event_type="execution_member_skipped_dependency"
                             if blocked
                             else "node_blocked",
@@ -844,7 +865,7 @@ class DynamicCanvasScheduler:
                 workflow = self._workflows.get_workflow(workflow_id, connection=connection)
                 nodes = {node.node_id: node for node in workflow.nodes}
                 members = {m.node_id: m for m in self._runtime.list_members(execution_id)}
-                waiting, _ = codex_dependencies(workflow, members, set(batch))
+                waiting, _, _ = codex_dependencies(workflow, members, set(batch))
                 for node_id in batch:
                     member = members[node_id]
                     if node_id in waiting or not self._uses_codex(member):

@@ -294,7 +294,7 @@ class CodexResultRecovery:
                     conn.execute(
                         update(Task)
                         .where(Task.task_id == task_id)
-                        .values(result_json=None, result_digest=None)
+                        .values(result_json=None, result_digest=None, upload_name=None)
                     )
                 path = handoff_path(self.data_dir, task.workflow_id, task_id)
                 path.unlink(missing_ok=True)

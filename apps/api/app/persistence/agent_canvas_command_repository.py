@@ -12,6 +12,7 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.persistence.agent_canvas_codex_text import edit_text_document
 from app.persistence.agent_canvas_executor_repository import (
     RUN_BILLING_MESSAGE,
     RUN_BILLING_REQUIRED,
@@ -752,6 +753,13 @@ class AgentCanvasCommandRepository:
                                 "updated_at": now,
                             }
                             if "structured_content" in changes:
+                                edit_text_document(
+                                    connection,
+                                    current,
+                                    changes["structured_content"],
+                                    values["revision"],
+                                    now,
+                                )
                                 values["structured_content_json"] = _dump(
                                     changes["structured_content"]
                                 )

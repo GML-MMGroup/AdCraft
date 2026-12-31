@@ -28,6 +28,12 @@ import {
 } from "./wire.ts";
 
 describe("Codex canvas response contracts", () => {
+  it("keeps the full canvas version even when it is too long for a Codex assignment", () => {
+    const text = "文".repeat(60_000) + "😀";
+    const list = { ...versions, versions: [{ ...versions.versions[0], kind: "text", text }] };
+    expect(normalizeNodeVersionListV1(list).versions[0].text).toBe(text);
+  });
+
   it("reads optional project, own-file, mix and export fields without weakening validation", () => {
     const connection = { ...project.connection, session: { ...session, workflow_id: project.workflow_id } };
     const pinned = { ...project, connection, provider_node_ids: ["node_clip_3"] };

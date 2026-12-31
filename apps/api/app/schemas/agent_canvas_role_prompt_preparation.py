@@ -72,10 +72,13 @@ class _RolePromptModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+NODE_PROMPT_MAX_CHARACTERS = 32_768
+
+
 class EditablePromptProjectionV1(_RolePromptModel):
     """The revision-bound editable prompt view exposed by a prepared Node."""
 
-    text: str = Field(min_length=1, max_length=32_768)
+    text: str = Field(min_length=1, max_length=NODE_PROMPT_MAX_CHARACTERS)
     locale: BCP47Tag
     source: Literal["agent_authored", "deterministic_projection", "user_edited"]
     revision: int = Field(ge=1)

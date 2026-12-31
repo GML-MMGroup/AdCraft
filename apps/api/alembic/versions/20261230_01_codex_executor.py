@@ -90,6 +90,7 @@ def upgrade() -> None:
         sa.Column("claim_id", sa.Text(), nullable=True),
         sa.Column("own_file", sa.Boolean(), nullable=False, server_default="0"),
         sa.Column("claim_tool", sa.Text(), nullable=True),
+        sa.Column("upload_name", sa.Text(), nullable=True),
         sa.Column("session_id", sa.Text(), nullable=True),
         sa.Column("agent_json", sa.Text(), nullable=True),
         sa.Column("claimed_at", sa.Text(), nullable=True),
@@ -193,6 +194,7 @@ def upgrade() -> None:
     op.create_table(
         "agent_canvas_node_text_versions",
         sa.Column("text_version_id", sa.Text(), primary_key=True),
+        sa.Column("history_only", sa.Boolean(), nullable=False, server_default="0"),
         _workflow_id(),
         sa.Column("node_id", sa.Text(), nullable=False),
         sa.Column("version_no", sa.Integer(), nullable=False),

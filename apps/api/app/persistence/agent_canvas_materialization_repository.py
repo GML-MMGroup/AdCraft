@@ -82,6 +82,7 @@ from app.persistence.models import (
 )
 from app.schemas.agent_canvas_capability_identity import CapabilityIdV1
 from app.schemas.agent_canvas import (
+    node_text,
     CanvasBindingV2,
     CanvasNodeV2,
     ResolvedTextInputSnapshotV2,
@@ -3900,7 +3901,7 @@ def _materialization_text_snapshots(
             .one()
         )
         structured_content = json.loads(str(source["structured_content_json"]))
-        content = str(structured_content.get("content", ""))
+        content = node_text(structured_content) or ""
         snapshot = ResolvedTextInputSnapshotV2(
             source_node_id=str(source["node_id"]),
             source_node_revision=int(source["revision"]),

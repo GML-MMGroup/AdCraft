@@ -17,6 +17,7 @@ from app.persistence.agent_canvas_editing_default_export_repository import DEFAU
 from app.persistence.agent_canvas_repository import _load_idempotency, _store_idempotency
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import (
+    node_text,
     AgentCanvasWorkflowV2,
     CanvasBindingV2,
     CanvasNodeV2,
@@ -239,7 +240,7 @@ def _author(
             "prompt_context_snapshot_id": None,
             "updated_at": now,
             "prompt_preparation": _ready_prompt_preparation(
-                prompt or content.get("content") or "", now
+                prompt or node_text(content) or "", now
             ),
             "prompt_presentation": _editable_prompt_projection(
                 prompt, source="user_edited", revision=revision, prior=base.prompt_presentation
@@ -295,11 +296,12 @@ def _decide(
         or base.creative_role != role
         or parameters != base.parameters
         or inputs != current
-        or (item.text is not None and base.structured_content.get("content") != item.text)
+        or (item.text is not None and node_text(base.structured_content) != item.text)
         or (row is not None and record is not None)
     )
     finished = bool(
-        base.output_asset_id or (kind in ("text", "script") and base.structured_content)
+        base.output_asset_id
+        or (kind in ("text", "script") and (node_text(base.structured_content) or "").strip())
     )
     if changed and finished and not replace:
         action = "kept_finished"

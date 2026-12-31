@@ -51,6 +51,7 @@ from app.services.brand_decision_document import BrandDecisionDocumentService
 from app.services.agent_canvas_human_style_rules import SELECTED_SEQUENCE_VISUAL_STYLE
 from app.services.brand_journey_state import TREATMENT_SUBSTEP_ORDER
 from app.schemas.agent_canvas import (
+    node_text,
     AgentCanvasWorkflowV2,
     CanvasNodeV2,
     ProjectAssetSummaryV2,
@@ -1409,10 +1410,7 @@ class SpecialistDraftValidationService:
                 "Media Draft requires a generation prompt.",
                 stage="draft_materialization",
             )
-        if (
-            draft.node_type == "script"
-            and not str(draft.structured_content.get("content") or "").strip()
-        ):
+        if draft.node_type == "script" and not (node_text(draft.structured_content) or "").strip():
             raise V2PersistenceError(
                 "specialist_draft_invalid",
                 "Script Draft requires structured content.",

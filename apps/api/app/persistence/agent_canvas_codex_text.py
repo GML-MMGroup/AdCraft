@@ -6,9 +6,10 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 import json
 
-from sqlalchemy import Connection, RowMapping, func, insert, select, tuple_
+from sqlalchemy import Connection, RowMapping, func, insert, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from app.schemas.agent_canvas import node_text
 from app.persistence.agent_canvas_codex_tasks import digest
 from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
@@ -25,16 +26,27 @@ from app.schemas.agent_canvas_codex import (
 
 
 def latest_text_versions(connection: Connection, node_ids: Sequence[str]) -> dict[str, RowMapping]:
-    """Read the newest immutable version for each requested editor in one query."""
+    """A late result advances the history number without becoming the editor's version."""
     if not node_ids:
         return {}
     latest = (
-        select(TextVersion.node_id, func.max(TextVersion.version_no))
+        select(
+            TextVersion.node_id,
+            func.max(TextVersion.version_no).label("history_no"),
+            func.max(TextVersion.version_no)
+            .filter(TextVersion.history_only.is_(False))
+            .label("current_no"),
+        )
         .where(TextVersion.node_id.in_(node_ids))
         .group_by(TextVersion.node_id)
+        .subquery()
     )
     rows = connection.execute(
-        select(TextVersion).where(tuple_(TextVersion.node_id, TextVersion.version_no).in_(latest))
+        select(TextVersion, latest.c.history_no).join(
+            latest,
+            (TextVersion.node_id == latest.c.node_id)
+            & (TextVersion.version_no == latest.c.current_no),
+        )
     ).mappings()
     return {row["node_id"]: row for row in rows}
 
@@ -60,13 +72,13 @@ def pending_text_version(
     node_id: str, content: Mapping[str, object], latest: RowMapping | None
 ) -> dict | None:
     """Return the unsaved edit without making the read itself a publication."""
-    text = content.get("content")
+    text = node_text(content)
     # An untouched draft has no history. Clearing an existing result is an edit.
-    if latest is None and (not isinstance(text, str) or not text.strip()):
+    if latest is None and not (text or "").strip():
         return None
     if latest and latest["content_digest"] == digest(content):
         return None
-    return _version_values(node_id, content, latest["version_no"] + 1 if latest else 1)
+    return _version_values(node_id, content, latest["history_no"] + 1 if latest else 1)
 
 
 def current_text_version(
@@ -74,6 +86,11 @@ def current_text_version(
 ) -> dict | RowMapping | None:
     latest = latest_text_version(connection, node_id)
     return pending_text_version(node_id, content, latest) or latest
+
+
+def text_identity(connection: Connection, node_id: str, content: Mapping[str, object]) -> str:
+    current = current_text_version(connection, node_id, content)
+    return current["text_version_id"] if current else digest(content)
 
 
 def assignment_text_versions(brief: CodexTaskBriefV1) -> dict[str, str | None]:
@@ -93,12 +110,15 @@ def save_text_version(
     *,
     origin: str = "user",
     agent: CodexTaskAgentV1 | None = None,
+    keep_blank: bool = False,
 ) -> int:
     """Preserve an edit once and return the resulting history length."""
     latest = latest_text_version(connection, node_id)
     pending = pending_text_version(node_id, content, latest)
+    if keep_blank and not latest and not pending:
+        pending = _version_values(node_id, content, 1)
     if not pending:
-        return latest["version_no"] if latest else 0
+        return latest["history_no"] if latest else 0
     if agent:
         execution = CodexTaskExecutionV1(agent=agent, method="model_text")
         pending["detail_json"] = json.dumps({"execution": execution.model_dump(mode="json")})
@@ -134,6 +154,26 @@ def put_document(
     )
 
 
+def edit_text_document(
+    connection: Connection,
+    node: RowMapping,
+    content: Mapping[str, object],
+    revision: int,
+    now: str,
+) -> None:
+    if node["node_type"] not in {"text", "script"}:
+        return
+    previous = json.loads(node["structured_content_json"])
+    if digest(previous) == digest(content):
+        return
+    save_text_version(
+        connection, node["workflow_id"], node["node_id"], previous, node["updated_at"]
+    )
+    put_document(
+        connection, node["workflow_id"], node["node_id"], node["node_type"], content, revision, now
+    )
+
+
 def append_text_version(
     connection: Connection,
     node: RowMapping,
@@ -144,6 +184,7 @@ def append_text_version(
     task_id: str | None,
     detail: dict,
     revision: int,
+    history_only: bool = False,
 ) -> tuple[str, int]:
     """Submissions and restores each create a new version even if the bytes are identical."""
     workflow_id, node_id = node["workflow_id"], node["node_id"]
@@ -153,6 +194,7 @@ def append_text_version(
         node_id,
         json.loads(node["structured_content_json"]),
         node["updated_at"],
+        keep_blank=history_only,
     )
     values = _version_values(node_id, content, previous_number + 1)
     connection.execute(
@@ -162,10 +204,12 @@ def append_text_version(
             origin=origin,
             task_id=task_id,
             detail_json=json.dumps(detail),
+            history_only=history_only,
             created_at=now,
         )
     )
-    put_document(connection, workflow_id, node_id, node["node_type"], content, revision, now)
+    if not history_only:
+        put_document(connection, workflow_id, node_id, node["node_type"], content, revision, now)
     return values["text_version_id"], values["version_no"]
 
 

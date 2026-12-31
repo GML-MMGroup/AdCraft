@@ -4085,7 +4085,6 @@
     "text": {
      "anyOf": [
       {
-       "maxLength": 60000,
        "type": "string"
       },
       {

@@ -32,6 +32,7 @@ from app.schemas.agent_canvas import (
     ResolvedMediaInputSnapshotV2,
     ResolvedTextInputSnapshotV2,
     StorageAccessDescriptorV2,
+    node_text,
 )
 from app.services.agent_canvas_editing_timeline import reconcile_editing_sources
 from app.schemas.agent_canvas_runtime import NodeRunBindingSnapshotV2
@@ -450,25 +451,15 @@ class AgentCanvasBindingService:
             ):
                 continue
             source = self._workflows.get_node(workflow_id, binding.source.node_id)
-            try:
-                document = self._documents.get(source.node_id)
-                document_kind = document.document_kind
-                content = str(document.content.get("content", ""))
-                content_hash = document.content_hash
-            except V2PersistenceError as error:
-                if error.code != "canvas_document_not_found":
-                    raise
-                document_kind = "script" if source.node_type == "script" else "text"
-                content = str(source.structured_content.get("content", ""))
-                content_hash = hashlib.sha256(content.encode()).hexdigest()
+            content = node_text(source.structured_content) or ""
             snapshots.append(
                 ResolvedTextInputSnapshotV2(
                     source_node_id=source.node_id,
                     source_node_revision=source.revision,
                     binding_kind="text_context",
-                    document_kind=document_kind,
+                    document_kind="script" if source.node_type == "script" else "text",
                     content=content[:16000],
-                    content_hash=content_hash,
+                    content_hash=hashlib.sha256(content.encode()).hexdigest(),
                     source_semantic_role=source.semantic_role,
                     binding_metadata=binding.metadata,
                     source_structured_content=source.structured_content,
@@ -772,25 +763,15 @@ class AgentCanvasBindingService:
                     text_inputs.append(frozen_input)
                     continue
                 source = self._workflows.get_node(workflow_id, binding.source_id)
-                try:
-                    document = self._documents.get(source.node_id)
-                    document_kind = document.document_kind
-                    content = str(document.content.get("content", ""))
-                    content_hash = document.content_hash
-                except V2PersistenceError as error:
-                    if error.code != "canvas_document_not_found":
-                        raise
-                    document_kind = "script" if source.node_type == "script" else "text"
-                    content = str(source.structured_content.get("content", ""))
-                    content_hash = hashlib.sha256(content.encode()).hexdigest()
+                content = node_text(source.structured_content) or ""
                 text_inputs.append(
                     ResolvedTextInputSnapshotV2(
                         source_node_id=source.node_id,
                         source_node_revision=binding.source_node_revision or source.revision,
                         binding_kind="text_context",
-                        document_kind=document_kind,
+                        document_kind="script" if source.node_type == "script" else "text",
                         content=content[:16_000],
-                        content_hash=content_hash,
+                        content_hash=hashlib.sha256(content.encode()).hexdigest(),
                         source_semantic_role=(binding.source_semantic_role or source.semantic_role),
                         binding_metadata=binding.binding_metadata,
                         source_structured_content=source.structured_content,

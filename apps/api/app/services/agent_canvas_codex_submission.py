@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+from pathlib import PureWindowsPath
 from typing import BinaryIO
 
 from pydantic import ValidationError
@@ -169,6 +170,7 @@ def submit_result(
     task_id: str,
     submission: str,
     file: BinaryIO | None,
+    filename: str | None,
     *,
     settings: Settings,
     events: EventRepository,
@@ -230,12 +232,18 @@ def submit_result(
                         media=facts,
                         notices=notices,
                     )
+                    upload_name = None
+                    if filename and execution.method == "user_file":
+                        name = PureWindowsPath(filename).name.strip()
+                        if name not in {"", ".", ".."} and name.isprintable():
+                            upload_name = name[:400]
                     change_task(
                         conn,
                         events,
                         task_id,
                         now,
                         status="publishing",
+                        upload_name=upload_name,
                         stage="submitting",
                         stage_note=None,
                         error_json=None,

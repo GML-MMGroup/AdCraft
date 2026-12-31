@@ -15,6 +15,7 @@ from app.persistence.agent_canvas_repository import (
 )
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import (
+    node_text,
     AgentCanvasWorkflowV2,
     CanvasBindingV2,
     CanvasNodeCreateRequestV2,
@@ -27,10 +28,13 @@ from app.schemas.agent_canvas import (
 from app.schemas.agent_canvas_editing import default_editing_content
 from app.persistence.agent_canvas_editing_default_export_repository import DEFAULT_EXPORT_INTENT
 from app.schemas.agent_canvas_prompt_preparation import NodePromptPreparationV1
-from app.schemas.agent_canvas_role_prompt_preparation import EditablePromptProjectionV1
+from app.schemas.agent_canvas_role_prompt_preparation import (
+    NODE_PROMPT_MAX_CHARACTERS,
+    EditablePromptProjectionV1,
+)
 from app.schemas.agent_canvas_video_parameters import CanvasParameterProvenanceV2
 from app.services.agent_canvas_authoring_validation import validate_node_patch
-from app.services.agent_canvas_node_change_authority import creative_node_inputs_changed
+from app.services.agent_canvas_node_change_authority import creative_node_inputs_changed, same_json
 from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.agent_canvas_prompt_projection_lag import (
     projection_consistency,
@@ -61,6 +65,7 @@ class AgentCanvasNodeService:
         expected_revision: int,
         user_authored: bool = False,
     ) -> CanvasNodeV2:
+        validate_prompt_length(request.generation_prompt, request.summary_prompt)
         now = datetime.now(timezone.utc)
         workflow = self._repository.get_workflow(workflow_id)
         normalized_generation_prompt = normalize_manual_generation_prompt(request.generation_prompt)
@@ -140,6 +145,7 @@ class AgentCanvasNodeService:
         expected_revision: int,
         expected_node_revision: int | None = None,
     ) -> CanvasNodeV2:
+        validate_prompt_length(request.generation_prompt, request.summary_prompt)
         return repeat_if_overtaken(
             lambda: self._patch(
                 workflow_id,
@@ -175,7 +181,11 @@ class AgentCanvasNodeService:
             if current.execution_mode == "source_only" and current.generation_prompt == "":
                 changes["generation_prompt"] = changes["generation_prompt"] or ""
         current_values = current.model_dump(mode="python")
-        changes = {key: value for key, value in changes.items() if value != current_values[key]}
+        changes = {
+            key: value
+            for key, value in changes.items()
+            if not same_json(value, current_values[key])
+        }
         if not changes:
             self._repository.update_node(
                 current,
@@ -249,6 +259,7 @@ class AgentCanvasNodeService:
             if isinstance(video_prompt, str) and video_prompt.strip():
                 parameters = changes.get("parameters", current.parameters)
                 subtitle_prompt = with_managed_video_subtitles(video_prompt, parameters)
+                validate_prompt_length(subtitle_prompt)
                 subtitle_prompt_changed = subtitle_prompt != video_prompt
                 changes["generation_prompt"] = subtitle_prompt
         prompt_source = (
@@ -404,9 +415,22 @@ class AgentCanvasNodeService:
 def _initial_status(request: CanvasNodeCreateRequestV2) -> str:
     if request.source_asset_id is not None:
         return "ready"
-    if request.node_type in {"text", "script"} and request.structured_content:
-        return "ready"
-    return "draft"
+    return validate_node_patch(
+        status="draft",
+        node_type=request.node_type,
+        current={},
+        changes={"structured_content": request.structured_content},
+    )
+
+
+def validate_prompt_length(generation: str | None, summary: str | None = None) -> None:
+    for name, value in (("Generation prompt", generation), ("Summary prompt", summary)):
+        if value and len(value) > NODE_PROMPT_MAX_CHARACTERS:
+            raise V2PersistenceError(
+                "node_prompt_too_long",
+                f"{name} must contain at most {NODE_PROMPT_MAX_CHARACTERS} characters.",
+                stage="agent_canvas_nodes",
+            )
 
 
 def normalize_manual_generation_prompt(value: str | None) -> str | None:
@@ -424,7 +448,7 @@ def _initial_prompt_preparation(
 ) -> NodePromptPreparationV1:
     prompt = normalize_manual_generation_prompt(request.generation_prompt)
     if not prompt and request.node_type in {"text", "script"}:
-        prompt = str(request.structured_content.get("content") or "").strip() or None
+        prompt = (node_text(request.structured_content) or "").strip() or None
     if not prompt and request.source_asset_id is not None:
         prompt = request.source_asset_id
     if prompt:

@@ -495,7 +495,8 @@ def test_script_history_distinguishes_boolean_from_numeric_edits(project):
     history = ok(client.get(f"{path}/versions"))["versions"]
     assert history[0]["version_id"] != original["version_id"]
     assert history[0]["origin"] == "unknown"
-    assert history[1]["version_id"] == original["version_id"]
+    assert history[1]["text"] == "Editing" and history[1]["origin"] == "unknown"
+    assert history[2]["version_id"] == original["version_id"]
     restored = ok(
         client.post(
             f"{path}/versions/{original['version_id']}/restore",

@@ -12,7 +12,8 @@ from sqlalchemy import or_, select
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.persistence.agent_canvas_codex_text import pending_text_version
+from app.schemas.agent_canvas import node_text
+from app.persistence.agent_canvas_codex_text import current_text_version, pending_text_version
 from app.persistence.agent_canvas_node_media import (
     editing_imports,
     initial_media_version,
@@ -47,7 +48,7 @@ from app.services.v2_storage_adapter import StorageAdapter
 def current_text(
     node_id: str, content: Mapping[str, object], latest: RowMapping | None
 ) -> tuple[str, ResultOriginV1] | None:
-    if not isinstance(content.get("content"), str) or not content["content"].strip():
+    if not (node_text(content) or "").strip():
         return None
     pending = pending_text_version(node_id, content, latest)
     if pending:
@@ -99,11 +100,6 @@ def _reference_ids(detail: dict) -> list[str]:
     )
 
 
-def _version_text(content: Mapping[str, object]) -> str:
-    text = content.get("content")
-    return text[:CODEX_MAX_TEXT_CHARACTERS] if isinstance(text, str) else ""
-
-
 def _text_versions(
     connection: Connection,
     node: RowMapping,
@@ -122,17 +118,17 @@ def _text_versions(
         .all()
     )
     content = json.loads(node["structured_content_json"])
-    pending = pending_text_version(node["node_id"], content, rows[0] if rows else None)
+    current = current_text_version(connection, node["node_id"], content)
     versions = []
-    if pending is not None:
+    if current and "origin" not in current:
         versions.append(
             NodeVersionV1(
-                version_id=pending["text_version_id"],
-                version_no=pending["version_no"],
+                version_id=current["text_version_id"],
+                version_no=current["version_no"],
                 kind="text",
                 is_current=True,
                 origin=text_origin("user", {}),
-                text=_version_text(content),
+                text=node_text(content) or "",
                 created_at=node["updated_at"],
             )
         )
@@ -147,10 +143,10 @@ def _text_versions(
                 version_id=row["text_version_id"],
                 version_no=row["version_no"],
                 kind="text",
-                is_current=not versions,
+                is_current=bool(current and row["text_version_id"] == current["text_version_id"]),
                 origin=text_origin(row["origin"], detail),
                 created_at=row["created_at"],
-                text=_version_text(json.loads(row["content_json"])),
+                text=node_text(json.loads(row["content_json"])) or "",
                 provider=detail.get("provider"),
                 model_id=detail.get("model_id"),
                 **authorship,
@@ -336,7 +332,6 @@ class AgentCanvasNodeVersionService:
                 if current != request.expected_current_version_id:
                     raise _error("node_version_changed", "The current version has changed.")
                 if not target.is_current:
-                    # Only Codex submissions fence a late result against the restored version.
                     if node["status"] == "working" and not connection.scalar(
                         select(Task.task_id).where(
                             Task.workflow_id == workflow_id,

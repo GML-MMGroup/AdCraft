@@ -26,7 +26,7 @@ from app.persistence.models import (
     AssetVersionRow as Version,
     ProjectRow,
 )
-from app.schemas.agent_canvas import AgentCanvasWorkflowV2
+from app.schemas.agent_canvas import AgentCanvasWorkflowV2, node_text
 from app.schemas.agent_canvas_codex import (
     BriefFactV1,
     BriefMaterialV1,
@@ -299,7 +299,7 @@ def _nodes(
             result = current_text(node.node_id, node.structured_content, history.get(node.node_id))
             if result:
                 version_id, origin = result
-                excerpt = str(node.structured_content.get("content") or excerpt or "")
+                excerpt = node_text(node.structured_content) or excerpt or ""
         nodes.append(
             BriefNodeV1(
                 node_id=node.node_id,

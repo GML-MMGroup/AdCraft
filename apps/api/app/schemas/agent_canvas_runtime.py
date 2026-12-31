@@ -26,7 +26,10 @@ from app.schemas.agent_canvas import (
 )
 from app.schemas.agent_canvas_video_parameters import VideoParameterNormalizationV2
 from app.schemas.agent_canvas_execution_settings import GenerationExecutorV1
-from app.schemas.agent_canvas_role_prompt_preparation import EditablePromptProjectionV1
+from app.schemas.agent_canvas_role_prompt_preparation import (
+    NODE_PROMPT_MAX_CHARACTERS,
+    EditablePromptProjectionV1,
+)
 from app.schemas.agent_canvas_execution_mode import (
     CanvasExecutionModeV2,
     CanvasParameterSourceV2,
@@ -129,8 +132,8 @@ class NodeRunIntentSnapshotV2(_RuntimeModel):
     node_type: CanvasNodeTypeV2
     creative_role: CanvasCreativeRoleV2
     role_contract_version: RoleContractVersionV2
-    summary_prompt: str | None = Field(default=None, max_length=32_768)
-    generation_prompt: str | None = Field(default=None, max_length=32_768)
+    summary_prompt: str | None = Field(default=None, max_length=NODE_PROMPT_MAX_CHARACTERS)
+    generation_prompt: str | None = Field(default=None, max_length=NODE_PROMPT_MAX_CHARACTERS)
     prompt_presentation: EditablePromptProjectionV1 | None = None
     structured_content_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     model_selection_mode: Literal["default", "explicit"]

@@ -3,6 +3,7 @@ import {
   expectNonNegativeInteger,
   expectPositiveInteger,
   expectRecord,
+  expectString,
   GENERATION_EXECUTORS,
 } from "../model/normalizers.ts";
 import {
@@ -110,7 +111,7 @@ const nodeVersion = record("version", {
   media: nullable(media),
   preview_url: mediaUrl,
   content_url: mediaUrl,
-  text: nullable(text(60_000)),
+  text: nullable(expectString),
   prompt: nullable(text(120_000)),
   provider: optionalId,
   model_id: nullable(text(320)),

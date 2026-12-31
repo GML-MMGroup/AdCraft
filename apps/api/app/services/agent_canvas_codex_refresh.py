@@ -115,13 +115,9 @@ def refresh_brief(
         )
     if not codex_prompt(node):
         raise V2PersistenceError("node_prompt_empty", "A generation prompt is required.")
-    waiting, _ = codex_dependencies(workflow, {}, {node.node_id})
-    if waiting:
-        raise V2PersistenceError(
-            "binding_source_not_ready",
-            "An enabled input has no result.",
-            details={"source_node_ids": list(waiting[node.node_id])},
-        )
+    _, _, errors = codex_dependencies(workflow, {}, {node.node_id})
+    if error := errors.get(node.node_id):
+        raise V2PersistenceError(error.code, error.message, details=error.details)
 
     (intent,) = AgentCanvasRunIntentSnapshotService(
         runtime.workflows, runtime.runtime_repository, bindings=runtime.bindings

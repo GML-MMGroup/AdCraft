@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -19,6 +20,15 @@ from app.schemas.agent_canvas_prompt_preparation import NodePromptPreparationV1
 from app.schemas.agent_canvas_role_prompt_preparation import EditablePromptProjectionV1
 from app.schemas.agent_canvas_video_parameters import CanvasParameterProvenanceV2
 from app.schemas.agent_canvas_world_setting import WorldSettingResolvedInputV2
+
+
+def node_text(content: Mapping[str, object]) -> str | None:
+    """Read the editable text in workbench order. A blank string is an explicit edit."""
+    for key in ("content", "script_text", "text"):
+        value = content.get(key)
+        if isinstance(value, str):
+            return value
+    return None
 
 
 CanvasNodeTypeV2 = Literal["text", "script", "image", "video", "audio", "editing"]

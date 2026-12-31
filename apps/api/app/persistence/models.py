@@ -2929,6 +2929,7 @@ class AgentCanvasCodexTaskRow(Base):
     claim_id: Mapped[str | None] = mapped_column(Text)
     own_file: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     claim_tool: Mapped[str | None] = mapped_column(Text)
+    upload_name: Mapped[str | None] = mapped_column(Text)
     session_id: Mapped[str | None] = mapped_column(Text)
     agent_json: Mapped[str | None] = mapped_column(Text)
     claimed_at: Mapped[str | None] = mapped_column(Text)
@@ -3023,6 +3024,7 @@ class AgentCanvasNodeTextVersionRow(Base):
     )
 
     text_version_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    history_only: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     workflow_id: Mapped[str] = mapped_column(
         ForeignKey("agent_canvas_workflows.workflow_id", ondelete="CASCADE"), nullable=False
     )

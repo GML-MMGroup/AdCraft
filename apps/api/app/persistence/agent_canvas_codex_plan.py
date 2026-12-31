@@ -34,6 +34,7 @@ from app.schemas.agent_canvas import CanvasBindingV2, CanvasNodeV2
 from app.schemas.agent_canvas_codex import BriefPlanV1, CodexTaskAgentV1
 from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.schemas.v2_persistence import V2EventInsert
+from app.services.agent_canvas_node_change_authority import same_json
 
 
 def require_project(connection: Connection, workflow_id: str) -> None:
@@ -146,7 +147,7 @@ def write_node(
             .values(status="skipped", updated_at=now)
         )
     if node.node_type not in ("script", "text") or (
-        previous and previous.structured_content == node.structured_content
+        previous and same_json(previous.structured_content, node.structured_content)
     ):
         return
     if previous:

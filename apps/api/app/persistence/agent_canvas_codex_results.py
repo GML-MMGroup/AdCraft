@@ -18,6 +18,7 @@ from app.persistence.models import (
     AgentCanvasExecutionResultCommitRow as Commit,
     AgentCanvasIdempotencyRow as Replay,
     AgentCanvasNodeRow as Node,
+    AssetRow,
     AssetVersionRow,
 )
 from app.schemas.agent_canvas_codex import CodexTaskV1
@@ -120,6 +121,13 @@ def codex_result(
                 "$.codex_contains_version_ids",
                 func.json(json.dumps(result.contains_version_ids)),
             )
+        name = row["upload_name"] or task.title
+        values["metadata_json"] = func.json_set(
+            values.get("metadata_json", AssetVersionRow.metadata_json), "$.display_name", name
+        )
+        connection.execute(
+            update(AssetRow).where(AssetRow.asset_id == asset_id).values(display_name=name)
+        )
         connection.execute(
             update(AssetVersionRow).where(AssetVersionRow.version_id == version_id).values(values)
         )

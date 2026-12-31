@@ -11,8 +11,9 @@ from sqlalchemy import select
 
 from app.persistence.models import AgentCanvasDocumentRow, AgentCanvasNodeTextVersionRow
 from app.schemas.agent_canvas import CanvasBindingV2
+from app.schemas.agent_canvas_runtime import NodeRunBindingSnapshotV2
 from app.services.agent_canvas_codex_recovery import CodexResultRecovery
-from test_codex_tasks_helpers import canvas as canvas
+from test_codex_tasks_helpers import AGENT, SESSION, canvas as canvas
 
 
 def _edit(canvas, node_id, **changes):
@@ -46,6 +47,110 @@ def _patch_document(canvas, node, content):
         json={"structured_content": content},
     )
     assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("kind", ["script", "text"])
+def test_long_canvas_text_survives_history_but_stops_codex_before_admission(canvas, kind):
+    source = canvas.add(kind)
+    target = canvas.add("image", inputs=(source,))
+    text = "字" * 60_000 + "😀"
+    _patch_document(canvas, source, {"content": text})
+    for node in (target, source):
+        response = canvas.client.post(
+            f"{canvas.url}/runs",
+            headers={
+                "Idempotency-Key": uuid4().hex,
+                "If-Match": canvas.client.get(canvas.url).headers["etag"],
+            },
+            json={"scope": "selected_nodes", "node_ids": [node], "source_action": "run"},
+        )
+        assert response.status_code == 409, response.text[:500]
+        error = response.json()["detail"]
+        assert error["code"] == "codex_text_too_long"
+        assert error["details"]["node_id"] == source
+        assert error["details"]["limit"] == 60_000
+    assert not canvas.runtime.runtime_repository.list_executions()
+    _patch_document(canvas, source, {"content": text[1:]})
+    canvas.run(target)
+    assert canvas.claim(_task(canvas, target))["task"]["brief"]["inputs"][0]["text"] == text[1:]
+
+
+def test_history_returns_full_canvas_text_even_above_assignment_limit(canvas):
+    source = canvas.add("text")
+    text = "字" * 60_000 + "😀"
+    _patch_document(canvas, source, {"content": text})
+    assert _versions(canvas, source)[0]["text"] == text
+    _patch_document(canvas, source, {"content": "short"})
+    assert _versions(canvas, source)[1]["text"] == text
+
+
+@pytest.mark.parametrize("dependent", [True, False])
+def test_unclaimed_task_is_blocked_only_while_text_is_too_long(canvas, dependent):
+    source = canvas.add("script", content={"content": "before"})
+    target = canvas.add("text", inputs=(source,)) if dependent else source
+    canvas.run(target)
+    task = _task(canvas, target)
+    _patch_document(canvas, source, {"content": "a" * 60_001})
+    state = canvas.client.get(f"{canvas.url}/codex").json()
+    current = next(node for node in state["nodes"] if node["node_id"] == target)
+    for view in (
+        current["task"],
+        _task(canvas, target),
+        canvas.client.get(canvas.path(task)).json(),
+    ):
+        assert view["status"] == "blocked" and view["finished_at"] is None
+        assert view["error"]["code"] == "codex_text_too_long"
+        assert view["error"]["retryable"] and view["brief"] is None
+    response = canvas.client.post(
+        f"{canvas.path(task)}/claim", json={"session_id": SESSION, "agent": AGENT}
+    )
+    assert response.status_code == 409, response.text[:500]
+    assert response.json()["detail"]["code"] == "codex_text_too_long"
+    _patch_document(canvas, source, {"content": "after"})
+    assert _task(canvas, target)["status"] == "waiting"
+    brief = canvas.claim(task)["task"]["brief"]
+    assert (brief["inputs"][0] if dependent else brief["previous_result"])["text"] == "after"
+
+
+@pytest.mark.parametrize("empty", [{"content": " "}, {"metadata": {"caption": True}}])
+def test_clearing_input_requeues_unclaimed_assignment_until_it_returns(canvas, empty):
+    source = canvas.add("text", content={"content": "before"})
+    target = canvas.add("script", inputs=(source,))
+    canvas.run(target)
+    task = _task(canvas, target)
+    _patch_document(canvas, source, empty)
+    response = canvas.client.post(
+        f"{canvas.path(task)}/claim", json={"session_id": SESSION, "agent": AGENT}
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "binding_source_not_ready"
+    canvas.runtime.provider_recovery.recover_due_tasks()
+    listed = canvas.client.get(f"{canvas.url}/codex/tasks?node_id={target}").json()
+    assert listed["tasks"] == []
+    assert listed["queued"][0]["waiting_for_node_ids"] == [source]
+    state = canvas.client.get(f"{canvas.url}/codex").json()
+    assert state["queued_count"] == 1 and not state["counts"].get("waiting")
+    assert canvas.client.get(canvas.path(task)).json()["brief"] is None
+    _patch_document(canvas, source, {"content": "after"})
+    assert canvas.client.get(f"{canvas.url}/codex").json()["queued_count"] == 0
+    assert _task(canvas, target)["task_id"] == task["task_id"]
+    assert canvas.claim(task)["task"]["brief"]["inputs"][0]["text"] == "after"
+
+
+def test_long_input_after_admission_waits_without_failing_the_member(canvas):
+    text = canvas.add("text", content={"text": "before"})
+    pending = canvas.add("text")
+    target = canvas.add("text", inputs=(text, pending))
+    execution = canvas.run(pending, target)["execution_id"]
+    _patch_document(canvas, text, {"text": "x" * 60_001})
+    _publish(canvas, canvas.claim(_task(canvas, pending)), text="now ready")
+    members = canvas.runtime.runtime_repository.list_members(execution)
+    waiting = next(m for m in members if m.node_id == target)
+    assert waiting.state == "waiting" and waiting.error.code == "codex_text_too_long"
+    _patch_document(canvas, text, {"text": "after"})
+    canvas.runtime.scheduler.resume(execution)
+    task = canvas.claim(_task(canvas, target))["task"]
+    assert [item["text"] for item in task["brief"]["inputs"]] == ["after", "now ready"]
 
 
 def _bind_image(canvas, node, asset_id, version_id, index=0):
@@ -292,6 +397,90 @@ def test_claim_distinguishes_boolean_and_numeric_script_fields(canvas):
     assert task["input_version"] != waiting["input_version"]
 
 
+def test_boolean_to_number_patch_changes_the_script_version_and_fences_a_redo(canvas):
+    script = canvas.add("script")
+    canvas.run(script)
+    original = _publish(
+        canvas,
+        canvas.claim(_task(canvas, script)),
+        structured_content={"content": "Hello", "metadata": {"caption": True}},
+    )
+    canvas.run(script)
+    claimed = canvas.claim(_task(canvas, script))
+    document = {"content": "Hello", "metadata": {"caption": 1}}
+    _patch_document(canvas, script, document)
+    persisted = canvas.runtime.workflows.get_node(canvas.workflow_id, script)
+    assert type(persisted.structured_content["metadata"]["caption"]) is int
+    current = _versions(canvas, script)[0]["version_id"]
+    assert current != original["text_version_id"]
+    _patch_document(canvas, script, dict(reversed(document.items())))
+    assert _versions(canvas, script)[0]["version_id"] == current
+    response = canvas.submit(claimed, text="Late result")
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "node_version_changed"
+
+
+@pytest.mark.parametrize("operation", ["create", "patch"])
+@pytest.mark.parametrize("field", ["generation_prompt", "summary_prompt"])
+def test_manual_prompt_limit_is_checked_before_saving(canvas, operation, field):
+    path = f"{canvas.url}/nodes"
+    values = {"generation_prompt": "Demo"}
+    if operation == "create":
+        values.update(
+            node_type="script", creative_role="script", title="Script", position={"x": 0, "y": 0}
+        )
+        send = canvas.client.post
+    else:
+        path += f"/{canvas.add('script')}"
+        send = canvas.client.patch
+    headers = {"If-Match": canvas.client.get(canvas.url).headers["etag"]}
+    limit = "文" * 32_767 + "🎬"
+    error = send(path, json={**values, field: limit + "!"}, headers=headers)
+    assert error.status_code == 422
+    assert "prompt" in error.json()["detail"]["message"].lower()
+    assert "32768" in error.json()["detail"]["message"]
+    saved = send(path, json={**values, field: limit}, headers=headers)
+    assert saved.status_code == (201 if operation == "create" else 200)
+    assert saved.json()["node"][field] == limit
+
+
+@pytest.mark.parametrize("field", ["generation_prompt", "summary_prompt"])
+def test_connected_node_rejects_long_prompts(canvas, field):
+    anchor = canvas.add("text")
+    response = canvas.client.post(
+        f"{canvas.url}/connected-nodes",
+        headers={
+            "If-Match": canvas.client.get(canvas.url).headers["etag"],
+            "Idempotency-Key": uuid4().hex,
+        },
+        json={
+            "anchor_node_id": anchor,
+            "direction": "downstream",
+            "node": {
+                "node_type": "image",
+                "creative_role": "general_image",
+                "title": "Poster",
+                "position": {"x": 100, "y": 10},
+                field: "x" * 32_769,
+            },
+            "binding": {"input_role": "text_context"},
+        },
+    )
+    assert response.status_code == 422, response.text[:300]
+    assert response.json()["detail"]["code"] == "node_prompt_too_long"
+
+
+def test_managed_video_prompt_overflow_names_the_prompt(canvas):
+    node = canvas.add("video")
+    response = canvas.client.patch(
+        f"{canvas.url}/nodes/{node}",
+        headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
+        json={"generation_prompt": "A" * 32_767},
+    )
+    assert response.status_code == 422
+    assert "prompt" in response.json()["detail"]["message"].lower()
+
+
 def test_text_versions_preserve_initial_text_and_feed_updated_document_to_downstream(canvas):
     source = canvas.add("text", content={"content": "Original editable text"})
     target = canvas.add("text", inputs=(source,))
@@ -407,6 +596,84 @@ def test_same_words_restored_over_a_pending_edit_fence_the_redo(canvas, monkeypa
     assert task["status"] == "superseded" and task["error"]["code"] == "node_version_changed"
 
 
+@pytest.mark.parametrize(
+    ("kind", "document"),
+    [
+        ("text", {"text": "First draft", "tags": ["original"]}),
+        ("script", {"script_text": "First draft", "text": "Older", "scenes": [{"id": 1}]}),
+    ],
+)
+def test_legacy_text_survives_first_redo_and_restores_raw_document(canvas, kind, document):
+    source = canvas.add(kind, content=document)
+    (old,) = _versions(canvas, source)
+    assert old["text"] == "First draft" and old["origin"] == "unknown"
+    (entry,) = canvas.client.get(f"{canvas.url}/codex/brief").json()["nodes"]
+    assert entry["has_result"] and entry["version_id"] == old["version_id"]
+    assert entry["excerpt"] == old["text"]
+    canvas.run(source)
+    claim = canvas.claim(_task(canvas, source))
+    previous = claim["task"]["brief"]["previous_result"]
+    assert previous["text"] == old["text"] and previous["version_id"] == old["version_id"]
+    result = _publish(canvas, claim, text="Replacement")
+    assert result["version_no"] == 2
+    restored = canvas.client.post(
+        f"{canvas.url}/nodes/{source}/versions/{old['version_id']}/restore",
+        json={"expected_current_version_id": result["text_version_id"]},
+    )
+    assert restored.status_code == 200, restored.text
+    node = canvas.client.get(f"{canvas.url}/nodes/{source}").json()
+    assert node["structured_content"] == document and node["status"] == "ready"
+    target = canvas.add("text", inputs=(source,))
+    canvas.run(target)
+    (item,) = canvas.claim(_task(canvas, target))["task"]["brief"]["inputs"]
+    assert item["version_id"] == _versions(canvas, source)[0]["version_id"]
+    assert item["text"] == "First draft"
+
+
+@pytest.mark.parametrize(("kind", "key"), [("text", "text"), ("script", "script_text")])
+def test_legacy_input_edit_before_claim_preserves_previous_identity(canvas, kind, key):
+    source = canvas.add(kind)
+    _patch_document(canvas, source, {key: "Original"})
+    target = canvas.add("text", inputs=(source,))
+    canvas.run(target)
+    waiting = _task(canvas, target)
+    (before,) = waiting["brief"]["inputs"]
+    assert before["text"] == "Original" and before["version_id"]
+    edited = {"content": None, key: "Edited" * 3000}
+    _patch_document(canvas, source, edited)
+    claimed = canvas.claim(waiting)["task"]
+    assert claimed["input_version"] != waiting["input_version"]
+    (after,) = claimed["brief"]["inputs"]
+    assert after["text"] == edited[key]
+    assert [v["version_id"] for v in _versions(canvas, source)] == [
+        after["version_id"],
+        before["version_id"],
+    ]
+    _patch_document(canvas, source, {**edited, "content": ""})
+    assert _versions(canvas, source)[0]["text"] == ""
+
+
+@pytest.mark.parametrize(("kind", "key"), [("text", "text"), ("script", "script_text")])
+def test_legacy_text_in_live_and_frozen_provider_inputs(canvas, kind, key):
+    source = canvas.add(kind, content={key: "Before"})
+    target = canvas.add("text", inputs=(source,))
+    bindings = canvas.runtime.bindings
+    (live,) = bindings.snapshot_prompt_context(canvas.workflow_id, target)
+    assert live.content == "Before"
+    _patch_document(canvas, source, {key: "After"})
+    snapshot = NodeRunBindingSnapshotV2(
+        binding_id=live.binding_id,
+        input_role="text_context",
+        order=0,
+        source_kind="node_output",
+        source_id=source,
+    )
+    (frozen,) = bindings.resolve_frozen_run_input_resolution(
+        canvas.workflow_id, target, (snapshot,), node_run_id="legacy"
+    ).inputs
+    assert frozen.content == "After" and frozen.content_hash != live.content_hash
+
+
 def test_pending_script_identity_refreshes_at_claim_and_stays_in_result_history(canvas):
     script = canvas.add("script")
     canvas.run(script)
@@ -427,7 +694,7 @@ def test_pending_script_identity_refreshes_at_claim_and_stays_in_result_history(
     assert waiting["brief"]["inputs"][0]["version_id"] == eight
     assert claim["task"]["input_version"] != waiting["input_version"]
     (item,) = claim["task"]["brief"]["inputs"]
-    assert (item["version_id"], item["version_no"], item["origin"]) == (nine, 2, "unknown")
+    assert (item["version_id"], item["version_no"], item["origin"]) == (nine, 3, "unknown")
     with canvas.runtime.database.engine.connect() as connection:
         stored = connection.scalar(
             select(AgentCanvasNodeTextVersionRow.content_json).where(
@@ -438,7 +705,8 @@ def test_pending_script_identity_refreshes_at_claim_and_stays_in_result_history(
     _patch_document(canvas, script, {**document, "total_duration_seconds": 10})
     _publish(canvas, claim, text="Read at nine seconds")
     history = _versions(canvas, script)
-    assert [v["version_no"] for v in history] == [3, 2, 1]
+    assert [v["version_no"] for v in history] == [4, 3, 2, 1]
+    assert history[2]["version_id"] == eight
     assert history[1]["version_id"] == nine and history[1]["origin"] == "unknown"
     assert _versions(canvas, target)[0]["inputs"][0]["version_id"] == nine
 
@@ -453,8 +721,8 @@ def test_pending_script_redo_checks_the_whole_document_and_ignores_noop_edits(ca
     claim = canvas.claim(waiting)
     assert claim["task"]["input_version"] != waiting["input_version"]
     _patch_document(canvas, node, {"total_duration_seconds": 9, "content": "Hello"})
-    assert len(_versions(canvas, node)) == 1
-    assert _publish(canvas, claim, text="Hello")["version_no"] == 2
+    assert len(_versions(canvas, node)) == 2
+    assert _publish(canvas, claim, text="Hello")["version_no"] == 3
     canvas.run(node)
     redo = canvas.claim(_task(canvas, node))
     _patch_document(canvas, node, document)

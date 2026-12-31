@@ -22,6 +22,7 @@ from app.persistence.agent_canvas_executor_repository import (
     executor_in_transaction,
 )
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks, open_task
+from app.persistence.agent_canvas_codex_text import text_identity
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
 )
@@ -451,6 +452,25 @@ class AgentCanvasRuntimeRepository:
                             execution_id=execution_id,
                             member_id=member_id,
                         )
+                        # Dependency refresh may replace the frozen node before dispatch.
+                        metadata = {
+                            "generation_executor": executor,
+                            "frozen_node": intent.frozen_node,
+                        }
+                        if executor == "provider":
+                            metadata["admitted_output"] = (
+                                text_identity(
+                                    connection,
+                                    intent.node_id,
+                                    intent.frozen_node.get("structured_content", {}),
+                                )
+                                if snapshot.node_type in {"text", "script"}
+                                else intent.frozen_node.get("output_asset_version_id")
+                            )
+                        if intent.parameter_normalizations:
+                            metadata["execution_parameter_normalizations"] = list(
+                                intent.parameter_normalizations
+                            )
                         self._insert_member(
                             connection,
                             execution_id=execution_id,
@@ -461,19 +481,7 @@ class AgentCanvasRuntimeRepository:
                             member_id=member_id,
                             rearm=rearm,
                             run_intent_snapshot=snapshot,
-                            prompt_metadata={
-                                "generation_executor": executor,
-                                "frozen_node": intent.frozen_node,
-                                **(
-                                    {
-                                        "execution_parameter_normalizations": list(
-                                            intent.parameter_normalizations
-                                        )
-                                    }
-                                    if intent.parameter_normalizations
-                                    else {}
-                                ),
-                            },
+                            prompt_metadata=metadata,
                         )
                         inserted.append(intent.node_id)
                         snapshot_ids[intent.node_id] = snapshot.snapshot_id

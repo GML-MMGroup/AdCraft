@@ -18,7 +18,7 @@ from app.api.v2.endpoints.agent_canvas import (
 from app.core.config import Settings, get_settings
 from app.persistence.agent_canvas_codex_sessions import CodexSessions
 from app.persistence.agent_canvas_codex_tasks import get_row, task_view, transaction
-from app.persistence.agent_canvas_codex_views import list_tasks, project_state
+from app.persistence.agent_canvas_codex_views import list_tasks, project_state, visible_tasks
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas_codex import (
     CodexProjectStateV1,
@@ -43,6 +43,7 @@ router = APIRouter(tags=["v2-codex-tasks"])
 _PROJECT = "/workflows/{workflow_id}/codex"
 _TASK = _PROJECT + "/tasks/{task_id}"
 _ERRORS = {
+    "binding_source_not_ready": 409,
     "codex_session_not_found": 404,
     "codex_task_not_found": 404,
     "codex_ability_unchecked": 409,
@@ -112,7 +113,11 @@ def tasks(
 @router.get(_TASK)
 def task(workflow_id: str, task_id: str, runtime: Runtime) -> CodexTaskV1:
     with transaction(runtime.database, write=False) as conn:
-        return task_view(get_row(conn, workflow_id, task_id))
+        row = get_row(conn, workflow_id, task_id)
+        if row["status"] != "waiting" or row["claim_count"]:
+            return task_view(row)
+        workflow = runtime.workflows.get_workflow(workflow_id, connection=conn)
+        return visible_tasks(workflow, [row])[0]
 
 
 @router.post(_TASK + "/claim")

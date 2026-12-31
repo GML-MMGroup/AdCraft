@@ -202,7 +202,7 @@ async def _form(
 @asynccontextmanager
 async def read_submission(
     request: Request, events: EventRepository, workflow_id: str, task_id: str
-) -> AsyncIterator[tuple[str, BinaryIO | None]]:
+) -> AsyncIterator[tuple[str, BinaryIO | None, str | None]]:
     try:
         form = await _form(request, events, workflow_id, task_id)
     except V2PersistenceError:
@@ -218,6 +218,6 @@ async def read_submission(
             file is not None and not isinstance(file, UploadFile)
         ):
             raise _invalid("invalid_form", "submission and optional file", "invalid")
-        yield submission, file.file if file else None
+        yield submission, file.file if file else None, file.filename if file else None
     finally:
         await form.close()

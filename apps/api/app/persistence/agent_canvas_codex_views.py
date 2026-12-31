@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime
 import json
 
 from sqlalchemy import func, select
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, RowMapping
 
 from app.persistence.agent_canvas_codex_sessions import project_session
 from app.persistence.agent_canvas_codex_tasks import task_query, task_view, transaction
@@ -33,7 +34,9 @@ from app.schemas.agent_canvas_codex import (
     CodexProjectStateV1,
     CodexQueuedNodeV1,
     CodexTaskListV1,
+    CodexTaskV1,
 )
+from app.services.agent_canvas_codex_dispatch import codex_dependencies
 
 
 def _queued(conn: Connection, workflow: AgentCanvasWorkflowV2) -> dict[str, CodexQueuedNodeV1]:
@@ -74,6 +77,41 @@ def _queued(conn: Connection, workflow: AgentCanvasWorkflowV2) -> dict[str, Code
     return queued
 
 
+def visible_tasks(
+    workflow: AgentCanvasWorkflowV2,
+    rows: Sequence[RowMapping],
+    *,
+    queue: dict[str, CodexQueuedNodeV1] | None = None,
+    include_brief: bool = True,
+) -> tuple[CodexTaskV1, ...]:
+    """Only a first claim refreshes its inputs. Released claims keep the frozen brief."""
+    targets = {
+        row["node_id"] for row in rows if row["status"] == "waiting" and not row["claim_count"]
+    }
+    waiting, _, errors = codex_dependencies(workflow, {}, targets)
+    tasks = []
+    for row in rows:
+        task = task_view(
+            row,
+            include_brief=include_brief
+            and (queue is None or row["status"] in CODEX_OPEN_TASK_STATUSES),
+        )
+        if task.status == "waiting" and not row["claim_count"] and task.node_id in errors:
+            error = errors[task.node_id]
+            if queue is not None and error.code == "binding_source_not_ready":
+                queue[task.node_id] = CodexQueuedNodeV1(
+                    node_id=task.node_id,
+                    title=task.title,
+                    kind=task.kind,
+                    shot_number=task.shot_number,
+                    waiting_for_node_ids=waiting[task.node_id],
+                )
+                continue
+            task = task.model_copy(update={"status": "blocked", "brief": None, "error": error})
+        tasks.append(task)
+    return tuple(tasks)
+
+
 def list_tasks(
     workflows: AgentCanvasWorkflowRepository,
     workflow_id: str,
@@ -82,35 +120,31 @@ def list_tasks(
     node_id: str | None,
     limit: int,
 ) -> CodexTaskListV1:
-    workflow = workflows.get_workflow(workflow_id)
     with transaction(workflows.database, write=False) as conn:
+        workflow = workflows.get_workflow(workflow_id, connection=conn)
+        queue = _queued(conn, workflow)
         query = task_query(workflow_id)
         if status == "open":
             query = query.where(Task.status.in_(CODEX_OPEN_TASK_STATUSES))
         if node_id:
             query = query.where(Task.node_id == node_id)
-        rows = conn.execute(
-            query.order_by(Task.created_at.desc(), Task.task_id).limit(limit)
-        ).mappings()
+        rows = (
+            conn.execute(query.order_by(Task.created_at.desc(), Task.task_id).limit(limit))
+            .mappings()
+            .all()
+        )
         return CodexTaskListV1(
             workflow_id=workflow_id,
-            tasks=tuple(
-                task_view(row, include_brief=row["status"] in CODEX_OPEN_TASK_STATUSES)
-                for row in rows
-            ),
-            queued=tuple(
-                q
-                for q in _queued(conn, workflow).values()
-                if node_id is None or node_id == q.node_id
-            ),
+            tasks=visible_tasks(workflow, rows, queue=queue),
+            queued=tuple(q for q in queue.values() if node_id is None or node_id == q.node_id),
         )
 
 
 def project_state(
     workflows: AgentCanvasWorkflowRepository, workflow_id: str
 ) -> CodexProjectStateV1:
-    workflow = workflows.get_workflow(workflow_id)
     with transaction(workflows.database, write=False) as conn:
+        workflow = workflows.get_workflow(workflow_id, connection=conn)
         session = project_session(conn, workflow_id)
         project = conn.execute(
             select(ProjectRow.name, Workflow.updated_at)
@@ -125,13 +159,21 @@ def project_state(
             .group_by(Task.node_id)
             .subquery()
         )
-        rows = conn.execute(
-            task_query(workflow_id).join(
-                newest, (newest.c.node_id == Task.node_id) & (newest.c.attempt == Task.attempt_no)
+        rows = (
+            conn.execute(
+                task_query(workflow_id).join(
+                    newest,
+                    (newest.c.node_id == Task.node_id) & (newest.c.attempt == Task.attempt_no),
+                )
             )
-        ).mappings()
-        tasks = {row["node_id"]: task_view(row, include_brief=False) for row in rows}
+            .mappings()
+            .all()
+        )
         queue = _queued(conn, workflow)
+        tasks = {
+            task.node_id: task
+            for task in visible_tasks(workflow, rows, queue=queue, include_brief=False)
+        }
     nodes = tuple(
         CodexNodeStateV1(
             node_id=n.node_id,
