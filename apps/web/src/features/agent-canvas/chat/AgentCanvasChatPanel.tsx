@@ -108,6 +108,7 @@ import { GuidedQuestionBubble } from "./GuidedQuestionBubble.tsx";
 import { ReadOnlyDecisions, ReadOnlyInteraction } from "./ReadOnlyInteraction.tsx";
 import { CodexChatNotice } from "../codex/CodexStatusStrip.tsx";
 import { useCodexCanvas } from "../codex/context.ts";
+import { localizeCanvasError } from "../canvas/canvasErrorMessage.ts";
 import { AgentThinkingBlock } from "./AgentThinkingBlock.tsx";
 import { LiveAssistantTurn } from "./LiveAssistantTurn.tsx";
 import { brandThinkingAnchor, thinkingAnchorForItem, streamHasTimelineTarget } from "./thinkingAnchors.ts";
@@ -1981,18 +1982,21 @@ export function ActionReceiptCard({
 }) {
   const receipt = card.action_receipt;
   const t = useTranslation();
+  const waiting = receipt.error_code === "execution_cancelling" || receipt.error_code === "run_admission_pending";
+  // The message already explains its own code.
+  const errors = receipt.run_queue_errors.filter(error => !receipt.error_message || error !== receipt.error_code);
   return (
-    <article className={`agent-chat__receipt is-${receipt.status}`} role="alert">
-      <header><strong>{t(receipt.status === "applied_with_run_error"
+    <article className={`agent-chat__receipt is-${receipt.status}`} role={waiting ? "status" : "alert"}>
+      <header><strong>{t(waiting ? "Waiting to start" : receipt.run_queue_errors.length
         ? "Generation could not start" : "Changes could not be applied")}</strong></header>
       {!receipt.error_message && !receipt.run_queue_errors.length && <p>{receipt.summary}</p>}
       {nodeLinks}
-      {receipt.run_queue_errors.length ? (
+      {errors.length ? (
         <ul>
-          {receipt.run_queue_errors.map((error) => <li key={error}>{error}</li>)}
+          {errors.map((error) => <li key={error}>{error}</li>)}
         </ul>
       ) : null}
-      {receipt.error_message ? <small>{receipt.error_message}</small> : null}
+      {receipt.error_message ? <small>{localizeCanvasError(receipt.error_message, t)}</small> : null}
     </article>
   );
 }

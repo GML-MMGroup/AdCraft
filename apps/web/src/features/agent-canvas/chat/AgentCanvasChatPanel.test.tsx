@@ -1861,6 +1861,27 @@ describe("command and receipt cards", () => {
     expect(screen.getByText("The provider queue is temporarily unavailable.")).toBeTruthy();
   });
 
+  it("says in the chosen language that a confirmed run waits for a cancellation", () => {
+    const card: ChatActionReceiptCardV2 = {
+      item_type: "action_receipt", sequence: 6, created_at: "2026-08-04T00:00:00Z",
+      action_receipt: {
+        receipt_id: "receipt-1", workflow_id: "workflow-1", plan_id: "plan-1", action_id: null,
+        proposal_id: null, proposal_option_id: null, proposal_action: null, actor_kind: "user",
+        idempotency_key: "run-1", status: "not_applied",
+        summary: "Run not started. Will retry after cancellation finishes.",
+        created_node_ids: [], updated_node_ids: [], deleted_node_ids: [], created_binding_ids: [],
+        deleted_binding_ids: [], queued_execution_ids: [], run_queue_errors: ["execution_cancelling"],
+        operation_results: [], workflow_revision: 3, before_workflow_revision: 3, placement_hints: [],
+        continuation_turn_id: null, superseded_by: null, error_code: "execution_cancelling",
+        error_message: "Will retry after cancellation finishes.", created_at: "2026-08-04T00:00:00Z",
+      },
+    };
+    const view = render(<LocaleProvider initialLocale="zh-CN"><ActionReceiptCard card={card} /></LocaleProvider>);
+    expect(screen.getByRole("status").textContent).toBe("等待开始上一次运行取消完成后会自动开始。");
+    view.unmount();
+    render(<ActionReceiptCard card={card} />);
+    expect(screen.getByRole("status").textContent).toBe("Waiting to startWill retry after cancellation finishes.");
+  });
   it("shows capability work as status rather than another chat speaker", () => {
     const activity: ChatCapabilityActivityV2 = {
       item_type: "expert_activity",
