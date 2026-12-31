@@ -266,13 +266,22 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
     : `${taskTitles(kept, zh)} already had a result, so the new content was not saved. Use replace_finished once the user agrees. `;
   const steps = next(project, "adcraft_canvas", zh ? "先核对各节点的执行方式，再用 adcraft_run 运行选定的草稿。"
     : "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
+  const fixes = [];
   const target = shot_count && (data.target_seconds ?? (await get(work, "/brief")).target_seconds);
   const rest = target && Math.round((target - planned_seconds) * 100) / 100;
   if (rest) {
     summary += zh ? `成片目标 ${target} 秒，${rest > 0 ? "还差" : "多出"} ${Math.abs(rest)} 秒。`
       : `The film should last ${target}s, so ${rest > 0 ? rest + "s are missing" : "this is " + -rest + "s too long"}. `;
-    steps.unshift(...next(project, "adcraft_plan", zh ? "补齐其余镜头，或调整各镜秒数。" : "Add the other shots or change the shot lengths."));
+    fixes.push(zh ? "补齐其余镜头，或调整各镜秒数。" : "Add the other shots or change the shot lengths.");
   }
+  const loose = saved.filter(item => ["keyframe", "clip"].includes(item.purpose) && !item.inputs?.length);
+  if (loose.length) {
+    summary += zh ? `${taskTitles(loose, zh)}没有参考图，产品外观可能前后不一致。`
+      : `No reference for ${taskTitles(loose, zh)}, so the product may look different there. `;
+    fixes.push(zh ? "用 inputs 给关键帧连上产品图或上传的素材，给视频连上关键帧。"
+      : "Connect keyframes to the product picture or upload and clips to their keyframe with inputs.");
+  }
+  if (fixes.length) steps.unshift(...next(project, "adcraft_plan", fixes.join(zh ? "" : " ")));
   const scripts = saved.filter(item => item.purpose === "script" && item.text);
   if (scripts.length) summary += zh ? `${taskTitles(scripts, zh)}按成稿保存（${body.agent.label}），不会再分派。`
     : `${taskTitles(scripts, zh)} was saved as finished text (${body.agent.label}) and will not be delegated. `;

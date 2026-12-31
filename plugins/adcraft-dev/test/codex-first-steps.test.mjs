@@ -16,7 +16,8 @@ const model = "GPT 6.3 Astra";
 const languages = ["zh", "en"];
 const picture = { item_key: "bowl", purpose: "product_main", title: "Bowl", prompt: "One bowl." };
 const shot = (number, seconds) => [
-  { item_key: "key-" + number, purpose: "keyframe", title: "Frame " + number, prompt: "Frame", shot: { number, seconds } },
+  { item_key: "key-" + number, purpose: "keyframe", title: "Frame " + number, prompt: "Frame", shot: { number, seconds },
+    inputs: [{ item_key: "bowl" }] },
   { item_key: "clip-" + number, purpose: "clip", title: "Motion " + number, prompt: "Motion", shot: { number, seconds },
     inputs: [{ item_key: "key-" + number }] },
 ];
@@ -213,6 +214,18 @@ for (const language of languages) {
   });
 }
 
+for (const language of languages) {
+  test("shots without a reference are named before the product changes from shot to shot, in " + language, async t => {
+    const { call, takeover } = await connect(t, language);
+    success("takeover", await takeover());
+    const [key, clip] = shot(1, 15), [key2, clip2] = shot(2, 15);
+    const items = [picture, key, clip, { ...key2, inputs: undefined }, clip2].map(item => JSON.parse(JSON.stringify(item)));
+    const { summary, next } = success("plan", await call("plan", { items }));
+    assert.match(summary, language === "zh" ? /第 2 镜没有参考图/ : /No reference for Shot 2,/);
+    assert.deepEqual(next.map(step => step.tool), ["adcraft_plan", "adcraft_canvas"]);
+    assert.match(next[0].why, /inputs/);
+  });
+}
 test("the worker's language model is not recorded as the picture's generator", async t => {
   const { mock, call, takeover } = await connect(t);
   success("takeover", await takeover());
