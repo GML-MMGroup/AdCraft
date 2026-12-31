@@ -377,6 +377,20 @@ test("status and start explain keyless work before and after choosing a Codex pr
   }
 });
 
+test("status and start promise Codex work only when this AdCraft can do it", async t => {
+  const mock = await codexMock(t, { executor: "provider" });
+  const call = await mock.connect();
+  for (const old of [true, false]) {
+    mock.legacy = old;
+    for (const name of ["status", "start"]) {
+      const result = success(name, await call(name));
+      assert.equal(result.state, "ready");
+      assert.equal(result.codex_supported, !old);
+      assert.equal(/Codex can create/.test(result.summary), !old);
+      assert.equal(/Update AdCraft/.test(JSON.stringify(result.warnings ?? [])), old);
+    }
+  }
+});
 test("a connected project does not assign another conversation's abilities to this one", async t => {
   const { mock } = await setup(t);
   const other = await mock.connect();

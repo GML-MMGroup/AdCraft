@@ -46,8 +46,9 @@ async function catalog(t, { mode = "real", defaults = configured, items = real, 
           capability_metadata: { agent_compatible: true } },
       ] },
     };
-    if (!paths[req.url]) return res.writeHead(404).end();
-    res.end(JSON.stringify(paths[req.url]));
+    if (paths[req.url]) return res.end(JSON.stringify(paths[req.url]));
+    const unknown = { detail: { code: "workflow_not_found", message: "Workflow was not found." } };
+    res.writeHead(404).end(req.url.endsWith("/codex") ? JSON.stringify(unknown) : "");
   });
   return { ctx: await host(t, url), requests };
 }
@@ -93,7 +94,7 @@ for (const op of [status, start]) {
     assert.doesNotMatch(warning, /enter a provider key/i);
     assert.equal(data.next[0].tool, "adcraft_open");
     assert.deepEqual(data.next[0].arguments, { page: "projects" });
-    const paths = ["GET /", "GET /api/v2/health", "GET /api/v1/model-defaults"];
+    const paths = ["GET /", "GET /api/v2/health", "GET /api/v1/model-defaults", "GET /api/v2/workflows/none/codex"];
     if (op === start) {
       paths.push("GET /api/v2/provider-models/capabilities");
       assert.deepEqual(data.started, []);

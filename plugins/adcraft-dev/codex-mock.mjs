@@ -271,12 +271,14 @@ async function route(mock, req, res) {
   if (path === "/outside-calls") {
     return send(res, "OutsideCallList", { workflow_id, sent_count: 0, refused_count: 0, sent_under_codex_count: 0, calls: [] });
   }
+  if (path === "/workflows/none/codex") return reject(res, "workflow_not_found", {}, 404);
   reject(res, "unexpected_path", { path }, 404);
 }
 
 export async function codexMock(t, options) {
   const mock = new Canvas(options);
   mock.admissions = new Map();
+  mock.planned = new Map();
   const clients = new Set();
   const cwd = await mkdtemp(join(tmpdir(), "adcraft 任务 "));
   let failure;

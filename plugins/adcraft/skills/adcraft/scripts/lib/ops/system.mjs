@@ -116,6 +116,7 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
       data.codex_supported = Boolean(selected);
     }
   }
+  if (status === "ready" && !data.project) data.codex_supported = await supportsCodex(ctx, api);
   const zh = checked?.language === "zh" && status === "ready";
   if (selected?.generation_executor === "codex") {
     if (listModels) data.models = [];
@@ -145,7 +146,7 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
       data.warnings = ["Could not read the model catalog. Check adcraft_status again in a moment."];
     }
   }
-  if (status === "ready" && (!data.project || selected?.generation_executor === "codex")) {
+  if (status === "ready" && (data.project ? selected?.generation_executor === "codex" : data.codex_supported)) {
     summary += zh ? "模型服务需要密钥。Codex 可使用本次会话的工具制作内容，无需模型服务密钥。"
       : " Model providers need keys. Codex can create content without a provider key using this conversation's tools.";
   }
@@ -164,11 +165,22 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
   return { summary, data };
 }
 
+// Use the verified endpoint, even if the host has cached an older connection.
+const verified = (ctx, origin, timeoutMs) =>
+  new ApiClient({ origin, signal: ctx.signal, allowRemote: ctx.config.allowRemote, timeoutMs });
+
+async function supportsCodex(ctx, origin) {
+  try {
+    await verified(ctx, origin, 850).get("/api/v2/workflows/none/codex");
+  } catch (error) {
+    checkCancellation(ctx);
+    // An older AdCraft does not know the path. A newer one misses the project.
+    if (error.status === 404) return error.code === "workflow_not_found";
+  }
+}
+
 async function readModels(ctx, origin, listModels) {
-  // Use the verified endpoint, even if the host has cached an older connection.
-  const api = new ApiClient({
-    origin, signal: ctx.signal, allowRemote: ctx.config.allowRemote, timeoutMs: listModels ? 3000 : 850,
-  });
+  const api = verified(ctx, origin, listModels ? 3000 : 850);
   // Status also needs the runnable text models, which the media capabilities omit.
   if (listModels) return loadModels({ signal: ctx.signal, getApi: async () => api });
   const [{ data: settings }, { data: capabilities }] = await Promise.all([
