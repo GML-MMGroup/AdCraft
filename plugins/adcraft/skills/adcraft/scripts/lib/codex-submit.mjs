@@ -54,6 +54,17 @@ async function checkedFile(work, record, file, expected, method) {
   }
 }
 
+// The reviewed script becomes the result without being typed again.
+async function scriptIn(blob) {
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(await blob.arrayBuffer());
+    if (text.trim()) return text;
+  } catch (error) {
+    if (error.name === "NotReadableError") throw changed();
+  }
+  return invalid("The file has no readable UTF-8 text. Save the script as UTF-8 or supply its text.");
+}
+
 function explain(problem) {
   const labels = {
     aspect_ratio_mismatch: "Wrong aspect ratio", media_type_mismatch: "Wrong file type",
@@ -74,9 +85,11 @@ function explain(problem) {
 }
 
 export async function returnResult(ctx, work, input) {
-  const { task_id, file, text, method, tool, model, agent, review_note, structured_content } = input;
+  const { task_id, file, method, tool, model, agent, review_note, structured_content } = input;
+  // Some hosts fill every field, the unused ones with an empty string.
+  const text = input.text?.trim() ? input.text : undefined;
   const contains_version_ids = [...new Set(input.contains_version_ids ?? [])];
-  if (file ? text !== undefined : !text?.trim()) invalid("Return one finished file or nonblank text.");
+  if (!file && !text) invalid("Return one finished file or nonblank text.");
   if (!review_note.trim()) invalid("Describe what the main agent checked before submitting.");
   if (["local_composition", "native_tool"].includes(method) && !tool?.trim()) invalid("Name the tool that made the result.");
   const record = await currentClaim(work, task_id);
@@ -109,8 +122,8 @@ export async function returnResult(ctx, work, input) {
     invalid("A locally composed preview needs the user's explicit request and allow_local_composition.");
   }
   if (!record.verified) throw new AdcraftError("codex_input_unusable", "Verify the assignment inputs with adcraft_claim before submitting.");
-  if (record.kind === "text" && file) invalid("Supply the finished text.");
-  if (record.kind !== "text" && !file) invalid("Supply the actual media file.");
+  const script = record.kind === "text";
+  if (!script && (!file || text)) invalid("Supply only the actual media file.");
   const { claim_id, input_version } = record;
   const execution = { agent: { ...agent, model: agent.model ?? record.agent.model }, method, tool };
   // The language model that called a tool is not the model that made the picture or sound.
@@ -118,15 +131,18 @@ export async function returnResult(ctx, work, input) {
   const submission = { claim_id, input_version, execution, review_note, text, structured_content, contains_version_ids };
   const form = new FormData();
   const pending = { execution: JSON.parse(JSON.stringify(execution, publicField)) };
-  if (file) {
-    const expected = input.file_sha256 ?? record.pending?.file_sha256;
-    if (!expected) invalid("Supply file_sha256 for the reviewed media file, or reuse the recovered pending submission.");
-    const { file_sha256, blob } = await checkedFile(work, record, file, expected, method);
-    submission.file_sha256 = file_sha256;
-    Object.assign(pending, { file, file_sha256, contains_version_ids });
-    form.set("file", blob, basename(file));
-  } else {
+  if (script && text) {
     pending.text_sha256 = sha(text);
+  } else {
+    const expected = input.file_sha256 ?? record.pending?.file_sha256;
+    if (!expected) invalid("Supply file_sha256 for the reviewed file, or reuse the recovered pending submission.");
+    const { file_sha256, blob } = await checkedFile(work, record, file, expected, method);
+    Object.assign(pending, { file, file_sha256, contains_version_ids });
+    if (script) submission.text = await scriptIn(blob);
+    else {
+      submission.file_sha256 = file_sha256;
+      form.set("file", blob, basename(file));
+    }
   }
   form.set("submission", JSON.stringify(submission));
   // Keep paths and digests, never conversation text, review notes or a copy of the submitted text.

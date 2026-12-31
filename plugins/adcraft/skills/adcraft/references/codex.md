@@ -137,7 +137,7 @@ assignment's `out` folder. Review those bytes and pass their SHA-256 as
   required audio, intelligibility and continuity. Read text for accuracy
   and script structure. Redo only the defective output before submission.
 - Call `adcraft_submit` with `task_id` and the absolute `file` or `text`.
-  For scripts, `text` is the complete readable script. Optional
+  For scripts, `text` or `file` is the complete readable script. Optional
   `structured_content` adds fields such as `shots`. Omit duplicate `content`.
   Give the actual `agent`, `method`, `tool`, `model` and a concrete
   `review_note`. Use `agent.role: "main"` when you made it.

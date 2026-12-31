@@ -14,7 +14,7 @@ const EDITOR = new RegExp("^(?:local|python|py|script|using|with|本地|使用|�
   "(?:ffmpeg|moviepy|remotion|opencv|cv2|imagemagick|magick|manim|pillow|localcomposition)");
 export const localEditor = tool => EDITOR.test((tool ?? "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ""));
 const key = value => sha(value).slice(0, 24);
-const limits = { image: 40_000_000, video: 600_000_000, audio: 120_000_000 };
+const limits = { text: 240_000, image: 40_000_000, video: 600_000_000, audio: 120_000_000 };
 const extensions = {
   "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
   "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov",

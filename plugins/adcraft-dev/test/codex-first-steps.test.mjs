@@ -282,6 +282,48 @@ test("the worker's language model is not recorded as the picture's generator", a
   }
 });
 
+test("a script is saved from its reviewed file or from its text", async t => {
+  const { mock, call, takeover } = await connect(t);
+  success("takeover", await takeover());
+  const planner = { ...agent, role: "planning", label: "Planner" };
+  const claimed = async (item, maker) => {
+    success("plan", await call("plan", { items: [item] }));
+    success("run", await call("run", { all_drafts: true, wait_seconds: 0 }));
+    const { task_id } = mock.latest("node_" + item.item_key);
+    return success("claim", await call("claim", { task_ids: [task_id], ...maker })).claims[0];
+  };
+  const handInScript = async (item_key, bytes, more) => {
+    const { task_id, out } = await claimed({ item_key, purpose: "script", title: item_key, prompt: "Write six shots." }, planner);
+    const file = join(out, "script.md");
+    await writeFile(file, bytes);
+    return call("submit", { task_id, file, file_sha256: createHash("sha256").update(bytes).digest("hex"), agent: planner,
+      method: "model_text", model: agent.model, review_note: "Read in full.", ...more });
+  };
+  const words = "第 1 镜，热气升起。";
+  for (const [key, bytes, more] of [
+    ["file", words], ["marked", "\uFEFF" + words], ["both", "An older draft.", { text: words }], ["blank", words, { text: "" }],
+  ]) {
+    success("submit", await handInScript(key, bytes, more));
+    const { text, file_sha256 } = mock.submissions.at(-1);
+    assert.deepEqual([text, file_sha256], [words, undefined], key);
+  }
+  // Windows PowerShell can write UTF-16.
+  for (const [key, bytes, more, expected] of [
+    ["wide", Buffer.from("\uFEFF" + words, "utf16le"), {}, /UTF-8/], ["hollow", " \n", {}, /UTF-8/],
+    ["other", words, { file_sha256: "0".repeat(64) }, /changed after review/],
+  ]) {
+    assert.match((await handInScript(key, bytes, more)).error.message, expected, key);
+  }
+  assert.equal(mock.submissions.length, 4);
+
+  // Words are never a picture's result.
+  const { task_id, out } = await claimed(picture, agent);
+  const drawn = { task_id, ...await handIn(out), agent, method: "native_tool", tool: "image_gen__imagegen", review_note: "One bowl." };
+  assert.match((await call("submit", { ...drawn, text: words })).error.message, /only the actual media file/);
+  success("submit", await call("submit", { ...drawn, text: "" }));
+  assert.equal(mock.submissions.at(-1).text, undefined);
+});
+
 test("an ID finds its project, and a connected conversation goes on without reporting again", async t => {
   const { mock, call, takeover } = await connect(t);
   assert.equal(success("projects", await call("projects", { query: project_id })).projects[0].id, project_id);

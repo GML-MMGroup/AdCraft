@@ -474,10 +474,10 @@ export const TOOLS = [
   tool({
     name: "adcraft_submit",
     title: "Return a reviewed result",
-    description: "Main agent only. For scripts, text is the complete readable script. Optional structured_content adds fields like shots. No duplicate content needed. For files send absolute path and reviewed file_sha256. Keep generated files in out. Name maker, method, tool and checks. Use local_composition only for audio mixes with contains_version_ids or explicitly requested video previews.",
+    description: "Main agent only. For scripts, text or file is the complete readable script. Optional structured_content adds fields like shots. No duplicate content needed. For files send absolute path and reviewed file_sha256. Keep generated files in out. Name maker, method, tool and checks. Use local_composition only for audio mixes with contains_version_ids or explicitly requested video previews.",
     properties: {
       project_id: PROJECT_ID, task_id: ID, file: string(4096), file_sha256: { type: "string", minLength: 64, maxLength: 64 },
-      text: string(60000), structured_content: { type: "object", additionalProperties: true },
+      text: { ...string(60000), minLength: 0 }, structured_content: { type: "object", additionalProperties: true },
       method: oneOf("native_tool", "model_text", "local_composition", "user_file"),
       agent: AGENT, tool: string(), model: string(), review_note: string(600),
       contains_version_ids: list(ID, 8),
