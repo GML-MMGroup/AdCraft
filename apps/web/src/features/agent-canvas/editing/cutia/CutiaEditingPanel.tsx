@@ -6,7 +6,9 @@ import { useTranslation } from "../../../../i18n/useTranslation.ts";
 import type { AgentCanvasWorkflowV2, CanvasNodePatchRequestV2, CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../../types-v2.ts";
 import { useEditingText } from "../editingMessages.ts";
 import { FilmExportLabel } from "../FilmStatus.tsx";
+import { canvasNodeDisplayName } from "../../canvas/canvasNodeDisplayName.ts";
 import { useCodexCanvas } from "../../codex/context.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../../model/nodeDefaults.ts";
 import { ExecutionDialog } from "../../settings/ExecutionDialog.tsx";
 import { CUTIA_PROJECT_KEY, automaticCutiaSnapshot, cutiaMediaFromAsset, initialCutiaSnapshot, legacyMigrationNotes, isCutiaSnapshot, savedCutiaState, snapshotKey, type CutiaSavedState, type CutiaSnapshot } from "./project.ts";
 import { CUTIA_CHANNEL, isCutiaMessage } from "./protocol.ts";
@@ -35,7 +37,10 @@ export function CutiaEditingPanel(props: AgentCanvasEditingPanelProps) {
 function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSavedState; onRetryLoading: (state?: CutiaSavedState) => void }) {
   const t = useEditingText();
   const { isCodex } = useCodexCanvas();
-  const translateNodeName = useTranslation();
+  const translate = useTranslation();
+  // All clips planned by Codex have the same role, so only their titles tell them apart.
+  const nodeName = useCallback((node: CanvasNodeV2) => isCodex && node.title !== AGENT_CANVAS_NODE_LABELS[node.node_type]
+    ? node.title : canvasNodeDisplayName(node, translate), [isCodex, translate]);
   const { locale } = useLocale();
   const callbacks = useRef(props); callbacks.current = props;
   const iframe = useRef<HTMLIFrameElement>(null);
@@ -45,10 +50,10 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
     try {
       const added: string[] = [];
       const saved = props.reset ?? savedCutiaState(props.node);
-      const snapshot = props.reset?.snapshot ?? initialCutiaSnapshot(props.workflow, props.node, translateNodeName);
+      const snapshot = props.reset?.snapshot ?? initialCutiaSnapshot(props.workflow, props.node, nodeName);
       const automatic = !saved || saved.automatic === true;
       const fresh = automatic ? snapshot : props.node.structured_content?.manifest
-        ? automaticCutiaSnapshot(props.workflow, props.node, translateNodeName) : null;
+        ? automaticCutiaSnapshot(props.workflow, props.node, nodeName) : null;
       const baseline = saved?.snapshot.manifest?.timing ? saved.snapshot : snapshot;
       const prior = baseline.manifest;
       if (prior && prior !== snapshot.manifest) {
@@ -228,7 +233,7 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
           try { result = await agentCanvasApi.uploadAgentCanvasAsset(props.workflow.workflow_id, form, createOperationKey("cutia-media")); }
           finally { pendingUploads.current--; }
           if (!mounted.current) return;
-          respond({ media: cutiaMediaFromAsset(result.asset, { id: data.mediaId, nodes: callbacks.current.workflow.nodes, translate: translateNodeName }) });
+          respond({ media: cutiaMediaFromAsset(result.asset, { id: data.mediaId, nodes: callbacks.current.workflow.nodes, nodeName }) });
           void Promise.resolve(callbacks.current.onAssetsChanged?.()).catch(() => undefined);
         } else if (data.type === "media-imported") setImportingMedia(false);
         else if (data.type === "progress") setProgress(Math.max(0, Math.min(1, Number(data.progress) || 0)));
@@ -253,7 +258,7 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
     };
     window.addEventListener("message", listener);
     return () => { clearTimeout(timer); window.removeEventListener("message", listener); };
-  }, [initial, locale, props.node.node_id, props.workflow.workflow_id, session, post, saveRenderedFile, translateNodeName]);
+  }, [initial, locale, props.node.node_id, props.workflow.workflow_id, session, post, saveRenderedFile, nodeName]);
 
   async function restoreAutomatic() {
     if (busy || closing || !isCodex) return;
@@ -263,7 +268,7 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
     try {
       await queue.current?.flush();
       const { node, workflow, patchNode } = callbacks.current;
-      const state = { automatic: true, snapshot: automaticCutiaSnapshot(workflow, node, translateNodeName),
+      const state = { automatic: true, snapshot: automaticCutiaSnapshot(workflow, node, nodeName),
         export: savedState.current?.export };
       await patchNode(node.node_id, { parameters: { ...node.parameters, [CUTIA_PROJECT_KEY]: state } }, { optimistic: false });
       if (mounted.current) props.onRetryLoading(state);
@@ -291,7 +296,7 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
 
   const availableMedia = props.workflow.assets
     .filter(asset => asset.status === "ready" && !snapshot.current?.media.some(media => media.assetId === asset.asset_id))
-    .map(asset => cutiaMediaFromAsset(asset, { nodes: props.workflow.nodes, translate: translateNodeName }));
+    .map(asset => cutiaMediaFromAsset(asset, { nodes: props.workflow.nodes, nodeName }));
   return <section className="cutia-editor-panel" role="dialog" aria-modal="true" aria-label={t("Editing studio")} ref={panel} tabIndex={-1}>
     <header className="cutia-editor-header">
       <div className="cutia-editor-title"><strong>{props.node.title || t("Editing studio")}</strong><span role="status">{error ? t("Action needed") : saving ? t("Saving changes") : loaded ? t("Saved") : loadingMedia || t("Loading editor")}</span></div>

@@ -270,6 +270,15 @@ describe("Cutia editing host", () => {
     expect(patchNode).not.toHaveBeenCalled();
   });
 
+  it.each([[true, "第1镜｜油光"], [false, "General Video"]])("names its media like the canvas does (Codex=%s)", async (isCodex, name) => {
+    const fixture = editingFixture();
+    fixture.workflow.nodes.push({ ...fixture.node, node_id: "shot-1", node_type: "video", creative_role: "general_video",
+      title: "第1镜｜油光", output_asset_id: "video-1", structured_content: {} } as typeof fixture.node);
+    const { send, post } = setup(fixture, isCodex);
+    await send("ready");
+    expect(post.mock.calls[0][0]).toMatchObject({ type: "init", snapshot: { media: [{ assetId: "video-1", name }, { assetId: "bgm-1" }] } });
+  });
+
   it("reopens a failed initialization in a fresh session without saving or losing the project", async () => {
     const { send, frame, session, snapshot, patchNode } = setup();
     await send("error", { error: "BGM: Failed to fetch" });

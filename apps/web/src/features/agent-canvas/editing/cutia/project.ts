@@ -53,7 +53,7 @@ export const CUTIA_PROJECT_KEY = "cutia_editor_v1";
 interface CutiaMediaOptions {
   id?: string;
   nodes?: readonly CanvasNodeV2[];
-  translate?: Parameters<typeof canvasNodeDisplayName>[1];
+  nodeName?: (node: CanvasNodeV2) => string;
 }
 
 export function cutiaMediaFromAsset(asset: ProjectAssetSummaryV2, options: CutiaMediaOptions = {}): CutiaMedia {
@@ -61,7 +61,7 @@ export function cutiaMediaFromAsset(asset: ProjectAssetSummaryV2, options: Cutia
     ?? options.nodes?.find(candidate => candidate.output_asset_id === asset.asset_id);
   return {
     id: options.id ?? asset.asset_id, assetId: asset.asset_id, versionId: asset.version_id ?? undefined,
-    name: node ? canvasNodeDisplayName(node, options.translate) : asset.display_name, type: asset.media_type,
+    name: node ? options.nodeName?.(node) ?? canvasNodeDisplayName(node) : asset.display_name, type: asset.media_type,
     url: asset.version_id ? mediaAssetContentPath(asset) : `/api/v2/assets/${encodeURIComponent(asset.asset_id)}/content`, mimeType: asset.mime_type,
     duration: asset.duration_seconds ?? undefined,
     width: asset.width ?? undefined, height: asset.height ?? undefined,
@@ -117,13 +117,13 @@ export function savedCutiaState(node: CanvasNodeV2): CutiaSavedState | null {
 
 export function initialCutiaSnapshot(
   workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2,
-  translate?: CutiaMediaOptions["translate"],
+  nodeName?: CutiaMediaOptions["nodeName"],
 ): CutiaSnapshot {
-  const mediaOptions = { nodes: workflow.nodes, translate };
+  const mediaOptions = { nodes: workflow.nodes, nodeName };
   const state = savedCutiaState(node);
   const saved = state?.snapshot;
   if (!saved || (state.automatic === true && node.structured_content?.manifest)) {
-    return automaticCutiaSnapshot(workflow, node, translate);
+    return automaticCutiaSnapshot(workflow, node, nodeName);
   }
   const restored = {
     ...saved,
@@ -133,20 +133,20 @@ export function initialCutiaSnapshot(
     }),
   };
   if (!node.structured_content?.manifest) return restored;
-  return buildSnapshot(workflow, node, translate, restored);
+  return buildSnapshot(workflow, node, nodeName, restored);
 }
 
 export function automaticCutiaSnapshot(
-  workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2, translate?: CutiaMediaOptions["translate"],
+  workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2, nodeName?: CutiaMediaOptions["nodeName"],
 ) {
-  return buildSnapshot(workflow, node, translate);
+  return buildSnapshot(workflow, node, nodeName);
 }
 
 function buildSnapshot(
-  workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2, translate?: CutiaMediaOptions["translate"],
+  workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2, nodeName?: CutiaMediaOptions["nodeName"],
   restored?: CutiaSnapshot,
 ): CutiaSnapshot {
-  const mediaOptions = { nodes: workflow.nodes, translate };
+  const mediaOptions = { nodes: workflow.nodes, nodeName };
   if (node.structured_content?.manifest === undefined) throw new Error("This Editing node does not yet contain a composition manifest.");
   const content = normalizeEditingNodeContentV2(node.structured_content);
   const inputs = buildEditingInputs(workflow, node.node_id, content);
