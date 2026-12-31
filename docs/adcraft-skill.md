@@ -323,17 +323,28 @@ after uninstalling, run `codex plugin marketplace remove adcraft-local` or
 
 ## Verification
 
-Earlier provider-mode tests used `$adcraft` and plain `@adcraft` in real Codex
-conversations with mock media on Windows. Codex CLI 0.179.0 and the backend
-inside the Codex desktop app, 0.180.0-alpha.5.1, each loaded one server
-from an isolated installation. Drawing returned a preview and canvas link,
-saving returned a full file path, and the canvas opened in Chrome. AdCraft
-kept running after Codex ended, the next conversation used it, and the stop
-command ended it. Tests verified proxy variable forwarding and timeout
-handling. Installer checks ran in Windows PowerShell 5.1, PowerShell 7 and
-Ubuntu `sh` under WSL.
+**Codex mode.** The user's own Codex account worked on copies of a real project
+on Windows, through Codex CLI 0.179.0 and the desktop app's backend,
+0.180.0-alpha.5.1. Subagents wrote storyboards and drew product pictures from
+an uploaded screenshot. With the CLI they also drew two keyframes and redid
+shot 3, which added exactly one version, and the main agent made a 30-second
+music track. AdCraft made no outside generation request. Six-shot films,
+exports, cancelled and repeated work, disconnections and restarts were tested
+in the real page with FFmpeg test clips.
 
-Those checks covered only the static Claude Code configuration. They did
-not verify a complete Codex-made film, a real Claude Code conversation, the
-desktop app's `@` picker, macOS, starting AdCraft on Linux, a live provider
-behind a proxy or paid generation.
+None of these sessions had a video generator. **No clip and no complete film
+has been generated with Codex yet.**
+
+**Provider mode.** Real Codex conversations used `$adcraft` and plain
+`@adcraft` with mock media on Windows, with the same two Codex versions, each
+loading one server from an isolated installation. Drawing returned a preview
+and canvas link, saving returned a full file path, and the canvas opened in
+Chrome. AdCraft kept running after Codex ended, the next conversation used it,
+and the stop command ended it. Tests verified proxy variable forwarding and
+timeout handling. Installer checks ran in Windows PowerShell 5.1,
+PowerShell 7 and Ubuntu `sh` under WSL.
+
+**Not verified.** Claude Code was checked only as static configuration. A real
+Claude Code conversation, the desktop app's `@` picker, macOS, starting
+AdCraft on Linux, a live provider behind a proxy and paid generation were not
+tested.

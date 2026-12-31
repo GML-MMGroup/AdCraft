@@ -175,6 +175,10 @@ node plugins/adcraft/skills/adcraft/scripts/adcraft.mjs stop
 
 ## 验证范围
 
-此前对服务商模式的测试在 Windows 隔离配置中进行，使用连接模拟服务的真实 Codex 对话。`$adcraft` 和直接输入 `@adcraft` 都能使用。Codex CLI 0.179.0 与桌面应用自带的后端 0.180.0-alpha.5.1 各自加载了一个服务。生成后收到了图片预览和画布链接，保存后返回了完整文件路径，画布网页也在 Chrome 中自动打开。Codex 结束后 AdCraft 仍在运行，新的对话可以接着用，停止命令能将其关闭。测试还验证了代理变量传递和超时设置。安装器在 Windows PowerShell 5.1、PowerShell 7 和 WSL 的 Ubuntu `sh` 中做了检查。
+**Codex 模式。** 在 Windows 上，用户自己的 Codex 账号通过 Codex CLI 0.179.0 和桌面应用自带的后端 0.180.0-alpha.5.1，在真实项目的数据副本上工作。子代理编写了分镜脚本，并根据上传的截图画出产品图。在 CLI 中还画出了两张关键帧，重做第 3 镜后只新增了一个版本，主代理生成了 30 秒音乐。AdCraft 没有发出外部生成请求。六镜成片、导出、取消与重复提交、断线和重启在真实网页中用 FFmpeg 测试片段验证。
 
-上述测试只对 Claude Code 配置做了静态检查，未覆盖由 Codex 全程制作并交付成片、真实 Claude Code 对话、桌面应用的 `@` 选择菜单、macOS、在 Linux 上启动 AdCraft、通过代理访问真实服务商及付费生成。
+这些会话都没有视频生成工具，**因此还没有用 Codex 生成过视频片段或完整成片。**
+
+**服务商模式。** 在 Windows 上用连接模拟服务的真实 Codex 对话测试，`$adcraft` 和直接输入 `@adcraft` 都能使用。上述两个 Codex 版本都从隔离安装中加载了一个服务。生成后收到了图片预览和画布链接，保存后返回了完整文件路径，画布网页也在 Chrome 中自动打开。Codex 结束后 AdCraft 仍在运行，新的对话可以接着用，停止命令能将其关闭。测试还验证了代理变量传递和超时设置。安装器在 Windows PowerShell 5.1、PowerShell 7 和 WSL 的 Ubuntu `sh` 中做了检查。
+
+**未验证。** Claude Code 只做了静态配置检查。真实 Claude Code 对话、桌面应用的 `@` 选择菜单、macOS、在 Linux 上启动 AdCraft、通过代理访问真实服务商及付费生成均未测试。
