@@ -503,6 +503,47 @@ def test_automatic_run_waits_for_provider(settings, recorder):
             runtime.database.dispose()
 
 
+def test_automatic_run_waits_until_a_cancellation_is_done(settings, recorder, monkeypatch):
+    from app.persistence.agent_canvas_auto_run_repository import AgentCanvasAutomaticRunRepository
+
+    with TestClient(create_app(settings)) as client:
+        wf = new_project(client)
+        stopped, planned = create_node(client, wf, "image"), create_node(client, wf, "video")
+        runtime = create_agent_canvas_runtime(settings, bootstrap_model_policy=False)
+        try:
+            now = datetime.now(timezone.utc)
+            runs = runtime.runtime_repository
+            execution = runs.create_execution(
+                workflow_id=wf,
+                scope="selected_nodes",
+                node_ids=(stopped,),
+                idempotency_key="run",
+                request_fingerprint="run",
+                now=now,
+            ).execution_id
+            runs.request_cancel(execution, now=now)
+            commands = AgentCanvasAutomaticRunRepository(runtime.database, runtime.event_repository)
+            command_id = commands.enqueue(
+                workflow_id=wf, node_id=planned, source_action_id="guided-step", now=now
+            ).command_id
+            dispatcher = runtime.auto_run_dispatcher
+            cycle = dispatcher.run_once()
+            waiting = commands.get(command_id)
+            assert (cycle.retried, cycle.failed) == (1, 0), waiting.last_error
+            assert waiting.state == "pending" and waiting.attempt_count == 0
+            assert waiting.last_error.code == "execution_cancelling"
+            assert runtime.workflows.get_node(wf, planned).status == "draft"
+
+            runtime.scheduler.resume(execution)
+            monkeypatch.setattr(dispatcher, "_clock", lambda: now + timedelta(minutes=1))
+            monkeypatch.setattr(dispatcher, "_resume_execution", lambda execution_id: None)
+            assert dispatcher.run_once().submitted == 1
+            assert commands.get(command_id).execution_id != execution
+            assert recorder == []
+        finally:
+            runtime.database.dispose()
+
+
 def video_intent(wf):
     from app.schemas.agent_operation_contexts import VideoParameterIntentContextV3
 

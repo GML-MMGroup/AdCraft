@@ -23,6 +23,13 @@ class _AcceptedRun(Protocol):
 StartOrExtend = Callable[..., _AcceptedRun]
 TerminalFailurePublisher = Callable[[str, str, CanvasNodeErrorV2, str], object]
 
+# These refusals end by themselves and never use up an attempt.
+_WAITING = {
+    "upstream_inputs_not_ready",
+    "prompt_preparation_in_progress",
+    "execution_cancelling",
+}
+
 
 @dataclass(frozen=True)
 class AutoRunDispatcherCycle:
@@ -107,9 +114,7 @@ class AgentCanvasAutoRunDispatcher:
                 self._maximum_backoff,
             )
             persist_failure = (
-                self._commands.defer
-                if error.code in {"upstream_inputs_not_ready", "prompt_preparation_in_progress"}
-                else self._commands.record_failure
+                self._commands.defer if error.code in _WAITING else self._commands.record_failure
             )
             updated = persist_failure(
                 command.command_id,
@@ -149,6 +154,7 @@ def _dispatch_error(exception: Exception) -> CanvasNodeErrorV2:
             "runtime_persistence_unavailable",
             "event_store_unavailable",
             "upstream_inputs_not_ready",
+            "execution_cancelling",
         }
     else:
         code = "agent_auto_run_submission_failed"
