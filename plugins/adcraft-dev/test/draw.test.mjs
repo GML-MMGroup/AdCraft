@@ -142,12 +142,79 @@ for (const mode of ["draw", "replace", "variant"]) {
     assert.equal(posts.filter(p => p.url.includes("/nodes")).length, 1);
     assert.equal(posts.filter(p => p.url.endsWith("/runs")).length, 1);
     assert.deepEqual(first, second);
-    if (mode !== "replace") {
-      await tool(ctx, args);
-      assert.equal(posts.filter(p => p.url.endsWith("/runs")).length, 2);
+    const runs = () => posts.filter(p => p.url.endsWith("/runs")).length;
+    // A host repeats a call whose answer it lost, sometimes from a new process.
+    for (const session of [ctx.session, { project: ctx.session.project }]) {
+      if (mode === "replace") {
+        await assert.rejects(tool({ ...ctx, session }, args), { code: "node_already_working" });
+        continue;
+      }
+      const again = await tool({ ...ctx, session }, args);
+      const next = userConsent(again);
+      assert.equal(runs(), 1);
+      assert.match(again.summary, /already used for “.+” \(node_2\).*another one/);
+      assert.deepEqual(again.data.next[1], { ...again.data.next[1], tool: "adcraft_canvas",
+        arguments: { project_id: "proj_1", node_ids: ["node_2"] } });
+      assert.notEqual(next.cost_id, args.cost_id);
     }
+    if (mode === "replace") return;
+    // The user can still want another take of the same thing.
+    await tool(ctx, userConsent(await tool(ctx, args)));
+    assert.equal(runs(), 2);
   });
 }
+
+for (const [name, tool] of Object.entries({ draw, redraw })) {
+  test("two processes with one approval start one " + name, async () => {
+    const { ctx, api, posts } = setup([draft(1, "video", ready)]);
+    const input = tool === draw ? { prompt: "Waves", media: "video" } : { node_id: "node_1", instruction: "Waves" };
+    const args = userConsent(await tool(ctx, { ...input, ...instant }));
+    const { post } = api;
+    let twin;
+    api.post = async (url, options) => {
+      if (!twin && url.endsWith("/nodes")) {
+        // The other process gets its node in first, so the server refuses this one.
+        twin = tool({ ...ctx, cwd: "elsewhere", session: { project: ctx.session.project } }, args);
+        await twin;
+        throw new AdcraftError("workflow_revision_conflict", "Stale", { status: 412 });
+      }
+      return post(url, options);
+    };
+    await assert.rejects(tool(ctx, args), { code: "request_already_started" });
+    assert.equal((await twin).data.state, "working");
+    assert.deepEqual(posts.map(p => p.url.split("/").at(-1)), ["nodes", "runs"]);
+  });
+}
+
+test("a new project of one conversation is not created twice for one approval", async () => {
+  const { ctx, api } = setup();
+  const keys = [];
+  api.post = async (url, options) => {
+    if (url !== "/api/v2/projects") throw new AdcraftError("stop", "Stop here");
+    keys.push(options.idempotencyKey);
+    return { data: { project_id: "proj_1", workflow_id: "wf_1", status: "active" } };
+  };
+  const start = async (thread, prompt = "Waves", fields = {}) => {
+    const fresh = { ...ctx, session: {}, codexIdentity: thread && { sessionId: "cxs_" + keys.length, thread } };
+    const args = userConsent(await draw(fresh, { ...instant, media: "video", prompt, ...fields }));
+    await draw(fresh, args).catch(error => assert.equal(error.code, "stop"));
+  };
+  for (const args of [["a"], ["a"], ["b"], ["a", "Snow"], ["a", "Waves", { duration_seconds: 3 }], [], []]) await start(...args);
+  assert.equal(keys[0], keys[1]);
+  assert.equal(new Set(keys).size, 6);
+});
+
+test("a retry flag that changes nothing cannot buy the same picture twice", async () => {
+  const { ctx, posts, workflow } = setup([draft(1, "video"), draft(2, "video")]);
+  const args = userConsent(await run(ctx, { all_drafts: true, wait_seconds: 0 }));
+  const { all_drafts, ...approved } = args;
+  for (const input of [args, { ...args, retry_failed: true }, { ...approved, node_ids: ["node_2", "node_1"] }]) {
+    await run(ctx, input);
+    for (const node of workflow.nodes) node.status = "draft";
+  }
+  assert.equal(new Set(posts.map(p => p.idempotencyKey)).size, 1);
+  assert.deepEqual(posts.map(p => p.json.retry_failed), [false, false, false]);
+});
 
 test("different pictures at the same price are independent even while the first is pending", async () => {
   const { ctx, posts, api } = setup();
@@ -222,7 +289,7 @@ test("a legacy provider run key describes the decision, including every failed o
   keys.push(await key());
   node.revision++;
   keys.push(await key());
-  keys.push(await key(true));
+  assert.equal(await key(true), keys.at(-1), "a retry flag without a failure does not change the decision");
   for (const status of ["cancelled", "cancelled", "failed", "failed", "failed"]) {
     node.latest_attempt = { execution_id: "e" + keys.length, status };
     keys.push(await key(true));
@@ -929,7 +996,7 @@ test("a new take keeps usable pinned images in order, skipping stale, disabled a
     fromNode, pinned, { kind: "image_asset", source_asset_id: "asset_4", source_asset_version_id: "v1" },
   ]);
   posts.length = 0;
-  await redraw(ctx, { ...request, references: ["node_3"] });
+  await redraw(ctx, { ...request, instruction: "At dawn", references: ["node_3"] });
   assert.equal(posts.filter((p) => p.url.endsWith("/bindings")).length, 2);
 });
 

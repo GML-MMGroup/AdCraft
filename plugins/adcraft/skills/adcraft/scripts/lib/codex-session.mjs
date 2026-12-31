@@ -10,8 +10,8 @@ import { readSettings, writeSettings } from "./state.mjs";
 const sessions = "/api/v2/codex/sessions";
 const identities = new Set();
 
-export function createIdentity() {
-  const identity = { sessionId: "cxs_" + randomUUID(), connections: new Map(), active: true };
+export function createIdentity(thread) {
+  const identity = { sessionId: "cxs_" + randomUUID(), thread, connections: new Map(), active: true };
   identities.add(identity);
   return identity;
 }

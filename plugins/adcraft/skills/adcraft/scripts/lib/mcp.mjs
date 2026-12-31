@@ -134,7 +134,7 @@ export function serve(write) {
     if (typeof id !== "string" || !id || id.length > 256 || /[\\\s\p{Cc}]/u.test(id)) {
       return { memory: emptySession(), codexIdentity: connectionIdentity };
     }
-    const thread = threads.get(id) ?? { memory: emptySession(), codexIdentity: createIdentity() };
+    const thread = threads.get(id) ?? { memory: emptySession(), codexIdentity: createIdentity(id) };
     // A map keeps insertion order, so the first key is the conversation that was quiet for longest.
     threads.delete(id);
     threads.set(id, thread);

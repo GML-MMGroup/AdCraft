@@ -29,9 +29,16 @@ function requiredNode(workflow, id) {
   return node;
 }
 
-function confirm(tool, input, assessment, project, { note, selectionChanged, first, override = false } = {}) {
+// A host repeats a call whose answer it lost. A node with the same prompt shows that the approval was used.
+function sameRequest(workflow, media, prompt) {
+  return workflow.nodes.filter((node) => node.node_type === media && node.execution_mode !== "source_only" &&
+    node.generation_prompt?.trim() === prompt);
+}
+
+function confirm(tool, input, assessment, project, { note, selectionChanged, first, override = false, same = [] } = {}) {
   const { needsConfirmation, cost, costId } = assessment;
-  const approved = override ? input.confirm_cost === true && input.cost_id === costId : agreed(input, assessment);
+  const exact = override || same.length > 0;
+  const approved = exact ? input.confirm_cost === true && input.cost_id === costId : agreed(input, assessment);
   const changed = approved ? selectionChanged : input.cost_id !== undefined && input.cost_id !== costId;
   const sources = first?.data.next[0].arguments;
   if (!override && sources && !sources.retry_failed && !changed && approved && input.cost_id && cost.billed_by.length) {
@@ -45,15 +52,18 @@ function confirm(tool, input, assessment, project, { note, selectionChanged, fir
   if (!changed && ((!needsConfirmation && !override) || approved)) return null;
   // With only test models, ask about the video once its references are ready.
   if (first && !changed && !cost.billed_by.length && !override) return null;
-  const reason = changed ? "The plan changed since the user agreed. Ask for approval again."
-    : "Generation needs the user's approval.";
+  const reason = same.length ? `This prompt was already used for ${named(same)}. Approve again only if the user wants another one.`
+    : changed ? "The plan changed since the user agreed. Ask for approval again." : "Generation needs the user's approval.";
+  const next = [quoteStep(tool, { ...input, ...(project && { project_id: project.id }) }, costId, cost)];
+  if (same.length) next.push(showRequest(project.id, same));
   return {
     summary: `${reason} Nothing was created or started.${note ? " " + note : ""}`,
-    data: {
-      state: "needs_confirmation", ...(project && { project }), cost,
-      next: [quoteStep(tool, { ...input, ...(project && { project_id: project.id }) }, costId, cost)],
-    },
+    data: { state: "needs_confirmation", ...(project && { project }), cost, next },
   };
+}
+
+function showRequest(project_id, nodes) {
+  return { tool: "adcraft_canvas", arguments: { project_id, node_ids: nodeIds(nodes).slice(0, 32) }, why: "Check the earlier request." };
 }
 
 function providerBillingConfirmation(project, workflow, nodes, items, { wait_seconds, retry_failed }, zh) {
@@ -680,7 +690,8 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
       scope: all ? "all_drafts" : "selected_nodes",
       // Servers fingerprint array order. Keep a newly drawn row in creation order, and normalize existing selections.
       node_ids: all ? [] : prepared ? nodeIds(nodes) : nodeIds(nodes).sort(),
-      retry_failed: prepared ? nodes.some((node) => node.status === "failed") : input.retry_failed === true,
+      // A flag that changes nothing must not turn one decision into two.
+      retry_failed: prepared ? nodes.some((node) => node.status === "failed") : input.retry_failed === true && nodes.some(failedBefore),
       source_action: "canvas_run",
       // Supplying node revisions disables the server's workflow-level check, including binding changes.
       expected_node_revisions: {},
@@ -693,7 +704,8 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
         parameters: { ...model?.default_parameters, ...(parameters ?? nodeParameters(node, incoming(workflow, node.node_id))) },
       }];
     }));
-    const idempotencyKey = "skill-run-" + decisionHash([project.id, project.workflow_id, required, json, settings]);
+    const { scope, node_ids, ...terms } = json;
+    const idempotencyKey = "skill-run-" + decisionHash([project.id, project.workflow_id, required, terms, settings]);
     let data;
     try {
       ({ data } = await api.post(`${workflowPath(project)}/runs`, {
@@ -704,6 +716,8 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
         const retry = { wait_seconds: input.wait_seconds, retry_failed: json.retry_failed };
         return { response: providerBillingConfirmation(project, workflow, nodes, items, retry, zh) };
       }
+      // The same decision was already admitted with its nodes named another way.
+      if (error.code === "idempotency_conflict") return { ...outcome, skipped, ids: [] };
       if (error.code !== "node_executor_changed") throw error;
       return { response: stoppedRun(project, await projectState(ctx, project), selected, zh, true) };
     }
@@ -873,6 +887,14 @@ async function author(ctx, project, plan, previous, attempt) {
         ifMatch: etag, signal: ctx.signal,
       });
       return data.node;
+    }
+    // Another process can have used the same approval in the meantime.
+    const known = plan.same && new Set([...plan.same, ...nodeIds(previous)]);
+    const started = known ? sameRequest(workflow, model.output_type, prompt).filter((node) => !known.has(node.node_id)) : [];
+    if (started.length) {
+      throw new AdcraftError("request_already_started", `This prompt was already used for ${named(started)}. Nothing else was started.`, {
+        details: { next: [showRequest(project.id, started)] },
+      });
     }
     const json = {
       node_type: plan.media ?? model.output_type,
@@ -1078,14 +1100,27 @@ export const draw = oneEdit(async (ctx, input) => {
   const typed = await inspect(ctx, project, paths);
   const { parameters, warnings } = checked(model, input, typed);
   checkNewBindings(typed, []);
-  const confirmation = confirm("adcraft_draw", input, assessCost([{ model, count, parameters }]), project);
+  const workflow = project && (await loadWorkflow(await ctx.getApi(), project.workflow_id)).workflow;
+  const { assessment, same } = newRequest(workflow, { model, count, parameters }, prompt);
+  const confirmation = confirm("adcraft_draw", input, assessment, project, { same });
   if (confirmation) return confirmation;
-  project ??= (await newProject(ctx, { name: title, open: false })).data.project;
+  const { thread } = ctx.codexIdentity ?? {};
+  // One conversation gets the same new project again if it repeats an approved call.
+  const request_key = same && thread ? "skill-draw-" + decisionHash([thread, title, prompt, model.model_id, count, parameters]) : undefined;
+  project ??= (await newProject(ctx, { name: title, open: false, request_key })).data.project;
   const refs = paths.every(isId) ? typed : await resolveReferences(ctx, project, paths);
   checked(model, parameters, refs);
   checkNewBindings(refs, []);
-  return generate(ctx, input, project, { prompt, title, model, count, parameters, refs, warnings }, start);
+  return generate(ctx, input, project, { prompt, title, model, count, parameters, refs, same: same && nodeIds(same), warnings }, start);
 });
+
+/** The cost of new nodes and, if the user has to approve it, the nodes that already have this request. */
+function newRequest(workflow, item, prompt) {
+  const assessment = assessCost([item]);
+  if (!assessment.needsConfirmation) return { assessment };
+  const same = workflow ? sameRequest(workflow, item.model.output_type, prompt) : [];
+  return { same, assessment: same.length ? assessCost([item], nodeIds(same)) : assessment };
+}
 
 export const redraw = oneEdit(async (ctx, input) => {
   const start = Date.now();
@@ -1169,10 +1204,11 @@ export const redraw = oneEdit(async (ctx, input) => {
   const note = newTake
     ? `This is a new take from the same prompt without editing the original ${source}, so details can differ.`
     : "";
-  const items = [{ model, parameters }];
-  const assessment = replace ? await runCost(ctx, workflow, [node], items, null, [prompt, parameters, requested], state)
-    : assessCost(items);
-  const confirmation = confirm("adcraft_redraw", request, assessment, project, { note, first, override });
+  const wording = newTake ? `${previousPrompt}\n\n${prompt}` : prompt;
+  const { assessment, same } = replace
+    ? { assessment: await runCost(ctx, workflow, [node], [{ model, parameters }], null, [prompt, parameters, requested], state) }
+    : newRequest(workflow, { model, parameters }, wording);
+  const confirmation = confirm("adcraft_redraw", request, assessment, project, { note, first, override, same });
   if (confirmation) return confirmation;
   if (first) return first;
 
@@ -1181,7 +1217,7 @@ export const redraw = oneEdit(async (ctx, input) => {
   checked(model, parameters, [...existing, ...refs]);
   checkNewBindings(refs, workflow.bindings, replace?.node_id);
   const result = await generate(ctx, input, project, {
-    prompt: newTake ? `${previousPrompt}\n\n${prompt}` : prompt,
+    prompt: wording, same: same && nodeIds(same),
     title: input.title?.trim(), originalTitle: node.title, model, count: 1, parameters, refs, replace, override,
     warnings: checkedInput.warnings,
   }, start);

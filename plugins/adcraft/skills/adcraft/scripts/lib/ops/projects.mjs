@@ -190,7 +190,7 @@ async function activateStyle(ctx, api, created, style) {
   });
 }
 
-export async function newProject(ctx, { name, description = "", style_id, open = true }) {
+export async function newProject(ctx, { name, description = "", style_id, open = true, request_key }) {
   const api = await ctx.getApi();
   const style = style_id == null ? null : await findStyle(ctx, api, style_id);
   const { data: created } = await api.post("/api/v2/projects", {
@@ -200,7 +200,7 @@ export async function newProject(ctx, { name, description = "", style_id, open =
       mode: "creation",
       ...(style && { video_skill_id: style.skill_id, video_skill_version: style.version }),
     },
-    idempotencyKey: newIdempotencyKey("project"),
+    idempotencyKey: request_key ?? newIdempotencyKey("project"),
     signal: ctx.signal,
   });
   const project = await remember(ctx, api, await refFromRecord(ctx, { ...created, name }));
