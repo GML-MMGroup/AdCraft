@@ -77,6 +77,31 @@ describe("Cutia editing host", () => {
     expect(screen.getByRole("button", { name: zh ? "添加到画布" : "Add to Canvas" })).toHaveProperty("disabled", true);
   });
 
+  it.each(["now", "in an earlier version"])("knows its export again after the server sorted the saved fields, made %s", async made => {
+    // The server stores JSON with sorted keys.
+    const stored = <T,>(value: T): T => (Array.isArray(value) ? value.map(stored) : value && typeof value === "object"
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stored(value[key as keyof T])])) : value) as T;
+    const fixture = editingFixture();
+    const cut = structuredClone(fixture.snapshot);
+    cut.project.scenes[0].tracks[0].elements.pop();
+    const { scenes, currentSceneId, settings } = cut.project;
+    const key = made === "now" ? snapshotKey(cut) : JSON.stringify({
+      scenes: scenes.map(({ id, tracks }) => ({ id, tracks })), currentSceneId, settings,
+      media: cut.media.map(({ id, assetId, versionId }) => ({ id, assetId, versionId })),
+    });
+    fixture.node.parameters[CUTIA_PROJECT_KEY] = stored(JSON.parse(JSON.stringify({
+      snapshot: cut, automatic: false, export: { assetId: "video-1", filename: "Hand.mp4", snapshotKey: key },
+    })));
+    const { send, snapshot } = setup(fixture, true);
+    await send("loaded");
+    expect(screen.queryByText("Changes not exported")).toBeNull();
+    expect(screen.getByRole("button", { name: "Add to Canvas" })).toHaveProperty("disabled", false);
+    await send("snapshot", { snapshot: cut });
+    expect(screen.queryByText("Changes not exported")).toBeNull();
+    await send("snapshot", { snapshot });
+    expect(screen.getByText("Changes not exported")).toBeTruthy();
+  });
+
   it("keeps the same edit and iframe on a failed restore, and lets the user try again", async () => {
     const fixture = editingFixture();
     fixture.node.parameters[CUTIA_PROJECT_KEY] = { snapshot: fixture.snapshot };

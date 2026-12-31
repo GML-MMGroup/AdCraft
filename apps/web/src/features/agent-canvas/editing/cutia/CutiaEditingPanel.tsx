@@ -10,7 +10,7 @@ import { canvasNodeDisplayName } from "../../canvas/canvasNodeDisplayName.ts";
 import { useCodexCanvas } from "../../codex/context.ts";
 import { AGENT_CANVAS_NODE_LABELS } from "../../model/nodeDefaults.ts";
 import { ExecutionDialog } from "../../settings/ExecutionDialog.tsx";
-import { CUTIA_PROJECT_KEY, automaticCutiaSnapshot, cutiaMediaFromAsset, initialCutiaSnapshot, legacyMigrationNotes, isCutiaSnapshot, savedCutiaState, snapshotKey, type CutiaSavedState, type CutiaSnapshot } from "./project.ts";
+import { CUTIA_PROJECT_KEY, automaticCutiaSnapshot, cutiaMediaFromAsset, initialCutiaSnapshot, legacyMigrationNotes, isCutiaSnapshot, savedCutiaState, savedSnapshotKey, snapshotKey, type CutiaSavedState, type CutiaSnapshot } from "./project.ts";
 import { CUTIA_CHANNEL, isCutiaMessage } from "./protocol.ts";
 import { CutiaSaveQueue } from "./saveQueue.ts";
 import "./cutia-editor.css";
@@ -68,7 +68,7 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
           }
         }
       }
-      let rendered = saved?.export;
+      let rendered = saved?.export && { ...saved.export, snapshotKey: savedSnapshotKey(saved.export.snapshotKey) };
       // Old exports predate versioned fingerprints. Upgrade only when the old
       // fingerprint still matches the user's unmodified saved timeline.
       if (saved && !saved.snapshot.manifest?.timing && !saved.snapshot.media.some(item => item.versionId)

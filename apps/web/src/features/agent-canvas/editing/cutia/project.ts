@@ -70,6 +70,12 @@ export function cutiaMediaFromAsset(asset: ProjectAssetSummaryV2, options: Cutia
   };
 }
 
+// The server returns a saved project with sorted fields, so their order must not count as a change.
+function sortFields(_name: string, value: unknown) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1));
+}
+
 export function snapshotKey(snapshot: CutiaSnapshot): string {
   // Metadata timestamps and viewport movements do not invalidate a rendered film.
   return JSON.stringify({
@@ -77,7 +83,13 @@ export function snapshotKey(snapshot: CutiaSnapshot): string {
     currentSceneId: snapshot.project.currentSceneId,
     settings: snapshot.project.settings,
     media: snapshot.media.map(({ id, assetId, versionId }) => ({ id, assetId, versionId })),
-  });
+  }, sortFields);
+}
+
+/** Exports saved by earlier versions have the fields in the order in which the editor made them. */
+export function savedSnapshotKey(key: string): string {
+  try { return JSON.stringify(JSON.parse(key), sortFields); }
+  catch { return key; }
 }
 
 export function isCutiaSnapshot(value: unknown): value is CutiaSnapshot {
