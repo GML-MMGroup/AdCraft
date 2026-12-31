@@ -1,9 +1,12 @@
 """Offline helpers shared by the canvas boundary integration tests."""
 
 from contextvars import ContextVar
+from functools import cache
 import os
+from pathlib import Path
 import socket
 import subprocess
+from tempfile import TemporaryDirectory
 
 
 def block_sockets(monkeypatch):
@@ -51,6 +54,12 @@ def small_video(path):
         timeout=25,
     )
     return path.read_bytes()
+
+
+@cache
+def sample_video():
+    with TemporaryDirectory() as folder:
+        return small_video(Path(folder) / "sample.mp4")
 
 
 def set_executor(client, workflow_id, executor="codex"):

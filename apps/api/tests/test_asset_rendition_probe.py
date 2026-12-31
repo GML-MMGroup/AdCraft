@@ -5,7 +5,6 @@ import subprocess
 
 import pytest
 
-from app.services.agent_canvas_assets import deterministic_media_facts_probe
 from app.services.agent_canvas_film_sources import _audible, _probe_cached
 from app.services.v2_asset_renditions import V2AssetRenditionService
 from app.services.v2_final_composition_renderer import V2MediaProbe
@@ -41,7 +40,7 @@ def test_publication_film_and_renditions_use_bounded_local_inputs(
         return run(command, **options)
 
     monkeypatch.setattr(subprocess, "run", record)
-    assert deterministic_media_facts_probe(image, "image").width == 64
+    assert V2MediaProbe(ffprobe_path=ffprobe)(image, "image").width == 64
     assert _probe_cached(ffprobe, video, "video").has_audio
     assert _audible(ffmpeg, video, 0.1, 0.8)
     renditions = V2AssetRenditionService(tmp_path, ffmpeg_path=ffmpeg)

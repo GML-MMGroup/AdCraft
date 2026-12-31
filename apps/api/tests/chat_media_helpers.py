@@ -13,6 +13,7 @@ from app.schemas.agent_canvas import CanvasNodeV2, ProjectCreateRequestV2
 from app.schemas.agent_canvas_capabilities import TurnIntentDecisionV2
 from app.schemas.v2_agent_conversations import WorkflowConversationReply
 from app.services.persistence_bootstrap import PersistenceBootstrapService
+from codex_boundary_support import sample_video
 
 
 @pytest.fixture
@@ -70,7 +71,7 @@ def add_output(
             workflow_id,
             filename=f"sample.{ext}",
             mime_type=f"{kind}/{ext}",
-            content=f"offline-{kind}{suffix}".encode(),
+            content=sample_video() if kind == "video" else f"offline-{kind}{suffix}".encode(),
             title="sample",
             media_type=kind,
             idempotency_key=f"output-{kind}{suffix}",

@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from codex_boundary_support import sample_video
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -44,10 +45,11 @@ def canvas(installation, request):
 
 def upload(client, path, media_type):
     suffix = {"image": "png", "video": "mp4", "audio": "wav"}[media_type]
+    content = sample_video() if media_type == "video" else b"local reference"
     uploaded = client.post(
         f"{path}/assets/upload",
         headers={"Idempotency-Key": f"upload-{media_type}"},
-        files={"file": (f"reference.{suffix}", b"local reference", f"{media_type}/{suffix}")},
+        files={"file": (f"reference.{suffix}", content, f"{media_type}/{suffix}")},
         data={"metadata": json.dumps({"media_type": media_type, "title": "Reference"})},
     )
     assert uploaded.status_code == 201, uploaded.json()
