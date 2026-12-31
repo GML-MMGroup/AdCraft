@@ -17,10 +17,8 @@ from network import install
 
 def check_entry(path):
     info = path.lstat()
-    if (
-        stat.S_ISLNK(info.st_mode)
-        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-    ):
+    # Junctions have the name surrogate bit, folders synchronized by OneDrive do not.
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) & 0x20000000:
         raise ValueError("Refusing a link or junction in the data source")
     if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
         raise ValueError("Expected a regular file or directory in the data source")

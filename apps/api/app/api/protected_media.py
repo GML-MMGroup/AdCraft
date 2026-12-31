@@ -2,11 +2,12 @@
 
 from os import stat_result
 from pathlib import Path, PureWindowsPath
-import stat
 
 from starlette._utils import get_route_path
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
+
+from app.core.links import is_link
 
 _PUBLISHED = (
     "assets/",
@@ -60,9 +61,7 @@ class ProtectedMediaFiles(StaticFiles):
             for part in path.split("/"):
                 candidate /= part
                 entry = candidate.lstat()
-                if stat.S_ISLNK(entry.st_mode) or (
-                    getattr(entry, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                ):
+                if is_link(entry):
                     return "", None
             canonical = candidate.resolve(strict=True)
             if tuple(p.casefold() for p in canonical.relative_to(root).parts) != parts:

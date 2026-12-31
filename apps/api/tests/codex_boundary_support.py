@@ -32,6 +32,16 @@ def block_sockets(monkeypatch):
     monkeypatch.setattr(socket, "create_connection", blocked)
 
 
+def make_link(link, target):
+    if os.name == "nt":
+        # Unlike a symbolic link, a junction needs no privileges on Windows.
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 def small_video(path):
     """A real clip: an installation may measure what the user uploads."""
     subprocess.run(

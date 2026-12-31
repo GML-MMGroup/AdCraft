@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from filelock import FileLock
 
+from app.core.links import owned_path
 from app.services.v2_storage_adapter import StorageAdapter
 
 MEDIA_SUFFIX = {
@@ -28,10 +29,7 @@ def handoff_path(data_dir: Path, workflow_id: str, task_id: str) -> Path:
         r"cxt_[a-f0-9]{32}", task_id
     ):
         raise ValueError("Invalid Codex handoff identity.")
-    path = data_dir.resolve() / "v2" / "runs" / workflow_id / "codex" / task_id
-    if path.resolve() != path:
-        raise ValueError("Codex handoffs cannot follow links.")
-    return path
+    return owned_path(data_dir, "v2", "runs", workflow_id, "codex", task_id)
 
 
 @contextmanager
@@ -51,9 +49,7 @@ def staging_lock(temporary: Path) -> Iterator[None]:
 @contextmanager
 def temporary_handoff(data_dir: Path, task_id: str) -> Iterator[Path]:
     # Project deletion owns the workflow directory, even during a slow upload.
-    folder = data_dir.resolve() / "v2" / "runs" / "codex"
-    if folder.resolve() != folder:
-        raise ValueError("Codex staging cannot follow links.")
+    folder = owned_path(data_dir, "v2", "runs", "codex")
     folder.mkdir(parents=True, exist_ok=True)
     temporary = folder / f"{task_id}.{uuid4().hex}.tmp"
     with staging_lock(temporary):

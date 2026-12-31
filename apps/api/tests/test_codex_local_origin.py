@@ -1,12 +1,15 @@
 """Browser access and public media are checked before the request body is read."""
 
+from pathlib import Path
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 import pytest
 from starlette.responses import StreamingResponse
 
 from app.core.config import Settings
 from app.main import create_app
-from codex_boundary_support import block_sockets
+from codex_boundary_support import block_sockets, make_link
 
 
 @pytest.fixture
@@ -159,18 +162,31 @@ def test_private_paths_and_dot_tricks_are_not_public_media(site):
         assert client.get("/media/" + path).status_code == 404, path
 
 
-def test_media_rejects_reparse_points(site, monkeypatch):
-    from pathlib import Path
-    from types import SimpleNamespace
-
+def test_media_does_not_follow_links(site, tmp_path):
     client, root = site
-    _publish(root, "assets/originals/linked/result.png")
+    _publish(tmp_path, "private/result.png")
+    _publish(root, "assets/originals/own/result.png")
+    make_link(root / "assets/originals/linked", tmp_path / "private")
+    assert (root / "assets/originals/linked/result.png").read_bytes() == b"sample"
+    assert client.get("/media/assets/originals/linked/result.png").status_code == 404
+    assert client.get("/media/assets/originals/own/result.png").content == b"sample"
+
+
+def test_media_in_a_synchronized_folder_is_served(site, monkeypatch):
+    client, root = site
+    _publish(root, "assets/originals/demo/result.png")
     lstat = Path.lstat
 
-    def linked(path):
-        if path.name == "linked":
-            return SimpleNamespace(st_mode=0, st_file_attributes=0x400)
-        return lstat(path)
+    def synchronized(path):
+        entry = lstat(path)
+        # OneDrive marks every folder and file with a reparse point of its own.
+        return SimpleNamespace(
+            st_mode=entry.st_mode,
+            st_size=entry.st_size,
+            st_mtime=entry.st_mtime,
+            st_file_attributes=0x400,
+            st_reparse_tag=0x9000001A,
+        )
 
-    monkeypatch.setattr(Path, "lstat", linked)
-    assert client.get("/media/assets/originals/linked/result.png").status_code == 404
+    monkeypatch.setattr(Path, "lstat", synchronized)
+    assert client.get("/media/assets/originals/demo/result.png").content == b"sample"
