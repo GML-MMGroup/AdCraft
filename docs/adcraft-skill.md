@@ -298,6 +298,10 @@ after uninstalling, run `codex plugin marketplace remove adcraft-local` or
 - **AdCraft needs updating** — The local app lacks the Codex task interface.
   Update AdCraft and refresh the plugin before retrying takeover. Existing
   provider features still work.
+- **A film exported before the update says "Preview, unfinished"** — Projects
+  that use Codex check which clip versions went into an export. Exports made
+  before the update have no such record. The old file still plays. Export the
+  film again to mark it as finished. Rendering is local and free.
 - **Missing provider model, poor result or placeholder** — The assistant should
   report the actual result. Ask to open **API Space** to check the model
   or request another AdCraft attempt. A retry may cost money.
