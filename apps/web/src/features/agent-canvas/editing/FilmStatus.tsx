@@ -9,7 +9,8 @@ import { filmProblems, isFinalFilm } from "./filmMessages.ts";
 import { FilmChecksContext } from "./useFilmChecks.ts";
 import "./film-status.css";
 
-export function FilmExportLabel({ node, exportAssetId, exportVersionId, editingExport, stale }: {
+export function FilmExportLabel({ node, exportAssetId, exportVersionId, editingExport, stale, handCut }: {
+  handCut?: boolean;
   node: CanvasNodeV2;
   exportAssetId?: string;
   exportVersionId?: string | null;
@@ -32,10 +33,11 @@ export function FilmExportLabel({ node, exportAssetId, exportVersionId, editingE
     ?? (typeof pinned === "string" ? pinned : source?.versionId);
   const matchesSource = !source || (source.editingNodeId === film?.editing_node_id
     && (!source.assetId || source.assetId === assetId) && (!source.versionId || source.versionId === versionId));
-  const final = !stale && film && matchesSource && (exportAssetId || (assetId && versionId))
+  const manual = handCut ?? (assetId && film?.hand_cut?.export_asset_id === assetId);
+  const final = !manual && !stale && film && matchesSource && (exportAssetId || (assetId && versionId))
     && isFinalFilm(film, assetId, versionId);
   return <span className="film-export-label" data-final={Boolean(final)}>
-    {t(final ? "Finished film" : "Preview, unfinished")}
+    {t(manual ? "Hand-made cut, not checked" : final ? "Finished film" : "Preview, unfinished")}
   </span>;
 }
 
@@ -70,8 +72,8 @@ export function FilmStatus({ node, onOpen }: { node: CanvasNodeV2; onOpen?: () =
     <section className="film-status nodrag nopan nowheel" aria-label={t("Film check")}>
       <header>
         <strong role="status">{t(film?.exporting ? "Exporting" : film?.state === "ready_to_export" ? "Ready to export" : "Film check")}</strong>
-        {film?.export && !film.exporting && <span className="film-export-label" data-final={isFinalFilm(film)}>
-          {t(isFinalFilm(film) ? "Finished film" : "Preview, unfinished")}
+        {(film?.hand_cut || film?.export) && !film.exporting && <span className="film-export-label" data-final={isFinalFilm(film)}>
+          {t(film.hand_cut ? "Hand-made cut, not checked" : isFinalFilm(film) ? "Finished film" : "Preview, unfinished")}
         </span>}
       </header>
       <div role="status" className="film-status__issues">

@@ -43,6 +43,25 @@ function makeVideoAsset(
 afterEach(() => cleanup());
 
 describe("AgentCanvasVideoPreviewDialog", () => {
+  it.each([
+    ["zh-CN", "视频预览", "视频预览 播放器"],
+    ["en-US", "Video preview", "Video preview player"],
+  ] as const)("never exposes an old node identifier in the %s dialog or player", (locale, heading, label) => {
+    const id = `node_${"a".repeat(32)}`;
+    const asset = { ...makeVideoAsset(), display_name: id, source_node_id: id };
+    render(<LocaleProvider initialLocale={locale}>
+      <AgentCanvasVideoPreviewDialog asset={asset} title={id} onClose={vi.fn()} />
+    </LocaleProvider>);
+    expect(screen.getByRole("dialog", { name: heading })).toBeTruthy();
+    expect(screen.getByLabelText(label).tagName).toBe("VIDEO");
+  });
+
+  it("uses a human-readable asset name when the preview only has an internal title", () => {
+    const asset = makeVideoAsset();
+    render(<AgentCanvasVideoPreviewDialog asset={asset} title={asset.source_node_id!} onClose={vi.fn()} />);
+    expect(screen.getByLabelText("Campaign cut player")).toBeTruthy();
+  });
+
   it("uses Chinese for preview controls while preserving the video title", () => {
     render(
       <LocaleProvider initialLocale="zh-CN">

@@ -101,6 +101,8 @@ export type AudioElement = UploadAudioElement | LibraryAudioElement;
 
 interface BaseTimelineElement {
 	id: string;
+	referenceId?: string;
+	manualTrim?: true;
 	name: string;
 	duration: number;
 	startTime: number;

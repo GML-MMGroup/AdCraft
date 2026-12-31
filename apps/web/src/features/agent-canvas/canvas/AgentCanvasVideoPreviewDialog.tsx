@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { CloseIcon } from "../../../icons.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import type { ProjectAssetSummaryV2 } from "../../../types-v2.ts";
+import { projectAssetName } from "../assets/assetSelection.ts";
 import {
   fitVideoDimensionsWithinStage,
   type StageDimensions,
@@ -45,10 +46,11 @@ function orientationFor({ width, height }: VideoDimensions) {
 
 export function AgentCanvasVideoPreviewDialog({
   asset,
-  title,
+  title: suppliedTitle,
   onClose,
 }: AgentCanvasVideoPreviewDialogProps) {
   const t = useTranslation();
+  const title = projectAssetName(asset, suppliedTitle) ?? projectAssetName(asset) ?? t("Video preview");
   const titleId = useId();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);

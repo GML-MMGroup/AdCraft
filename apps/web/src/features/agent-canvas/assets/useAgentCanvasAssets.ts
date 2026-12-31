@@ -13,7 +13,9 @@ import type {
   AgentAssetMediaFilter,
   AgentAssetScope,
 } from "./assetSelection.ts";
-import { toProjectAssetBrowserItem } from "./assetSelection.ts";
+import { projectAssetName, toProjectAssetBrowserItem } from "./assetSelection.ts";
+import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
 
 type LibraryRecord = Record<string, unknown>;
 
@@ -250,15 +252,17 @@ export function useAgentCanvasAssets({
     await uploadFilesWithReceipts(files, options)
   ).map((response) => response.asset), [uploadFilesWithReceipts]);
 
+  const t = useTranslation();
   const items = useMemo(() => {
     const normalizedSearch = search.trim().toLocaleLowerCase();
-    return allItems.filter((item) => {
+    return allItems.map(item => item.projectAsset && !projectAssetName(item.projectAsset)
+      ? { ...item, displayName: t(AGENT_CANVAS_NODE_LABELS[item.mediaType]) } : item).filter((item) => {
       if (mediaType !== "all" && item.mediaType !== mediaType) return false;
       if (!normalizedSearch) return true;
       return [item.displayName, item.assetId, ...item.tags]
         .some((value) => value.toLocaleLowerCase().includes(normalizedSearch));
     });
-  }, [allItems, mediaType, search]);
+  }, [allItems, mediaType, search, t]);
 
   return {
     items,

@@ -69,7 +69,7 @@ import type {
   AgentAssetReferenceSelection,
   AgentAssetSourceNodeSelection,
 } from "./assets/AgentAssetBrowser.tsx";
-import { toImageBindingSource } from "./assets/assetSelection.ts";
+import { projectAssetName, toImageBindingSource } from "./assets/assetSelection.ts";
 import { useCanvasMediaUpload } from "./assets/useCanvasMediaUpload.ts";
 import {
   AgentCanvasNodeRenderer,
@@ -821,7 +821,7 @@ export function AgentCanvasPage() {
     const node = workflowNodesRef.current.find((candidate) => candidate.node_id === nodeId);
     setVideoPreview({
       asset,
-      title: asset.display_name || node?.title || "Video preview",
+      title: projectAssetName(asset) ?? node?.title ?? "",
     });
   }, []);
 

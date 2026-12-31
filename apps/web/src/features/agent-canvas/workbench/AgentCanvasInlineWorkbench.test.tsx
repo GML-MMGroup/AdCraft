@@ -362,6 +362,186 @@ describe("AgentCanvasInlineWorkbench", () => {
     }
   });
 
+  describe("a paid run belongs to the work shown in its question", () => {
+    function paidWorkbench(initial = makeNode("video"), workflow = makeReferenceWorkflow(initial)) {
+      const onRun = vi.fn().mockResolvedValue(undefined);
+      const patchNode = vi.fn().mockResolvedValue(undefined);
+      const props = {
+        workflow, node: initial, patchNode, onRun, onClose: vi.fn(), providerDefaultModelRef: "first",
+        providerModels: [audioVideoModel], onSaveImageToLibrary: vi.fn(), onDelete: vi.fn(), onOpenEditing: vi.fn(),
+      };
+      const renderPaid = (overrides = {}, codex = false) => (
+        <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, usesCodex: () => codex }}>
+          <AgentCanvasInlineWorkbench {...props} {...overrides} />
+        </CodexCanvasContext.Provider>
+      );
+      const view = render(renderPaid());
+      const ask = () => fireEvent.click(screen.getByRole("button", { name: /^(Run|Retry|Regenerate) .* node$/ }));
+      const approve = () => screen.getByRole("button", { name: "Allow provider charges" });
+      function expectExpired() {
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(screen.getByText(/changed.*Nothing started/)).toBeTruthy();
+        expect(onRun).not.toHaveBeenCalled();
+      }
+      return { ask, approve, expectExpired, patchNode, onRun, workflow,
+        rerender: (overrides = {}, codex = false) => view.rerender(renderPaid(overrides, codex)) };
+    }
+
+    it.each(["draft", "failed", "ready"] as const)("closes on a new revision of a %s video and asks again", async status => {
+      const node = { ...makeNode("video", status), parameters: { duration_seconds: 5 } };
+      const panel = paidWorkbench(node);
+      panel.ask();
+      const oldAnswer = panel.approve();
+      const next = { ...node, revision: 2, parameters: { duration_seconds: 10 } };
+      panel.rerender({ node: next, workflow: makeReferenceWorkflow(next) });
+      fireEvent.click(oldAnswer);
+      panel.expectExpired();
+      expect(panel.patchNode).not.toHaveBeenCalled();
+      panel.ask();
+      fireEvent.click(panel.approve());
+      await waitFor(() => expect(panel.onRun).toHaveBeenCalledOnce());
+      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 2 }), "provider", true);
+    });
+
+    it.each(["image", "script", "text", "audio"] as const)("closes on a distant prompt edit in a %s node", type => {
+      const node = { ...makeNode(type), generation_prompt: "A".repeat(400) + " morning" };
+      const panel = paidWorkbench(node);
+      panel.ask();
+      panel.approve();
+      panel.rerender({ node: { ...node, generation_prompt: "A".repeat(400) + " evening", revision: 2 } });
+      panel.expectExpired();
+    });
+
+    it.each(["binding", "version", "asset", "text", "model", "executor", "draft", "revision"] as const)(
+      "withdraws the question on a %s change even without a new workflow revision", change => {
+        const node = makeNode("video");
+        const panel = paidWorkbench(node, change === "text" ? makeTextReferenceWorkflow(node) : makeReferenceWorkflow(node));
+        panel.ask();
+        panel.approve();
+        const workflow = structuredClone(panel.workflow);
+        if (change === "binding") workflow.bindings[0].enabled = false;
+        if (change === "version") workflow.nodes[0].output_asset_version_id = "replacement";
+        if (change === "asset") workflow.assets[0].version_id = "replacement";
+        if (change === "text") workflow.nodes[0].structured_content.content = "Different world";
+        if (change === "draft") fireEvent.change(screen.getByLabelText("Generation prompt"), { target: { value: "Local edit" } });
+        else if (change === "model") panel.rerender({ providerDefaultModelRef: "second" });
+        else if (change === "revision") panel.rerender({ node: { ...node, revision: 2 } });
+        else panel.rerender({ workflow }, change === "executor");
+        panel.expectExpired();
+        expect(panel.patchNode).not.toHaveBeenCalled();
+        panel.rerender();
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+
+    it("does not revive an open question after an older workflow arrives and is replaced", () => {
+      const node = { ...makeNode("video"), revision: 3 };
+      const panel = paidWorkbench(node);
+      panel.ask();
+      panel.approve();
+      const older = { ...node, revision: 2 };
+      panel.rerender({ node: older, workflow: makeReferenceWorkflow(older) });
+      panel.rerender();
+      panel.expectExpired();
+    });
+
+    it("withdraws approval if an unresolved binding switches to another input", () => {
+      const node = makeNode("image");
+      const workflow = makeReferenceWorkflow(node);
+      workflow.nodes = [node];
+      const panel = paidWorkbench(node, workflow);
+      panel.ask();
+      panel.approve();
+      const next = structuredClone(workflow);
+      next.bindings[0].source = { kind: "node_output", source_node_id: "new-source" };
+      panel.rerender({ workflow: next });
+      panel.expectExpired();
+    });
+
+    it("checks pinned asset versions while ignoring other nodes and unselected versions", async () => {
+      const node = makeNode("video");
+      const workflow = makeReferenceWorkflow(node);
+      workflow.bindings[0].source = { kind: "image_asset", source_asset_id: "source-image-asset", source_asset_version_id: "pinned" };
+      const panel = paidWorkbench(node, workflow);
+      panel.ask();
+      const newer = structuredClone(workflow);
+      newer.revision++;
+      newer.nodes[0].revision++;
+      newer.assets[0].version_id = "other";
+      panel.rerender({ workflow: newer });
+      panel.approve();
+      const replaced = structuredClone(newer);
+      replaced.bindings[0].source = { ...workflow.bindings[0].source, source_asset_version_id: "replacement" };
+      panel.rerender({ workflow: replaced });
+      panel.expectExpired();
+      panel.ask();
+      fireEvent.click(panel.approve());
+      await waitFor(() => expect(panel.onRun).toHaveBeenCalledOnce());
+      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 1 }), "provider", true);
+    });
+
+    it("finishes saving a local prompt before asking and runs that acknowledged revision without another patch", async () => {
+      const node = makeNode("image");
+      const panel = paidWorkbench(node);
+      const saved = { ...node, revision: 2, generation_prompt: "New prompt" };
+      const pending = Promise.withResolvers<void>();
+      panel.patchNode.mockImplementation(async (_id, _patch, options) => {
+        await pending.promise;
+        options.onSaved(saved);
+      });
+      fireEvent.change(screen.getByLabelText("Generation prompt"), { target: { value: saved.generation_prompt } });
+      panel.ask();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await act(async () => { pending.resolve(); });
+      panel.rerender({ node: saved, workflow: makeReferenceWorkflow(saved) });
+      fireEvent.click(panel.approve());
+      await waitFor(() => expect(panel.onRun).toHaveBeenCalledOnce());
+      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 2, generation_prompt: "New prompt" }), "provider", true);
+      expect(panel.patchNode).toHaveBeenCalledOnce();
+    });
+
+    it("consumes each answer once, including when another question for the same node opens", async () => {
+      const node = makeNode("image");
+      const onRun = vi.fn();
+      const { result } = renderHook(() => useNodeWorkbenchDraft({
+        node, workflow: makeWorkflow(node), onRun, patchNode: vi.fn(), onSaveImageToLibrary: vi.fn(),
+      }), { wrapper: ({ children }) => (
+        <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>{children}</CodexCanvasContext.Provider>
+      ) });
+      await act(async () => result.current.run());
+      const dismissed = result.current.confirmRun;
+      act(() => result.current.cancelRunConfirmation());
+      await act(async () => result.current.run());
+      const answer = result.current.confirmRun;
+      await act(async () => dismissed());
+      expect(onRun).not.toHaveBeenCalled();
+      await act(async () => answer());
+      await act(async () => answer());
+      expect(onRun).toHaveBeenCalledOnce();
+      expect(onRun.mock.calls[0][0]).not.toBe(node);
+    });
+
+    it.each(["parameter", "model", "prompt"] as const)("cannot reuse an earlier answer after a local %s edit", async field => {
+      const node = makeNode("video");
+      const onRun = vi.fn();
+      const { result } = renderHook(() => useNodeWorkbenchDraft({
+        node, workflow: makeWorkflow(node), onRun, patchNode: vi.fn(), onSaveImageToLibrary: vi.fn(),
+      }), { wrapper: ({ children }) => (
+        <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true }}>{children}</CodexCanvasContext.Provider>
+      ) });
+      await act(async () => { await result.current.run(); });
+      const answer = result.current.confirmRun;
+      act(() => {
+        if (field === "parameter") result.current.setParameters({ duration_seconds: 12 });
+        if (field === "model") result.current.setModelSelection("explicit", "other");
+        if (field === "prompt") result.current.setPrompt("Another ending");
+        answer();
+      });
+      await act(async () => answer());
+      expect(onRun).not.toHaveBeenCalled();
+      expect(result.current.confirmingRun).toBe(false);
+    });
+  });
+
   it("keeps the clicked executor when the node changes to paid while saving", async () => {
     const node = makeNode("image");
     const onRun = vi.fn().mockResolvedValue(undefined);

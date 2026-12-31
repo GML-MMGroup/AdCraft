@@ -43,6 +43,7 @@ export interface CutiaSnapshot {
 }
 
 export interface CutiaSavedState {
+  automatic?: boolean;
   snapshot: CutiaSnapshot;
   export?: { assetId: string; filename: string; snapshotKey: string };
 }
@@ -116,18 +117,36 @@ export function savedCutiaState(node: CanvasNodeV2): CutiaSavedState | null {
 
 export function initialCutiaSnapshot(
   workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2,
-  translate?: CutiaMediaOptions["translate"], onAdd?: (name: string) => void,
+  translate?: CutiaMediaOptions["translate"],
 ): CutiaSnapshot {
   const mediaOptions = { nodes: workflow.nodes, translate };
-  const saved = savedCutiaState(node)?.snapshot;
-  const restored = saved && {
+  const state = savedCutiaState(node);
+  const saved = state?.snapshot;
+  if (!saved || (state.automatic === true && node.structured_content?.manifest)) {
+    return automaticCutiaSnapshot(workflow, node, translate);
+  }
+  const restored = {
     ...saved,
     media: saved.media.map(media => {
       const asset = workflow.assets.find(candidate => candidate.asset_id === media.assetId);
       return asset ? cutiaMediaFromAsset(asset, { ...mediaOptions, id: media.id }) : media;
     }),
   };
-  if (restored && !node.structured_content?.manifest) return restored;
+  if (!node.structured_content?.manifest) return restored;
+  return buildSnapshot(workflow, node, translate, restored);
+}
+
+export function automaticCutiaSnapshot(
+  workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2, translate?: CutiaMediaOptions["translate"],
+) {
+  return buildSnapshot(workflow, node, translate);
+}
+
+function buildSnapshot(
+  workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2, translate?: CutiaMediaOptions["translate"],
+  restored?: CutiaSnapshot,
+): CutiaSnapshot {
+  const mediaOptions = { nodes: workflow.nodes, translate };
   if (node.structured_content?.manifest === undefined) throw new Error("This Editing node does not yet contain a composition manifest.");
   const content = normalizeEditingNodeContentV2(node.structured_content);
   const inputs = buildEditingInputs(workflow, node.node_id, content);
@@ -155,7 +174,7 @@ export function initialCutiaSnapshot(
     const scale = input.entry.fit_mode === "fill" && asset.width && asset.height
       ? Math.max(width / asset.width, height / asset.height) / Math.min(width / asset.width, height / asset.height) : 1;
     const element: VideoElement = {
-      id: `video:${input.referenceId}`, type: "video", name: input.node?.title || asset.display_name,
+      id: `video:${input.referenceId}`, referenceId: input.referenceId, type: "video", name: input.node?.title || asset.display_name,
       mediaId: asset.asset_id, startTime: segment.timelineStart, duration,
       trimStart: segment.sourceStart, trimEnd: Math.max(0, (asset.duration_seconds || segment.sourceEnd) - segment.sourceEnd),
       muted: !input.entry.preserve_native_audio || separateAudio,
@@ -163,7 +182,7 @@ export function initialCutiaSnapshot(
     };
     videoTrack.elements.push(element);
     if (separateAudio) nativeAudio.push({
-      id: `audio:${input.referenceId}`, type: "audio", sourceType: "upload", name: element.name,
+      id: `audio:${input.referenceId}`, referenceId: input.referenceId, type: "audio", sourceType: "upload", name: element.name,
       mediaId: asset.asset_id, startTime: element.startTime, duration, trimStart: element.trimStart,
       trimEnd: element.trimEnd, volume: input.entry.volume,
     });
@@ -214,7 +233,7 @@ export function initialCutiaSnapshot(
         referenceId === inputs.bgm?.referenceId ? item.id.startsWith("bgm:")
           : item.id === `video:${referenceId}` || item.id === `audio:${referenceId}`).map(item => ({ ...item })));
     }
-    return mergeTimeline(restored, manifest, tracks, media, content.manifest.timeline_duration_seconds != null, onAdd);
+    return mergeTimeline(restored, manifest, tracks, media);
   }
   const now = new Date(node.created_at);
   const scene = { id: "main-scene", name: "Main scene", isMain: true, tracks, bookmarks: [], createdAt: now, updatedAt: now };

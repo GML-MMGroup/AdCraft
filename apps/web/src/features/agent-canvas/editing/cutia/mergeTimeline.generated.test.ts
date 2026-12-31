@@ -78,7 +78,7 @@ it.each(Array.from({ length: 384 }, (_, i) => i))("preserves sequence and timing
   }
   if (own) {
     edit.media.push({ ...edit.media[0], id: "own", assetId: "own", name: "own" });
-    groups.get(ownId)!.push({ ...clips[0], id: "extra", mediaId: "own", duration: 2, trimEnd: 4 });
+    groups.get(ownId)!.push({ ...clips[0], referenceId: undefined, id: "extra", mediaId: "own", duration: 2, trimEnd: 4 });
   }
   const savedOrder = ids.filter(id => !remove || id !== deleteId);
   if (swap) {
@@ -103,19 +103,71 @@ it.each(Array.from({ length: 384 }, (_, i) => i))("preserves sequence and timing
     const previous = result[i - 1];
     const earliest = previous ? previous.startTime + previous.duration : 0;
     expect(clip.startTime).toBeGreaterThanOrEqual(earliest);
-    const base = main(original).find(item => item.id === clip.id);
     const planned = main(fresh).find(item => item.id === clip.id);
     const savedAt = clips.findIndex(item => item.id === clip.id);
     const saved = clips[savedAt];
     const source = planned && !shortened.has(clip.mediaId) ? planned : saved;
     expect([clip.duration, clip.trimStart, clip.trimEnd]).toEqual([source.duration, source.trimStart, source.trimEnd]);
-    if (base && planned && saved.startTime === base.startTime) {
-      expect(clip.startTime).toBe(Math.max(earliest, planned.startTime));
-    } else {
-      const former = clips[savedAt - 1];
-      const gap = former && former.id === previous?.id ? saved.startTime - former.startTime - former.duration : 0;
-      expect(clip.startTime).toBe(earliest + gap);
-    }
+    const former = clips[savedAt - 1];
+    const gap = former && former.id === previous?.id ? saved.startTime - former.startTime - former.duration : 0;
+    expect(clip.startTime).toBe(earliest + gap);
   }
-  expect(reopen(structuredClone(next))).toEqual(next);
+
+  function verify(cut: CutiaSnapshot, prior = edit) {
+    let elapsed = 0;
+    const ends = new Map<string, number>();
+    for (const [i, piece] of main(cut).entries()) {
+      const priorPieces = main(prior);
+      const savedAt = priorPieces.findIndex(c => c.id === piece.id);
+      const preceding = priorPieces[savedAt - 1];
+      const gap = preceding && preceding.id === main(cut)[i - 1]?.id
+        ? priorPieces[savedAt].startTime - preceding.startTime - preceding.duration : 0;
+      elapsed += gap;
+      expect(piece.startTime).toBe(elapsed);
+      elapsed += piece.duration;
+      if (piece.id === "extra") continue;
+      const ref = piece.id === "right" ? splitId : piece.id.slice("video:".length);
+      expect(piece.trimStart).toBeGreaterThanOrEqual(ends.get(ref) ?? 0);
+      ends.set(ref, piece.trimStart + piece.duration);
+      const binding = workflow.nodes.find(n => n.node_id === ref);
+      expect(cut.media.find(media => media.id === piece.mediaId)?.assetId).toBe(binding?.output_asset_id ?? ref);
+    }
+    expect(cut.project.metadata.duration).toBe(elapsed);
+    expect(reopen(structuredClone(cut))).toEqual(cut);
+  }
+  function times(cut: CutiaSnapshot) {
+    return main(cut).map(c => [c.id, c.startTime, c.duration, c.trimStart, c.trimEnd]);
+  }
+  verify(next);
+  workflow.assets.find(asset => asset.asset_id === splitId)!.version_id = "redo";
+  const redone = reopen(next);
+  expect(times(redone)).toEqual(times(next));
+  verify(redone);
+
+  // Replace one source by a copy of another, then redo only one of the two shots.
+  const shot = { ...node, node_id: splitId, node_type: "video" as const, output_asset_id: "new" };
+  workflow.nodes.push(shot);
+  workflow.bindings.push({ binding_id: splitId, target_node_id: node.node_id,
+    source: { kind: "node_output", source_node_id: splitId } } as typeof workflow.bindings[number]);
+  const entry = manifest.video_entries.find(e => e.asset_id === splitId)!;
+  delete entry.asset_id;
+  entry.binding_id = splitId;
+  const shared = reopen(redone);
+  expect(times(shared)).toEqual(times(redone));
+  verify(shared);
+  shot.output_asset_id = splitId;
+  const replaced = reopen(shared);
+  expect(times(replaced)).toEqual(times(shared));
+  verify(replaced);
+
+  delete node.parameters[CUTIA_PROJECT_KEY];
+  const third = plan(order.filter(id => id !== "new").reverse());
+  const resized = reopen(replaced);
+  expect(main(resized).some(c => c.id === "video:new")).toBe(false);
+  for (const item of main(resized)) {
+    const expected = shortened.has(item.id.slice("video:".length)) || item.id === "extra" || item.id === "right"
+      ? result.find(c => c.id === item.id) : main(third).find(c => c.id === item.id);
+    expect(item.duration).toBe(expected?.duration);
+  }
+  verify(resized, replaced);
 });

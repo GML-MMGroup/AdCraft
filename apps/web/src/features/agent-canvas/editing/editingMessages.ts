@@ -1,6 +1,11 @@
 import { useUiLocale } from "../../../i18n/locale.tsx";
 
 const zh: Record<string, string> = {
+  "Use the automatic timeline": "恢复自动时间线",
+  "Use the automatic timeline?": "恢复自动时间线？",
+  "This replaces your manual edits with the current assembly. Your previous export is kept.": "当前自动组装的时间线将替换你的手动剪辑。之前导出的视频会保留。",
+  "Keep my cut": "保留手动剪辑",
+  "Could not restore the automatic timeline.": "未能恢复自动时间线。",
   "Add project media": "添加项目素材", "Loading media": "正在加载素材",
   "Some source videos are not ready and have not been added to this timeline.": "部分来源视频尚未就绪，未加入当前时间轴。",
   "Uploading video": "正在上传成片",

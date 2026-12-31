@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import {
   V2_AUTHORING_DRAFT_DISCARDED_EVENT,
@@ -14,7 +14,8 @@ import { nodeRunActivity } from "../model/nodeRunActivity.ts";
 import { canvasAuthoringErrorMessage } from "../canvas/canvasErrorMessage.ts";
 import type { AgentCanvasInlineWorkbenchProps } from "./workbenchTypes.ts";
 import { useNodePromptAutosave } from "./useNodePromptAutosave.ts";
-import { nodeDraftExpectedRevision } from "./nodeDraftRevision.ts";
+import { nodeDraftExpectedRevision, paidRunKey } from "./nodeDraftRevision.ts";
+import { useTranslation } from "../../../i18n/useTranslation.ts";
 import { useUiLocale } from "../../../i18n/locale.tsx";
 import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
 import { codexErrorMessage } from "../codex/errors.ts";
@@ -62,6 +63,8 @@ export function useNodeWorkbenchDraft({
   onRun,
   onRunStart,
   runPending = false,
+  providerDefaultModelRef,
+  modelResolution,
   onSaveImageToLibrary,
   onWorkflowRefresh,
 }: Pick<
@@ -72,12 +75,18 @@ export function useNodeWorkbenchDraft({
   | "onRun"
   | "onRunStart"
   | "runPending"
+  | "providerDefaultModelRef"
+  | "modelResolution"
   | "onSaveImageToLibrary"
   | "onWorkflowRefresh"
 >) {
-  const { usesCodex, active } = useCodexNode(node.node_id);
+  const { usesCodex, active, entry } = useCodexNode(node.node_id);
   const { isCodex, executorStatus, settingsPending } = useCodexCanvas();
-  const [billingNodeId, setBillingNodeId] = useState<string | null>(null);
+  const t = useTranslation();
+  const [question, setQuestion] = useState<{ node: CanvasNodeV2; key: string } | null>(null);
+  const liveQuestion = useRef(question);
+  const waitingFrom = useRef<number | null>(null);
+  const [expired, setExpired] = useState(false);
   const language = useUiLocale().startsWith("zh") ? "zh" : "en";
   const [title, setTitle] = useState(node.title);
   const savedPrompt = usesCodex && !node.generation_prompt?.trim()
@@ -286,24 +295,63 @@ export function useNodeWorkbenchDraft({
   };
 
   const needsBilling = isCodex && usesProvider;
-  const confirmingRun = needsBilling && billingNodeId === node.node_id;
-  const run = async (confirmed = false) => {
+  const keyFor = (target: CanvasNodeV2) => paidRunKey(workflow, target, [
+    entry?.executor_source, modelSelectionMode === "explicit" ? modelRef : providerDefaultModelRef, modelResolution,
+  ]);
+  const dismiss = useCallback((changed = false) => {
+    if (!liveQuestion.current) return;
+    liveQuestion.current = null;
+    setQuestion(null);
+    setExpired(changed);
+  }, []);
+  const ready = !settingsPending && executorStatus === "ready" && !runPending && !acceptedRunActive;
+  const confirmingRun = !!question && needsBilling && ready && keyFor(node) === question.key
+    && !workflow.nodes.some(item => item.node_id === node.node_id && item.revision !== node.revision);
+  useLayoutEffect(() => {
+    if (confirmingRun) waitingFrom.current = null;
+    else if (question && (node.revision !== waitingFrom.current || node.node_id !== question.node.node_id
+      || !ready || !needsBilling)) dismiss(true);
+  }, [question, confirmingRun, node.revision, node.node_id, ready, needsBilling, dismiss]);
+  useLayoutEffect(() => () => { liveQuestion.current = null; }, []);
+
+  const run = async (confirmed?: CanvasNodeV2) => {
     if (settingsPending || executorStatus !== "ready" || runInFlightRef.current || runPending || acceptedRunActive) return;
-    if (needsBilling && !confirmed) {
-      setBillingNodeId(node.node_id);
-      return;
-    }
+    setExpired(false);
     if (canAutosavePrompt && !prompt.trim()) {
       setError("Enter a prompt before running this node.");
       return;
     }
-    const releasePreparation = onRunStart?.(node);
+    if (needsBilling && !confirmed) {
+      if (liveQuestion.current) return;
+      runInFlightRef.current = true;
+      try {
+        // Finish pending edits before asking. An answer never writes a draft.
+        if (dirty || parameterMigrationRequired) {
+          if (!(await save())) return;
+        } else if (promptAutosave.hasPending && !(await promptAutosave.flush())) return;
+        const saved = draftBaseRef.current;
+        if (saved.node_id !== node.node_id || saved.workflow_id !== workflow.workflow_id) return;
+        const quote = { node: structuredClone(saved), key: keyFor(saved) };
+        // A patch can return before the new workflow reaches this component.
+        waitingFrom.current = saved.revision > node.revision ? node.revision : null;
+        liveQuestion.current = quote;
+        setQuestion(quote);
+      } finally {
+        runInFlightRef.current = false;
+      }
+      return;
+    }
+    const releasePreparation = onRunStart?.(confirmed ?? node);
     if (onRunStart && !releasePreparation) return;
     runInFlightRef.current = true;
     setRunning(true);
     setError(null);
     setErrorAction(null);
     try {
+      if (confirmed) {
+        await perform(() => onRun(confirmed, "provider", true));
+        return;
+      }
       if (canAutosavePrompt && !(await promptAutosave.flush())) return;
       if (draftBaseRef.current.node_id !== node.node_id || draftBaseRef.current.workflow_id !== node.workflow_id) return;
       if ((dirty || (usesProvider && parameterMigrationRequired)) && !(await save())) return;
@@ -311,9 +359,7 @@ export function useNodeWorkbenchDraft({
       const runNode = editsGenerationPrompt
         ? { ...draftBaseRef.current, generation_prompt: prompt.trim() || null }
         : draftBaseRef.current;
-      await perform(() => needsBilling && confirmed
-        ? onRun(runNode, "provider", true)
-        : onRun(runNode, usesCodex ? "codex" : "provider"));
+      await perform(() => onRun(runNode, usesCodex ? "codex" : "provider"));
     } finally {
       releasePreparation?.();
       runInFlightRef.current = false;
@@ -337,24 +383,27 @@ export function useNodeWorkbenchDraft({
 
   return {
     title,
-    setTitle: (value: string) => { setTitle(value); setDirty(true); },
+    setTitle: (value: string) => { dismiss(true); setTitle(value); setDirty(true); },
     prompt,
     setPrompt: (value: string) => {
+      dismiss(true);
       setPrompt(value);
       if (canAutosavePrompt) promptAutosave.schedule(value);
       else setDirty(true);
     },
     textContent,
-    setTextContent: (value: string) => { setTextContent(value); setDirty(true); },
+    setTextContent: (value: string) => { dismiss(true); setTextContent(value); setDirty(true); },
     modelSelectionMode,
     modelRef,
     setModelSelection: (mode: "default" | "explicit", ref: string | null) => {
+      dismiss(true);
       setModelSelectionMode(mode);
       setModelRef(mode === "explicit" ? ref : null);
       setDirty(true);
     },
     parameters,
     setParameters: (value: Record<string, unknown>) => {
+      dismiss(true);
       const parameterState = normalizeProviderParameters(node.node_type, value);
       setParameters(parameterState.parameters);
       setParameterMigrationRequired(parameterState.migrated);
@@ -370,7 +419,7 @@ export function useNodeWorkbenchDraft({
     librarySaved,
     pending: pending || running || runPending,
     running: running || runPending,
-    error,
+    error: expired ? t("The node, inputs or execution settings changed. Nothing started. Review the changes and run again.") : error,
     errorAction,
     dirty,
     promptSaveStatus: promptAutosave.status,
@@ -397,10 +446,11 @@ export function useNodeWorkbenchDraft({
     save,
     run: () => run(),
     confirmingRun,
-    cancelRunConfirmation: () => setBillingNodeId(null),
+    cancelRunConfirmation: () => dismiss(),
     confirmRun: () => {
-      setBillingNodeId(null);
-      if (confirmingRun) void run(true);
+      if (!question || liveQuestion.current !== question || !confirmingRun) return;
+      dismiss();
+      void run(question.node);
     },
     saveImageToLibrary,
   };

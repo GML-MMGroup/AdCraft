@@ -39,6 +39,31 @@ afterEach(() => {
 });
 
 describe("Editing in a Codex project", () => {
+  it.each([true, false])("names a hand-made render, explains the mismatch and opens its editor (zh=%s)", async zh => {
+    const hand = { ...completed, state: "preview" as const,
+      hand_cut: { export_asset_id: final.export.asset_id, export_is_current: true },
+      problems: [{ code: "timeline_edited_by_hand", severity: "blocking" as const, shot_number: null, message: "Hand." }],
+    };
+    vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValue(hand);
+    render(<Canvas zh={zh} />);
+    expect(await screen.findByText(zh ? /你在编辑器里手动改过时间线/ : /timeline was changed by hand/)).toBeTruthy();
+    expect(screen.getAllByText(zh ? "手动剪辑，未核对" : "Hand-made cut, not checked")).toHaveLength(2);
+    expect(screen.queryByText(/Finished film|^成片$/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: zh ? "打开剪辑编辑器" : "Open editing editor" }));
+    expect(openEditor).toHaveBeenCalledOnce();
+    expect(isFinalFilm({ ...completed, hand_cut: hand.hand_cut })).toBe(false);
+  });
+
+  it("never labels an unrelated automatic render as the editor's hand-made file", async () => {
+    vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValue({
+      ...completed, state: "preview", hand_cut: { export_asset_id: "other-file", export_is_current: false },
+    });
+    render(<Canvas />);
+    await act(async () => {});
+    expect(screen.getByText("Hand-made cut, not checked")).toBeTruthy();
+    expect(screen.getByText("Preview, unfinished")).toBeTruthy();
+  });
+
   it.each([["zh-CN", "正在导出"], ["en-US", "Exporting"]] as const)(
     "shows an active export in %s without flagging the missing or superseded export", async (locale, label) => {
       const running = {

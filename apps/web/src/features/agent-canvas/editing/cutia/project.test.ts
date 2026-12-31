@@ -100,7 +100,7 @@ describe("Cutia project migration", () => {
     manifest.manifest_revision++;
     manifest.video_entries.push({ asset_id: "second", timeline_start_seconds: 3, trim_end_seconds: 2 });
     const next = initialCutiaSnapshot(workflow, node);
-    expect(next.project.scenes[0].tracks[0].elements).toMatchObject([{ mediaId: "second", startTime: 3 }]);
+    expect(next.project.scenes[0].tracks[0].elements).toMatchObject([{ mediaId: "second", startTime: 0 }]);
     next.project.scenes[0].tracks[0].elements.length = 0;
     node.parameters[CUTIA_PROJECT_KEY] = { snapshot: next };
     manifest.manifest_revision++;

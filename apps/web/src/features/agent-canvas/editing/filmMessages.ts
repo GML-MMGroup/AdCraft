@@ -71,7 +71,7 @@ export function isFinalFilm(film: FilmCheckV1, assetId?: string | null, versionI
   const expected = film.target_seconds ?? film.planned_seconds;
   const { seconds, frame_rate } = film.export ?? {};
   if (expected && seconds && frame_rate && Math.abs(seconds - expected) * frame_rate > 1 + 1e-6) return false;
-  return film.state === "final" && film.export?.is_current === true &&
+  return !film.hand_cut && film.state === "final" && film.export?.is_current === true &&
     (!assetId || assetId === film.export.asset_id) && (!versionId || versionId === film.export.version_id) &&
     !film.missing_shot_numbers.length && !film.problems.some(problem => problem.severity === "blocking") &&
     (!film.sound.music_node_id || (film.sound.music_ready && film.sound.music_on_timeline && !film.sound.silent)) &&

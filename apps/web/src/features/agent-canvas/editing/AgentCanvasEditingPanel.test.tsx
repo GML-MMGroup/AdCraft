@@ -1,18 +1,24 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentCanvasEditingPanel } from "./AgentCanvasEditingPanel.tsx";
 import { editingFixture } from "./cutia/fixtures.test-support.ts";
 import { CUTIA_CHANNEL } from "./cutia/protocol.ts";
 import { CUTIA_PROJECT_KEY, snapshotKey } from "./cutia/project.ts";
 import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
+import { CodexCanvasContext, emptyCodexCanvas } from "../codex/context.ts";
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
-function setup(fixture = editingFixture()) {
+function setup(fixture = editingFixture(), isCodex = false, zh = false) {
   const patchNode = vi.fn().mockResolvedValue(undefined);
   const onClose = vi.fn();
   const onAddRenderedAssetToCanvas = vi.fn().mockResolvedValue(undefined);
-  render(<AgentCanvasEditingPanel {...fixture} patchNode={patchNode} onClose={onClose} onAddRenderedAssetToCanvas={onAddRenderedAssetToCanvas} />);
-  const frame = screen.getByTitle("Editing studio") as HTMLIFrameElement;
+  render(<LocaleProvider initialLocale={zh ? "zh-CN" : "en-US"}>
+    <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex }}>
+      <AgentCanvasEditingPanel {...fixture} patchNode={patchNode} onClose={onClose} onAddRenderedAssetToCanvas={onAddRenderedAssetToCanvas} />
+    </CodexCanvasContext.Provider>
+  </LocaleProvider>);
+  const frame = screen.getByTitle(zh ? "剪辑工作台" : "Editing studio") as HTMLIFrameElement;
   const session = decodeURIComponent(new URL(frame.src).hash.slice(1));
   const post = vi.spyOn(frame.contentWindow!, "postMessage");
   const send = async (type: string, payload = {}, overrides = {}) => act(async () => {
@@ -22,10 +28,165 @@ function setup(fixture = editingFixture()) {
 }
 
 describe("Cutia editing host", () => {
-  it("shows newly placed clips, then saves the merged baseline when the editor flushes", async () => {
+  it("writes automatic on render, hand edit and undo, ignoring timestamps and viewport changes", async () => {
+    const { snapshot, workflow, send, patchNode } = setup(editingFixture(), true);
+    const asset = { ...workflow.assets[0], asset_id: "render" };
+    vi.spyOn(agentCanvasApi, "uploadAgentCanvasAsset").mockResolvedValue({ workflow_id: "workflow-1", asset, pending_handoff_id: null });
+    await send("loaded");
+    await send("exported", { buffer: new ArrayBuffer(8), snapshotKey: snapshotKey(snapshot) });
+    const lastSaved = () => patchNode.mock.calls.at(-1)![1].parameters[CUTIA_PROJECT_KEY];
+    expect(lastSaved().automatic).toBe(true);
+    expect(screen.queryByText("Use the automatic timeline")).toBeNull();
+    const manual = structuredClone(snapshot);
+    Object.assign(manual.project.scenes[0].tracks[0], { muted: true });
+    await send("flush", { snapshot: manual, requestId: "edit" });
+    expect(lastSaved().automatic).toBe(false);
+    expect(screen.getByRole("button", { name: "Use the automatic timeline" })).toBeTruthy();
+    Object.assign(snapshot.project.metadata, { updatedAt: new Date(42) });
+    Object.assign(snapshot.project, { timelineViewState: { zoomLevel: 4 } });
+    await send("flush", { snapshot, requestId: "undo" });
+    expect(lastSaved()).toMatchObject({ automatic: true, export: { assetId: "render" } });
+    expect(screen.queryByText("Use the automatic timeline")).toBeNull();
+  });
+
+  it.each([false, true])("asks before restoring the automatic cut and keeps its earlier render (zh=%s)", async zh => {
+    const fixture = editingFixture();
+    const { node, snapshot } = fixture;
+    const cut = structuredClone(snapshot);
+    cut.project.scenes[0].tracks[0].elements.pop();
+    const previous = { assetId: "video-1", snapshotKey: snapshotKey(cut), filename: "Hand.mp4" };
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot: cut, export: previous };
+    const { frame, patchNode, send } = setup(fixture, true, zh);
+    await send("loaded");
+    expect(screen.getByText(zh ? "手动剪辑，未核对" : "Hand-made cut, not checked")).toBeTruthy();
+    const name = zh ? "恢复自动时间线" : "Use the automatic timeline";
+    const restore = screen.getByRole("button", { name });
+    const question = () => within(screen.getByRole("dialog", { name: zh ? "恢复自动时间线？" : "Use the automatic timeline?" }));
+    fireEvent.click(restore);
+    fireEvent.click(question().getByRole("button", { name: zh ? "保留手动剪辑" : "Keep my cut" }));
+    expect(patchNode).not.toHaveBeenCalled();
+    fireEvent.click(restore);
+    fireEvent.click(question().getByRole("button", { name }));
+    await waitFor(() => expect(frame.isConnected).toBe(false));
+    expect(patchNode).toHaveBeenCalledOnce();
+    expect(patchNode.mock.calls[0][1].parameters).toEqual({
+      existing: "preserve", [CUTIA_PROJECT_KEY]: { automatic: true, snapshot, export: previous },
+    });
+    expect(screen.getByText(zh ? "有修改待导出" : "Changes not exported")).toBeTruthy();
+    expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(screen.getByRole("button", { name: zh ? "添加到画布" : "Add to Canvas" })).toHaveProperty("disabled", true);
+  });
+
+  it("keeps the same edit and iframe on a failed restore, and lets the user try again", async () => {
+    const fixture = editingFixture();
+    fixture.node.parameters[CUTIA_PROJECT_KEY] = { snapshot: fixture.snapshot };
+    const { frame, send, patchNode } = setup(fixture, true);
+    await send("loaded");
+    patchNode.mockRejectedValueOnce(new Error("offline"));
+    const restore = screen.getByRole("button", { name: "Use the automatic timeline" });
+    fireEvent.click(restore);
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Use the automatic timeline?" }))
+      .getByRole("button", { name: "Use the automatic timeline" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("offline");
+    expect(frame.isConnected).toBe(true);
+    fireEvent.click(screen.getByText("Dismiss"));
+    expect(restore).toHaveProperty("disabled", false);
+  });
+
+  it("never replaces an automatic cut with a hand cut on open and close", async () => {
+    const fixture = editingFixture();
+    fixture.node.parameters[CUTIA_PROJECT_KEY] = { snapshot: fixture.snapshot, automatic: true };
+    const { send, patchNode, post } = setup(fixture, true);
+    await send("ready");
+    const snapshot = post.mock.calls[0][0].snapshot;
+    await send("flush", { snapshot: JSON.parse(JSON.stringify(snapshot)), requestId: "close" });
+    expect(patchNode).not.toHaveBeenCalled();
+    expect(screen.queryByText("Use the automatic timeline")).toBeNull();
+  });
+
+  it("clears the saving indicator when undo cancels a pending save", async () => {
+    const { send, patchNode, snapshot } = setup(editingFixture(), true);
+    await send("loaded");
+    const changed = structuredClone(snapshot);
+    changed.project.settings.fps++;
+    await send("snapshot", { snapshot: changed });
+    expect(screen.getByRole("status").textContent).toBe("Saving changes");
+    await send("snapshot", { snapshot });
+    expect(screen.getByRole("status").textContent).toBe("Saved");
+    expect(patchNode).not.toHaveBeenCalled();
+  });
+
+  it("keeps a no-flag render manual when just closing, but records an explicit change then undo", async () => {
+    const fixture = editingFixture();
+    const { snapshot, node } = fixture;
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot };
+    const { send, patchNode } = setup(fixture, true);
+    await send("flush", { snapshot });
+    expect(patchNode).not.toHaveBeenCalled();
+    expect(screen.getByText("Use the automatic timeline")).toBeTruthy();
+    const changed = structuredClone(snapshot);
+    changed.project.settings.fps++;
+    await send("snapshot", { snapshot: changed });
+    await send("flush", { snapshot });
+    expect(patchNode.mock.calls[0][1].parameters[CUTIA_PROJECT_KEY].automatic).toBe(true);
+  });
+
+  it("leaves the editor usable when the recorded export can no longer be looked up", async () => {
+    const fixture = editingFixture();
+    const { node, snapshot } = fixture;
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, export: { assetId: "missing", snapshotKey: snapshotKey(snapshot) } };
+    const list = vi.spyOn(agentCanvasApi, "listAgentCanvasProjectAssets").mockRejectedValue({ status: 404 });
+    const { send } = setup(fixture);
+    await send("loaded");
+    expect(list).toHaveBeenCalledOnce();
+    expect(screen.getByText("Export")).toHaveProperty("disabled", false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Add to Canvas")).toBeNull();
+  });
+
+  it.each([false, true])("resolves the saved export by ID outside the workflow selection (stale=%s)", async stale => {
+    const fixture = editingFixture();
+    const { node, snapshot, workflow } = fixture;
+    const asset = { ...workflow.assets[0], asset_id: "render", version_id: "rendered-v1" };
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, export: { assetId: "render", snapshotKey: stale ? "older" : snapshotKey(snapshot) } };
+    const list = vi.spyOn(agentCanvasApi, "listAgentCanvasProjectAssets")
+      .mockResolvedValue({ workflow_id: workflow.workflow_id, assets: [...workflow.assets, asset] });
+    const download = vi.spyOn(agentCanvasApi, "downloadAgentCanvasAsset").mockRejectedValue(new Error("offline"));
+    const { onAddRenderedAssetToCanvas } = setup(fixture);
+    await act(async () => {});
+    expect(list).toHaveBeenCalledWith(workflow.workflow_id, { signal: expect.any(AbortSignal) });
+    const add = screen.getByRole("button", { name: "Add to Canvas" });
+    expect(add).toHaveProperty("disabled", stale);
+    fireEvent.click(add);
+    if (stale) expect(onAddRenderedAssetToCanvas).not.toHaveBeenCalled();
+    else expect(onAddRenderedAssetToCanvas).toHaveBeenCalledWith(asset);
+    expect(screen.queryByText("Hand-made cut, not checked")).toBeNull();
+    expect(screen.queryByText("Use the automatic timeline")).toBeNull();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Download exported video" })));
+    expect(download).toHaveBeenCalledWith("render");
+  });
+
+  it("does not replace a newer render when the old export lookup finishes late", async () => {
+    const fixture = editingFixture();
+    const { node, snapshot, workflow } = fixture;
+    const asset = { ...workflow.assets[0], asset_id: "new" };
+    const lookup = Promise.withResolvers<Awaited<ReturnType<typeof agentCanvasApi.listAgentCanvasProjectAssets>>>();
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, export: { assetId: "old", snapshotKey: snapshotKey(snapshot) } };
+    const list = vi.spyOn(agentCanvasApi, "listAgentCanvasProjectAssets").mockReturnValue(lookup.promise);
+    vi.spyOn(agentCanvasApi, "uploadAgentCanvasAsset").mockResolvedValue({ workflow_id: "workflow-1", asset, pending_handoff_id: null });
+    const { send, onAddRenderedAssetToCanvas } = setup(fixture);
+    expect(list).toHaveBeenCalledOnce();
+    await send("loaded");
+    await send("exported", { buffer: new ArrayBuffer(8), snapshotKey: snapshotKey(snapshot) });
+    await act(async () => lookup.resolve({ workflow_id: workflow.workflow_id, assets: [{ ...asset, asset_id: "old" }] }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to Canvas" }));
+    expect(onAddRenderedAssetToCanvas).toHaveBeenCalledWith(asset);
+  });
+
+  it.each([false, true])("shows newly placed clips and saves the new baseline on flush (automatic=%s)", async automatic => {
     const fixture = editingFixture();
     const { node, workflow, snapshot } = fixture;
-    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, export: { assetId: "render", snapshotKey: snapshotKey(snapshot) } };
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, automatic, export: { assetId: "render", snapshotKey: snapshotKey(snapshot) } };
     const manifest = node.structured_content.manifest as { video_entries: unknown[]; manifest_revision: number };
     manifest.manifest_revision++;
     manifest.video_entries.push({ asset_id: "second", timeline_start_seconds: 3, trim_end_seconds: 2 });
@@ -39,6 +200,7 @@ describe("Cutia editing host", () => {
     expect(updated.project.scenes[0].tracks[0].elements).toHaveLength(2);
     await send("flush", { snapshot: { ...updated, manifest: undefined }, requestId: "flush" });
     expect(patchNode).toHaveBeenCalledOnce();
+    expect(patchNode.mock.calls[0][1].parameters[CUTIA_PROJECT_KEY].automatic).toBe(automatic);
     expect(patchNode.mock.calls[0][1].parameters[CUTIA_PROJECT_KEY].snapshot.manifest).toMatchObject({ revision: 3 });
   });
 
@@ -131,7 +293,7 @@ describe("Cutia editing host", () => {
     const { snapshot, send, patchNode, post } = setup();
     snapshot.project.settings.fps = 24;
     await send("flush", { snapshot, requestId: "flush-1" });
-    expect(patchNode).toHaveBeenCalledWith("editing-1", { parameters: { existing: "preserve", [CUTIA_PROJECT_KEY]: { snapshot } } }, { coalesce: true, optimistic: false });
+    expect(patchNode).toHaveBeenCalledWith("editing-1", { parameters: { existing: "preserve", [CUTIA_PROJECT_KEY]: { snapshot, automatic: false } } }, { coalesce: true, optimistic: false });
     expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: "response", requestId: "flush-1", error: undefined }), window.location.origin);
   });
 

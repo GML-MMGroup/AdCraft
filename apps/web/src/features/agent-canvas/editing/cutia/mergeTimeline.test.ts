@@ -30,7 +30,7 @@ function assemble(sourceLength = 4) {
     node.parameters[CUTIA_PROJECT_KEY] = { snapshot };
     return snapshot;
   }
-  return { cut, save, manifest, workflow };
+  return { cut, save, manifest, workflow, node };
 }
 
 function timing(snapshot: CutiaSnapshot, trackId = "main-video") {
@@ -40,6 +40,122 @@ function timing(snapshot: CutiaSnapshot, trackId = "main-video") {
 }
 
 describe("reconciles the saved browser edit with assembly", () => {
+  it("keeps C next to A after deleting B, inserting C and redoing A or C repeatedly", () => {
+    const { cut, save, workflow } = assemble();
+    const original = save();
+    original.project.scenes[0].tracks[0].elements.pop();
+    cut(["a", 3], ["b", 2], ["c", 2]);
+    const inserted = save();
+    for (const [i, id] of ["a", "c", "c"].entries()) {
+      workflow.assets.find(asset => asset.asset_id === id)!.version_id = id + i;
+      const next = save();
+      expect(timing(next)).toEqual(timing(inserted));
+      expect(next.project.metadata.duration).toBe(5);
+      expect(next.manifest?.timing?.find(item => item.id === "video:c")?.startTime).toBe(5);
+      expect(next.project.scenes[0].tracks.every(track =>
+        track.elements.every(item => item.startTime + item.duration <= 5))).toBe(true);
+      expect(save()).toEqual(next);
+    }
+  });
+
+  it("never expands the left piece after a split, 2 to 1 to 2 seconds", () => {
+    const { cut, save } = assemble();
+    cut(["a", 2], ["b", 2]);
+    const main = save().project.scenes[0].tracks[0];
+    if (main.type !== "video") throw new Error("Missing main track");
+    const left = main.elements[0];
+    main.elements.splice(1, 0, { ...left, id: "right", startTime: 1, trimStart: 1, duration: 1 });
+    Object.assign(left, { duration: 1, trimEnd: 3 });
+    cut(["a", 1], ["b", 2]);
+    save();
+    cut(["a", 2], ["b", 2]);
+    const result = save();
+    expect(timing(result)).toEqual([["video:a", 0, 1, 0, 3], ["right", 1, 1, 1, 2], ["video:b", 2, 2, 0, 2]]);
+    expect(result.project.metadata.duration).toBe(4);
+  });
+
+  it("does not re-extend a hand trim after the plan happens to match it", () => {
+    const { cut, save } = assemble();
+    const [a, b] = save().project.scenes[0].tracks[0].elements;
+    Object.assign(a, { duration: 2, trimEnd: 2 });
+    b.startTime = 2;
+    cut(["a", 2], ["b", 2]);
+    save();
+    cut(["a", 4], ["b", 1]);
+    expect(timing(save())).toEqual([["video:a", 0, 2, 0, 2], ["video:b", 2, 1, 0, 3]]);
+  });
+
+  it("rebuilds an explicitly automatic save without merging obsolete pieces", () => {
+    const { cut, save, node, workflow } = assemble();
+    const snapshot = save();
+    snapshot.project.scenes[0].tracks[0].elements.pop();
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot, automatic: true };
+    cut(["b", 2], ["a", 1]);
+    expect(timing(initialCutiaSnapshot(workflow, node))).toEqual([["video:b", 0, 2, 0, 2], ["video:a", 2, 1, 0, 3]]);
+  });
+
+  it.each([true, false])("follows the shot of both halves sharing a file with another shot (legacy %s)", legacy => {
+    const { save, node, manifest, workflow } = assemble();
+    manifest.video_entries = ["first", "second"].map(binding_id => ({ binding_id, trim_end_seconds: 2, volume: 0.5 }));
+    manifest.timeline_duration_seconds = 4;
+    for (const id of ["first", "second"]) {
+      workflow.nodes.push({ ...node, node_id: id, node_type: "video", output_asset_id: "a" });
+      workflow.bindings.push({ binding_id: id, target_node_id: node.node_id,
+        source: { kind: "node_output", source_node_id: id } } as typeof workflow.bindings[number]);
+    }
+    const main = save().project.scenes[0].tracks[0];
+    if (main.type !== "video") throw new Error("Missing main track");
+    const left = main.elements[0];
+    if (legacy) for (const piece of main.elements) delete piece.referenceId;
+    else expect(left).toMatchObject({ referenceId: "first" });
+    main.elements.splice(1, 0, { ...left, id: "right", startTime: 1, trimStart: 1, duration: 1 });
+    Object.assign(left, { duration: 1, trimEnd: 3 });
+    workflow.nodes[1].output_asset_id = "b";
+    const next = save();
+    expect(next.project.scenes[0].tracks[0].elements).toMatchObject([
+      { referenceId: "first", mediaId: "b" }, { referenceId: "first", mediaId: "b" },
+      { referenceId: "second", mediaId: "a" },
+    ]);
+    workflow.nodes[2].output_asset_id = "c";
+    const moved = save();
+    expect(moved.project.scenes[0].tracks[0].elements).toMatchObject([{ mediaId: "b" }, { mediaId: "b" }, { mediaId: "c" }]);
+    expect(moved.project.scenes[0].tracks[1].elements).toMatchObject([{ mediaId: "b" }, { mediaId: "c" }]);
+  });
+
+  it("does not adopt a personal clip just because it continues a tagged shot's source range", () => {
+    const { save, node, workflow, manifest } = assemble();
+    workflow.nodes.push({ ...node, node_id: "first", node_type: "video", output_asset_id: "a" });
+    workflow.bindings.push({ binding_id: "first", target_node_id: node.node_id,
+      source: { kind: "node_output", source_node_id: "first" } } as typeof workflow.bindings[number]);
+    manifest.video_entries = [{ binding_id: "first", trim_end_seconds: 2 }];
+    manifest.timeline_duration_seconds = 2;
+    const main = save().project.scenes[0].tracks[0];
+    if (main.type !== "video") throw new Error("Missing main track");
+    main.elements.push({ ...main.elements[0], id: "mine", referenceId: undefined, startTime: 2, trimStart: 2, trimEnd: 0 });
+    for (const id of ["b", "c"]) {
+      workflow.nodes[1].output_asset_id = id;
+      expect(save().project.scenes[0].tracks[0].elements).toMatchObject([
+        { referenceId: "first", mediaId: id }, { id: "mine", mediaId: "a" },
+      ]);
+    }
+  });
+
+  it("cuts off only unavailable footage and moves stickers on the remaining piece", () => {
+    const { save, workflow } = assemble();
+    const scene = save().project.scenes[0];
+    const [a, b] = scene.tracks[0].elements;
+    Object.assign(a, { trimStart: 1, duration: 2, trimEnd: 1 });
+    b.startTime = 2;
+    scene.tracks.push({ type: "sticker", id: "stickers", hidden: false, name: "stickers", elements: [{
+      type: "sticker", id: "star", name: "star", iconName: "star", opacity: 1,
+      transform: { position: { x: 0, y: 0 }, scale: 1, rotate: 0 },
+      startTime: 2.25, duration: 1, trimStart: 0, trimEnd: 0,
+    }] });
+    Object.assign(workflow.assets.find(asset => asset.asset_id === "a")!, { duration_seconds: 2.5, version_id: "short" });
+    const next = save();
+    expect(timing(next)).toEqual([["video:a", 0, 1.5, 1, 0], ["video:b", 1.5, 2, 0, 2]]);
+    expect(timing(next, "stickers")[0][1]).toBe(1.75);
+  });
   it("reopens a 3+2 cut as 2+3 on unchanged assets, including the original audio", () => {
     const { save, cut } = assemble();
     const first = save();
@@ -90,7 +206,7 @@ describe("reconciles the saved browser edit with assembly", () => {
     cut(["a", 4], ["b", 3]);
     const extended = save();
     expect(timing(extended, "bgm")).toEqual([
-      ["bgm:0", 0, 2, 0, 0], ["bgm:1", 2, 2, 0, 0], ["bgm:2", 4, 2, 0, 0], ["bgm:3", 6, 1, 0, 1],
+      ["bgm:0", 0, 2, 0, 0], ["bgm:1", 2, 2, 0, 0],
     ]);
     expect(timing(extended)).toEqual([["video:a", 0, 4, 0, 0]]);
     cut(["a", 1]);
@@ -140,7 +256,7 @@ describe("reconciles the saved browser edit with assembly", () => {
     Object.assign(music.elements[0], { trimStart: 1, duration: 3, trimEnd: 6 });
     cut(["a", 2], ["b", 4]);
     const next = save();
-    expect(timing(next)).toEqual([["video:a", 0, 1.5, 0.5, 2], ["video:b", 2, 4, 0, 0]]);
+    expect(timing(next)).toEqual([["video:a", 0, 1.5, 0.5, 2], ["video:b", 3, 4, 0, 0]]);
     cut(["a", 3], ["b", 1]);
     const last = save();
     expect(timing(last)).toEqual([["video:a", 0, 1.5, 0.5, 2], ["video:b", 3, 1, 0, 3]]);
@@ -165,15 +281,15 @@ describe("reconciles the saved browser edit with assembly", () => {
     expect(timing(shorter, "native-audio")).toEqual([["audio:b", 0, 1, 0, 3], ["audio:a", 1, 3, 0, 1]]);
   });
 
-  it("makes room for a manual trim then returns to automatic starts without losing separate audio edits", () => {
+  it("keeps the gap after a manual trim without losing separate audio edits", () => {
     const { save, cut } = assemble();
     const [video, original] = save().project.scenes[0].tracks;
     Object.assign(video.elements[0], { trimStart: 0.5, duration: 2.5 });
     Object.assign(original.elements[1], { trimStart: 1, duration: 0.8, trimEnd: 2.2, volume: 0.22 });
     cut(["a", 2], ["b", 3]);
     const next = save();
-    expect(timing(next)).toEqual([["video:a", 0, 2.5, 0.5, 1], ["video:b", 2.5, 3, 0, 1]]);
-    expect(timing(next, "native-audio")).toEqual([["audio:a", 0, 2.5, 0.5, 1], ["audio:b", 2.5, 0.8, 1, 2.2]]);
+    expect(timing(next)).toEqual([["video:a", 0, 2.5, 0.5, 1], ["video:b", 3, 3, 0, 1]]);
+    expect(timing(next, "native-audio")).toEqual([["audio:a", 0, 2.5, 0.5, 1], ["audio:b", 3, 0.8, 1, 2.2]]);
     expect(save()).toEqual(next);
     cut(["a", 3], ["b", 2]);
     const last = save();
@@ -278,6 +394,27 @@ describe("placing the saved sequence after a plan change", () => {
     check(["a", 0, 5], ["b", 6, 2]);
   });
 
+  it("carries both parts of a recording when split pieces have a gap", () => {
+    const { main, splitB, cut, check } = editSequence(false);
+    splitB();
+    main.elements[2].startTime = 5;
+    for (const length of [4, 2]) {
+      cut(["a", length], ["b", 2]);
+      const result = check(["a", 0, length], ["b", length, 1], ["right", length + 2, 1]);
+      expect(timing(result, "native-audio").map(row => row.slice(1))).toEqual([
+        [0, length, 0, 8 - length], [length, 1, 0, 7], [length + 2, 1, 1, 6],
+      ]);
+    }
+  });
+
+  it("keeps a manually reordered shot when it leaves the plan", () => {
+    const { a, b, cut, check } = editSequence();
+    b.startTime = 0;
+    a.startTime = 2;
+    cut(["a", 4], ["c", 1]);
+    check(["b", 0, 2], ["a", 2, 4], ["c", 6, 1]);
+  });
+
   it("keeps a closed trim closed and moves the following shots without overlap", () => {
     const { closeTrim, cut, check } = editSequence();
     closeTrim();
@@ -294,7 +431,7 @@ describe("placing the saved sequence after a plan change", () => {
 
   it("keeps the user's clip after the growing sequence", () => {
     const { main, b, cut, check } = editSequence(false);
-    main.elements[2] = { ...b, id: "mine", mediaId: "own", startTime: 5 };
+    main.elements[2] = { ...b, referenceId: undefined, id: "mine", mediaId: "own", startTime: 5 };
     cut(["a", 5], ["b", 2]);
     check(["a", 0, 5], ["b", 5, 2], ["mine", 7, 2]);
   });
@@ -364,16 +501,16 @@ describe("placing the saved sequence after a plan change", () => {
     const { b, cut, check } = editSequence();
     Object.assign(b, { duration: 1, trimEnd: 7 });
     cut(["a", 2], ["c", 2]);
-    check(["a", 0, 2], ["b", 2, 1], ["c", 3, 2]);
+    check(["a", 0, 2], ["b", 2, 1], ["c", 4, 2]);
     cut(["a", 2], ["b", 4], ["c", 1]);
-    const next = check(["a", 0, 2], ["b", 2, 1], ["c", 6, 1]);
+    const next = check(["a", 0, 2], ["b", 2, 1], ["c", 4, 1]);
     expect(timing(next, "native-audio").filter(([id]) => id === "audio:b")).toEqual([["audio:b", 2, 1, 0, 7]]);
   });
 
   it("inserts after the last split piece before an unrelated clip", () => {
     const { main, a, splitB, cut, check } = editSequence(false);
     splitB();
-    main.elements.push({ ...a, id: "mine", mediaId: "own", startTime: 5, duration: 1 });
+    main.elements.push({ ...a, referenceId: undefined, id: "mine", mediaId: "own", startTime: 5, duration: 1 });
     cut(["a", 4], ["b", 2], ["d", 1]);
     check(["a", 0, 4], ["b", 4, 1], ["right", 5, 1], ["d", 6, 1], ["mine", 7, 1]);
   });

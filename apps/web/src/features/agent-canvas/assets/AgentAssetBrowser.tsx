@@ -28,6 +28,7 @@ import { useAgentCanvasAssets } from "./useAgentCanvasAssets.ts";
 import { StableMediaPreview } from "../../../workflow/StableMediaPreview.tsx";
 import "./AgentAssetBrowser.css";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
 
 export type {
   AgentAssetReferenceSelection,
@@ -69,6 +70,7 @@ function AssetTypeIcon({ mediaType }: Pick<AgentAssetBrowserItem, "mediaType">) 
 }
 
 function AssetPreview({ item }: { item: AgentAssetBrowserItem }) {
+  const t = useTranslation();
   if (item.mediaType === "image" && item.previewUrl) {
     return (
       <StableMediaPreview
@@ -88,7 +90,7 @@ function AssetPreview({ item }: { item: AgentAssetBrowserItem }) {
         muted
         playsInline
         preload="metadata"
-        aria-label={`${item.displayName} preview`}
+        aria-label={t("{title} preview", { title: item.displayName })}
       />
     );
   }
@@ -314,6 +316,8 @@ export function AgentAssetBrowser({
         ) : (
           <div className="agent-asset-browser__grid">
             {items.map((item) => {
+              const label = t(AGENT_CANVAS_NODE_LABELS[item.mediaType]);
+              const type = label.toLowerCase();
               const selected = selectedReferencesById.has(item.id);
               const sourceSelection = toSourceNodeSelection(item);
               return (
@@ -325,7 +329,7 @@ export function AgentAssetBrowser({
                 >
                   <div className="agent-asset-card__preview">
                     <AssetPreview item={item} />
-                    <span className="agent-asset-card__type" title={item.mediaType}>
+                    <span className="agent-asset-card__type" title={label}>
                       <AssetTypeIcon mediaType={item.mediaType} />
                     </span>
                     {item.mediaType === "image" ? (
@@ -343,18 +347,18 @@ export function AgentAssetBrowser({
                   </div>
                   <div className="agent-asset-card__meta">
                     <strong title={item.displayName}>{item.displayName}</strong>
-                    <span>{item.status === "ready" ? item.mediaType : t("Unavailable")}</span>
+                    <span>{item.status === "ready" ? label : t("Unavailable")}</span>
                   </div>
                   {sourceSelection ? (
                     <button
                       type="button"
                       className="agent-asset-card__source-action"
                       disabled={item.status !== "ready" || pendingSourceIds.has(item.id)}
-                      aria-label={t("Create Ready {type} node from {name}", { type: item.mediaType, name: item.displayName })}
+                      aria-label={t("Create Ready {type} node from {name}", { type, name: item.displayName })}
                       onClick={() => void createSourceNode(item)}
                     >
                       <PlusIcon aria-hidden="true" />
-                      {pendingSourceIds.has(item.id) ? t("Adding") : t("Add {type} node", { type: item.mediaType })}
+                      {pendingSourceIds.has(item.id) ? t("Adding") : t("Add {type} node", { type })}
                     </button>
                   ) : null}
                 </article>
