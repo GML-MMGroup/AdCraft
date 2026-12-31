@@ -23,6 +23,15 @@ export function taskTitle({ shot_number, title }, zh) {
   return zh ? `《${sanitizeTitle(title)}》` : `“${sanitizeTitle(title)}”`;
 }
 
+/** Several tasks in one phrase, such as “Shots 1, 2, 4”. */
+export function taskTitles(tasks, zh) {
+  const numbers = [...new Set(tasks.map(task => task.shot_number).filter(Boolean))];
+  const names = tasks.filter(task => !task.shot_number).map(task => taskTitle(task, zh));
+  if (numbers.length > 1) names.unshift(zh ? `第 ${numbers.join("、")} 镜` : `Shots ${numbers.join(", ")}`);
+  else if (numbers.length) names.unshift(taskTitle({ shot_number: numbers[0] }, zh));
+  return names.join(zh ? "、" : ", ");
+}
+
 // Chinese, Japanese and Korean characters take twice the space of Latin ones.
 const width = (text) => Array.from(text).reduce((total, char) => total + (WIDE.test(char) ? 2 : 1), 0);
 const fits = (text) => width(text) >= MIN_WIDTH && width(text) <= MAX_WIDTH;

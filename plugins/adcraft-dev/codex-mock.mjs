@@ -65,8 +65,7 @@ function claim(mock, res, task, body) {
     if (state === "unknown") return reject(res, "codex_ability_unchecked", { task_id, ability });
     if (state === "unavailable") {
       const details = { task_id, ability, reason };
-      task.status = "blocked";
-      task.error = { code: "codex_ability_missing", message: reason, details };
+      mock.end(task, "blocked", { code: "codex_ability_missing", message: reason, details });
       return reject(res, task.error.code, details, 409, reason);
     }
   }
@@ -130,10 +129,9 @@ function taskAction(mock, req, res, id, action, body) {
   if (action === "release") release(mock, task);
   if (action === "progress") Object.assign(task, { stage: body.stage, stage_note: body.note, error: null });
   if (action === "fail") {
-    task.status = body.outcome;
-    task.error = { code: "codex_" + body.problem, message: body.message, retryable: body.retryable };
+    mock.end(task, body.outcome, { code: "codex_" + body.problem, message: body.message, retryable: body.retryable });
   }
-  if (action === "cancel") task.status = "cancelled";
+  if (action === "cancel") mock.end(task, "cancelled");
   send(res, "CodexTask", task);
 }
 

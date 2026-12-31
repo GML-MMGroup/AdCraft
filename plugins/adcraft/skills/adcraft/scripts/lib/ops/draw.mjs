@@ -3,10 +3,10 @@ import { projectWork, readReport } from "../codex-folder.mjs";
 import { AdcraftError } from "../errors.mjs";
 import { saveMedia } from "../media.mjs";
 import { agreed, assessCost, checkParameters, imageReferenceLimit, loadModels, quoteStep, resolveModel } from "../models.mjs";
-import { sanitizeTitle, titleFrom } from "../title.mjs";
+import { sanitizeTitle, taskTitles, titleFrom } from "../title.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { decisionHash, loadWorkflow, mutateWorkflow, oneEdit } from "../workflow.mjs";
-import { generationResult, modelGuidance, outputAsset, rememberSaveChoice, summarizeNodes, waitForNodes } from "./canvas.mjs";
+import { generationResult, hasResult, modelGuidance, outputAsset, rememberSaveChoice, summarizeNodes, waitForNodes } from "./canvas.mjs";
 import { shotNode } from "./codex-work.mjs";
 import { executorFor, projectState } from "./executor.mjs";
 import { newProject, resolveProject, showCanvas } from "./projects.mjs";
@@ -312,6 +312,65 @@ function referencesFirst(workflow, project, sources, problem, repeat) {
   };
 }
 
+// A Codex node needs every enabled input, including text. One that is being redone is not there yet either.
+function codexInputs(workflow, nodes) {
+  const selected = new Set(nodeIds(nodes));
+  const missing = new Set();
+  for (const { target_node_id, source, enabled } of workflow.bindings) {
+    const id = source.source_node_id;
+    if (!selected.has(target_node_id) || enabled === false || !id || selected.has(id)) continue;
+    const node = requiredNode(workflow, id);
+    if (inProgress(node) || !hasResult(node)) missing.add(node);
+  }
+  return [...missing];
+}
+
+const titles = (nodes, zh) => taskTitles(nodes.map(({ title }) => ({ title })), zh);
+
+// Nobody bills this work, so the conversation may retry it as soon as it has dealt with the reason.
+function codexInputsFirst(workflow, project, state, sources, repeat, zh) {
+  const active = sources.filter(inProgress);
+  const failed = sources.filter(failedBefore);
+  const project_id = project.id;
+  let step;
+  let summary;
+  if (active.length) {
+    step = { tool: "adcraft_tasks", arguments: { project_id }, why: zh ? "先完成正在处理的输入。" : "Finish the inputs in progress." };
+    summary = zh ? `${titles(active, zh)}仍在处理，完成后再运行依赖它的节点。`
+      : `Still in progress: ${titles(active)}. Run the nodes that depend on it afterwards.`;
+  } else {
+    step = { tool: "adcraft_run", arguments: { project_id, node_ids: nodeIds(sources).slice(0, 32) },
+      why: zh ? "先完成这些输入。" : "Finish these inputs first." };
+    summary = zh ? `${titles(sources, zh)}还没有结果，请先完成，再运行依赖它的节点。`
+      : `No result yet: ${titles(sources)}. Finish it, then run the nodes that depend on it.`;
+    if (failed.length) {
+      step.arguments.retry_failed = true;
+      step.why = zh ? "处理失败原因后重试。" : "Retry after dealing with the reason.";
+      summary = zh ? `${titles(failed, zh)}上次没有成功，请先重试，再运行依赖它的节点。`
+        : `No result after the last attempt: ${titles(failed)}. Retry it, then run the nodes that depend on it.`;
+    }
+  }
+  const { tool, arguments: { cost_id, confirm_cost, ...request } } = repeat;
+  return {
+    summary,
+    data: {
+      state: "needs_input", project, nodes: summarizeNodes(workflow, null, { nodeIds: nodeIds(sources), state, zh }),
+      next: [step, { tool, arguments: { ...request, project_id }, why: zh ? "输入完成后再运行一次。" : "Run this again when the inputs are there." }],
+    },
+  };
+}
+
+// The rest of the drafts can start. Return the ones that cannot, following chains inside the selection.
+function heldBack(workflow, nodes, sources) {
+  const held = new Set(nodeIds(sources));
+  for (const id of held) {
+    for (const { target_node_id, source, enabled } of workflow.bindings) {
+      if (enabled !== false && source.source_node_id === id) held.add(target_node_id);
+    }
+  }
+  return nodes.filter(node => held.has(node.node_id));
+}
+
 function missingSources(workflow, nodes) {
   const selected = new Set(nodeIds(nodes));
   const missing = new Set();
@@ -558,14 +617,28 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
       return { response: stoppedRun(project, state, selected, zh, true) };
     }
     const { nodes, all, skipped, items, catalog } = await runSelection(ctx, workflow, input, prepared, state, excluded);
-    const titles = excluded.length && providers.map(node => `“${sanitizeTitle(node.title)}”`).join(", ");
+    const names = excluded.length && providers.map(node => `“${sanitizeTitle(node.title)}”`).join(", ");
     const warning = excluded.length && (zh
-      ? `已跳过使用模型服务的节点${titles}。请逐个指定并确认费用后单独运行。`
-      : `Skipped provider nodes ${titles}. Name each one separately and confirm its cost before running it.`);
+      ? `已跳过使用模型服务的节点${names}。请逐个指定并确认费用后单独运行。`
+      : `Skipped provider nodes ${names}. Name each one separately and confirm its cost before running it.`);
     const outcome = { excluded, warning, executor };
     const override = local && executor === "provider";
     if (!nodes.length) return { ...outcome, skipped, ids: [], workflow };
-    const first = missingReferences(workflow, project, nodes, repeat) ?? outdatedReferences(workflow, project, nodes, repeat);
+    let first;
+    if (executor === "codex") {
+      const sources = codexInputs(workflow, nodes);
+      const held = input.all_drafts ? heldBack(workflow, nodes, sources) : nodes;
+      if (sources.length && held.length === nodes.length) first = codexInputsFirst(workflow, project, state, sources, repeat, zh);
+      else if (sources.length) {
+        outcome.held = zh ? `暂未启动${titles(held, zh)}，请先完成${titles(sources, zh)}。`
+          : `Not started yet: ${titles(held)}. Finish ${titles(sources)} first.`;
+        for (const node of held) {
+          skipped.push({ node_id: node.node_id, reason: "reference_unavailable" });
+          items.splice(nodes.indexOf(node), 1);
+          nodes.splice(nodes.indexOf(node), 1);
+        }
+      }
+    } else first = missingReferences(workflow, project, nodes, repeat) ?? outdatedReferences(workflow, project, nodes, repeat);
     if (executor === "provider") {
       if (first?.data.next[0].tool === "adcraft_wait") return { response: first };
       if (override && repeat.tool === "adcraft_answer") {
@@ -700,7 +773,7 @@ export async function run(ctx, input) {
 }
 
 /** Wait for what an admission started and describe it. */
-export async function finishRun(ctx, project, input, { response, ids, skipped, workflow, excluded, warning, executor }, start) {
+export async function finishRun(ctx, project, input, { response, ids, skipped, workflow, excluded, warning, held, executor }, start) {
   if (response && !warning) return response;
   const warnings = [];
   let result;
@@ -730,6 +803,7 @@ export async function finishRun(ctx, project, input, { response, ids, skipped, w
     result.data.provider_node_ids = excluded;
     warnings.push(warning);
   }
+  if (held) warnings.push(held);
   if (executor && result.data.executor) result.data.executor = executor;
   if (skipped?.length) result.data.skipped = skipped;
   if (warnings.length) result.data.warnings = [...(result.data.warnings ?? []), ...warnings];

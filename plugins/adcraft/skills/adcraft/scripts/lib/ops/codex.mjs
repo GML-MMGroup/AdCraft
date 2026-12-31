@@ -56,15 +56,31 @@ function next(project, tool, why, args = {}) {
   return [{ tool, arguments: { project_id: project.id, ...args }, why }];
 }
 
-function nextProjectStep(project, brief) {
+const checkFilm = (project, zh) => next(project, "adcraft_film",
+  zh ? "检查镜头是否齐全、声音是否完整、时长是否符合计划。" : "Check shot coverage, sound and length.");
+
+// What the conversation can do by itself once no task is open. Nothing if every remaining node has stopped.
+function nextProjectStep(project, brief, tasks, abilities) {
   const zh = brief.language === "zh";
   if (!brief.plan.exists) return next(project, "adcraft_plan", zh ? "按已确认的要求和选定的素材版本编写分镜。"
     : "Use the settled facts and pinned material versions.");
-  const drafts = brief.nodes.filter(node => node.executor === "codex" && !node.has_result &&
-    node.node_type !== "editing" && node.status === "draft").map(node => node.node_id);
+  const last = new Map(tasks.map(task => [task.node_id, task]));
+  const unfinished = brief.nodes.filter(node => !node.has_result && node.node_type !== "editing");
+  // Nothing that depends on a stopped node can start. The loop visits ids it adds itself.
+  const stopped = new Set(unfinished.filter(({ node_id, status }) => status === "failed" ||
+    last.get(node_id)?.status === "cancelled").map(node => node.node_id));
+  for (const id of stopped) {
+    for (const node of unfinished) if (node.input_node_ids.includes(id)) stopped.add(node.node_id);
+  }
+  const drafts = unfinished.filter(node => node.executor === "codex" && node.status === "draft" && !stopped.has(node.node_id));
   if (drafts.length) return next(project, "adcraft_run", zh ? "运行选定的草稿节点。" : "Start the intended draft nodes.",
-    { node_ids: drafts.slice(0, 32) });
-  return next(project, "adcraft_film", zh ? "检查镜头是否齐全、声音是否完整、时长是否符合计划。" : "Check shot coverage, sound and length.");
+    { node_ids: drafts.slice(0, 32).map(node => node.node_id) });
+  const retry = tasks.filter(({ node_id, kind, status, error }) => stopped.has(node_id) && ["failed", "blocked"].includes(status) &&
+    (error?.code === "codex_ability_missing" ? abilities && capability(abilities, kind, false).state === "available" : error?.retryable));
+  if (retry.length) return next(project, "adcraft_run", zh ? "处理失败原因后重试，再运行依赖它的节点。"
+    : "Deal with the reason and retry. Then run the nodes that depend on it.",
+    { node_ids: retry.slice(0, 32).map(task => task.node_id), retry_failed: true });
+  return stopped.size ? [] : checkFilm(project, zh);
 }
 
 export async function takeover(ctx, input) {
@@ -151,7 +167,10 @@ export async function takeover(ctx, input) {
   if (input.open !== false) warnings.push(...await showCanvas(ctx, project));
   ctx.session.accepted++;
   const { summary, ...action } = await guidance(work, current, queued, recovery, session, brief);
-  if (!action.next.length && !node) action.next = nextProjectStep(project, brief);
+  if (!action.next.length && !node) {
+    action.next = nextProjectStep(project, brief, current, abilities);
+    if (!action.next.length) action.next = checkFilm(project, brief.language === "zh");
+  }
   if (!action.next.length && node?.status === "draft" && !node.has_result && node.node_type !== "editing") {
     action.next = next(project, "adcraft_run", brief.language === "zh" ? "只运行这个 Codex 节点。" : "Start just this Codex node.",
       { node_ids: [node.node_id] });
@@ -225,6 +244,9 @@ export async function tasks(ctx, { project_id, shot_number, node_id, status = "a
     id: t.node_id, title: t.title, shot_number: t.shot_number, status: t.status === "claimed" ? "working" : t.status,
   }));
   const { summary, ...action } = await guidance(work, current, queued, recovery, report);
+  if (!action.next.length && action.state === "ready" && !shot_number && !node_id) {
+    action.next = nextProjectStep(project, await get(work, "/brief"), current, report?.abilities);
+  }
   return { summary, data: { ...action, project, tasks, queued, recovery, nodes, warnings: [] } };
 }
 

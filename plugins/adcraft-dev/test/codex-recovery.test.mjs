@@ -1,0 +1,149 @@
+// A shot that fails must not stop the others, and the conversation has to learn how to go on.
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+
+import { sha } from "../codex-canvas.mjs";
+import { codexMock, media } from "../codex-mock.mjs";
+import { example } from "../codex-schema.mjs";
+import { success } from "../harness.mjs";
+
+const { project_id } = example("brief");
+const { abilities, agent_model } = example("session-report.request");
+const agent = example("claim.request").agent;
+const report = { project_id, abilities, agent_model };
+const missing = reason => ({ state: "unavailable", reason });
+const generator = { state: "available", tool: "test_video", runs_in: "main" };
+
+const keyframe = number => ({ item_key: "key-" + number, purpose: "keyframe", title: "Frame " + number,
+  prompt: "Frame " + number, shot: { number, seconds: 5 } });
+const clip = number => ({ item_key: "clip-" + number, purpose: "clip", title: "Motion " + number,
+  prompt: "Motion " + number, shot: { number, seconds: 5 }, inputs: [{ item_key: "key-" + number }] });
+
+async function setup(t, items, { language = "zh", reported = abilities } = {}) {
+  const mock = await codexMock(t);
+  mock.brief.language = language;
+  const call = await mock.connect();
+  const ok = async (tool, args) => success(tool, await call(tool, args));
+  await ok("takeover", { ...report, abilities: reported });
+  await ok("plan", { items });
+  const task = id => mock.latest("node_" + id);
+  const finish = async id => {
+    const { task_id } = task(id);
+    const [work] = (await ok("claim", { task_ids: [task_id], ...agent })).claims;
+    const file = join(work.out, "result.png");
+    await writeFile(file, media.image);
+    return ok("submit", { task_id, file, file_sha256: sha(media.image), agent, method: "native_tool", tool: "test", review_note: "Checked." });
+  };
+  const fail = (id, retryable = true, stage = "failed") => ok("report", { task_id: task(id).task_id, stage,
+    problem: "tool_error", message: language === "zh" ? "图片工具超时" : "The picture tool timed out.", retryable });
+  return { mock, call, ok, task, finish, fail };
+}
+
+const steps = result => result.next.map(({ tool, arguments: { project_id, ...args } }) => [tool, args]);
+const shown = (result, id) => result.nodes.find(node => node.id === "node_" + id);
+
+for (const language of ["zh", "en"]) {
+  test("after a failed keyframe the conversation retries it and then runs the skipped clip, in " + language, async t => {
+    const { mock, ok, finish, fail } = await setup(t, [keyframe(1), keyframe(2), clip(2)], { language });
+    await ok("run", { all_drafts: true });
+    await finish("key_1");
+    await fail("key_2");
+    assert.equal(mock.workflow.nodes.find(node => node.node_id === "node_clip_2").latest_attempt.status, "skipped_dependency");
+
+    let canvas = await ok("canvas");
+    assert.equal(shown(canvas, "clip_2").status, "blocked");
+    assert.match(shown(canvas, "clip_2").error, language === "zh" ? /《Frame 2》/ : /“Frame 2”/);
+    assert.doesNotMatch(shown(canvas, "clip_2").error, /node_/);
+    const retry = ["adcraft_run", { node_ids: ["node_key_2"], retry_failed: true }];
+    assert.deepEqual(steps(await ok("tasks")), [retry]);
+
+    // Running the clip or everything first leads to the same retry, without an answer full of internal IDs.
+    for (const args of [{ node_ids: ["node_clip_2"] }, { all_drafts: true }]) {
+      const refused = await ok("run", args);
+      assert.equal(refused.state, "needs_input");
+      assert.deepEqual(steps(refused)[0], retry);
+      assert.match(refused.summary, /Frame 2/);
+      assert.doesNotMatch(refused.summary, /node_/);
+      if (language === "zh") assert.match(refused.summary, /\p{Script=Han}/u);
+      else assert.doesNotMatch(refused.summary, /\p{Script=Han}/u);
+    }
+
+    await ok("run", retry[1]);
+    await finish("key_2");
+    const again = ["adcraft_run", { node_ids: ["node_clip_2"] }];
+    assert.deepEqual(steps(await ok("tasks")), [again]);
+    canvas = await ok("canvas");
+    assert.equal(shown(canvas, "clip_2").status, "draft");
+    assert.equal(shown(canvas, "clip_2").error, undefined);
+    assert.equal(steps(canvas)[0][0], "adcraft_run");
+    await ok("run", again[1]);
+    assert.equal(mock.latest("node_clip_2").status, "waiting");
+  });
+}
+
+test("a shot that cannot start leaves the other drafts free to run", async t => {
+  const { mock, ok, fail } = await setup(t, [keyframe(1), clip(1)]);
+  await ok("run", { all_drafts: true });
+  await fail("key_1");
+  await ok("plan", { items: [keyframe(1), clip(1), keyframe(2), clip(2)] });
+  const result = await ok("run", { all_drafts: true });
+  assert.equal(mock.latest("node_key_2").status, "waiting");
+  assert.ok(mock.queued.some(item => item.node_id === "node_clip_2"));
+  assert.deepEqual(result.skipped.filter(item => item.reason === "reference_unavailable").map(item => item.node_id), ["node_clip_1"]);
+  assert.match(result.warnings.join(" "), /第 1 镜|Motion 1/);
+  assert.doesNotMatch(result.warnings.join(" "), /node_/);
+});
+
+test("work the user cancelled is not offered again", async t => {
+  const { ok, task } = await setup(t, [keyframe(1), clip(1)]);
+  await ok("run", { all_drafts: true });
+  await ok("cancel", { task_id: task("key_1").task_id });
+  assert.deepEqual(steps(await ok("tasks")).filter(([tool]) => tool === "adcraft_run"), []);
+  assert.equal(shown(await ok("canvas"), "clip_1").status, "blocked");
+});
+
+test("a failure that cannot be retried is left to the user", async t => {
+  const { ok, fail } = await setup(t, [keyframe(1), clip(1)]);
+  await ok("run", { all_drafts: true });
+  await fail("key_1", false);
+  assert.deepEqual(steps(await ok("tasks")), []);
+});
+
+test("a clip blocked for its missing tool is offered again once a conversation has that tool", async t => {
+  const { ok, call, task } = await setup(t, [{ ...clip(1), inputs: [] }], { reported: { ...abilities, video: missing("没有视频工具") } });
+  await ok("run", { all_drafts: true });
+  assert.equal((await call("claim", { task_ids: [task("clip_1").task_id], ...agent, role: "video" })).error.code, "codex_ability_missing");
+  assert.deepEqual(steps(await ok("tasks")), []);
+  const resumed = await ok("takeover", { ...report, abilities: { ...abilities, video: generator } });
+  assert.deepEqual(steps(resumed), [["adcraft_run", { node_ids: ["node_clip_1"], retry_failed: true }]]);
+});
+
+test("known blockers are listed in shot order, once for each reason", async t => {
+  for (const [language, expected] of [
+    ["zh", "第 1、2、3 镜只能登记为受阻，原因是没有视频工具。《Song》只能登记为受阻，原因是没有声音工具。"],
+    ["en", "Shots 1, 2, 3 can only be recorded as blocked. 没有视频工具. “Song” can only be recorded as blocked. 没有声音工具."],
+  ]) {
+    const items = [3, 1, 2].map(number => ({ ...clip(number), inputs: [] }));
+    items.push({ item_key: "song", purpose: "music", title: "Song", prompt: "Song", seconds: 15 });
+    const { mock, ok } = await setup(t, items, { language,
+      reported: { ...abilities, video: missing("没有视频工具"), audio: missing("没有声音工具") } });
+    const run = await ok("run", { all_drafts: true });
+    assert.equal(run.summary, expected);
+    assert.deepEqual(run.tasks.filter(task => task.shot_number).map(task => task.shot_number), [1, 2, 3]);
+    assert.equal(mock.tasks.length, 4);
+  }
+});
+
+test("an unfinished film names the shots it still needs instead of only refusing", async t => {
+  for (const [language, expected] of [["zh", /时间线未更新.*缺少第 1、2 镜/], ["en", /timeline was not changed.*Shots 1, 2 are missing/]]) {
+    const { ok, call } = await setup(t, [keyframe(1), keyframe(2), clip(1), clip(2)], { language });
+    await ok("run", { all_drafts: true });
+    const { error } = await call("film", { action: "assemble" });
+    assert.equal(error.code, "film_shots_missing");
+    assert.match(error.message, expected);
+    assert.deepEqual(error.details.missing_shot_numbers, [1, 2]);
+    assert.match(error.hint, /allow_incomplete/);
+  }
+});

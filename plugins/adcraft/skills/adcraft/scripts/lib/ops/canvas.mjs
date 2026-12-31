@@ -7,7 +7,7 @@ import { previewFor } from "../media.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { describeAttempts, openWork, stopped } from "./codex-work.mjs";
 import { projectWork, readReport } from "../codex-folder.mjs";
-import { taskTitle } from "../title.mjs";
+import { taskTitle, taskTitles } from "../title.mjs";
 import { checkFilm, executorFor, filmGuidance, projectState, updateRequired, usesCodex } from "./executor.mjs";
 import { resolveProject } from "./projects.mjs";
 
@@ -123,13 +123,33 @@ function waitReason(node, live, status) {
   return `${message} from ${missing.join(", ")}. ${error || "Run or reconnect the listed inputs on the canvas."}`;
 }
 
+/** Something another node can use. The words of a text node count even if nobody ran it. */
+export function hasResult({ node_type, output_asset_id, structured_content }) {
+  if (!["text", "script"].includes(node_type)) return Boolean(output_asset_id);
+  const texts = ["content", "script_text", "text"].map((key) => structured_content?.[key]);
+  return Boolean(texts.find((text) => typeof text === "string")?.trim());
+}
+
+// A run skips a Codex node when one of its inputs failed. That input can have arrived since.
+function skippedNode(workflow, node, byId, zh) {
+  const missing = [];
+  for (const { target_node_id, source, enabled } of workflow.bindings ?? []) {
+    if (target_node_id !== node.node_id || enabled === false) continue;
+    const input = byId.get(source.source_node_id);
+    if (input && !hasResult(input)) missing.push(input);
+  }
+  if (!missing.length) return { status: node.output_asset_id ? "ready" : "draft" };
+  const names = taskTitles(missing.map(({ title }) => ({ title })), zh);
+  return { status: "blocked", error: zh ? `先补齐${names}，再重新运行这个节点。` : `Finish ${names} first, then run this node again.` };
+}
+
 function mediaUrl(endpoints, assetId, versionId) {
   const url = new URL(`/api/v2/assets/${encodeURIComponent(assetId)}/content`, endpoints.web || endpoints.api);
   if (versionId) url.searchParams.set("v", versionId);
   return url.href;
 }
 
-export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = false, endpoints, state } = {}) {
+export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = false, endpoints, state, zh } = {}) {
   const byId = new Map(workflow.nodes.map((node) => [node.node_id, node]));
   const states = statuses(workflow.nodes, runtime);
   return [...new Set(nodeIds ?? byId.keys())].map((id) => {
@@ -154,6 +174,10 @@ export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = fa
       if (result.status === "failed" || result.status === "blocked") {
         result.error = cleanMessage((ended?.error ?? attemptError(node, live))?.message) ||
           "Check adcraft_tasks and the current Codex abilities.";
+      }
+      if (node.latest_attempt?.status === "skipped_dependency" && !rewritten(node)) {
+        delete result.error;
+        Object.assign(result, skippedNode(workflow, node, byId, zh));
       }
     }
     if (node.latest_attempt?.status === "cancelled" && status === "draft") result.error = "Generation was cancelled.";
@@ -263,9 +287,11 @@ function suggestRetries(data, workflow, runtime) {
   nodeSteps(data, ids, "adcraft_run", { retry_failed: true }, "Retry the failed generation. The provider may charge again.");
 }
 
-function canRunDraft(node) {
+function canRunDraft(node, shown) {
+  // Only a skipped Codex node is shown as a draft again, once its inputs are there.
+  const again = shown?.status === "draft" && node.latest_attempt?.status === "skipped_dependency";
   return node.status === "draft" && node.execution_mode !== "source_only" && node.node_type !== "editing" &&
-    (!node.latest_attempt || !["queued", "waiting", "running", "blocked", "skipped_dependency"].includes(node.latest_attempt.status)) &&
+    (!node.latest_attempt || again || !["queued", "waiting", "running", "blocked", "skipped_dependency"].includes(node.latest_attempt.status)) &&
     (!node.prompt_preparation || node.prompt_preparation.status === "ready") && node.generation_prompt?.trim();
 }
 
@@ -294,7 +320,8 @@ function editingReady(workflow, node) {
 
 async function suggestActions(ctx, data, workflow, nodeIds, local, zh, summary) {
   const project_id = data.project.id;
-  const drafts = workflow.nodes.filter((n) => (!nodeIds || nodeIds.includes(n.node_id)) && canRunDraft(n));
+  const shown = new Map(data.nodes.map((n) => [n.id, n]));
+  const drafts = workflow.nodes.filter((n) => (!nodeIds || nodeIds.includes(n.node_id)) && canRunDraft(n, shown.get(n.node_id)));
   if (drafts.length) {
     const args = nodeIds ? { node_ids: drafts.map((n) => n.node_id) } : { all_drafts: true };
     addNext(data, { tool: "adcraft_run", arguments: { project_id, ...args },
@@ -532,17 +559,18 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
   if (!canvasView && current.work) return current.work;
   const { workflow, runtime, turn, observed } = current;
   const ids = !canvasView && !nodeIds && observed?.size ? [...observed] : nodeIds;
+  const local = usesCodex(current.state);
+  const work = local && projectWork(ctx, await ctx.getApi(), project);
+  const report = work && await readReport(work);
   const nodes = summarizeNodes(workflow, runtime, {
-    nodeIds: ids, includePrompts, endpoints: await ctx.getEndpoints(), state: current.state,
+    nodeIds: ids, includePrompts, endpoints: await ctx.getEndpoints(), state: current.state, zh: report?.language === "zh",
   });
   const state = resultState(nodes, current, Boolean(nodeIds));
   const data = { state, project, nodes };
   if (current.state) data.executor = current.state.generation_executor;
   const summary = [];
   if (canvasView) data.connections = connections(workflow, nodeIds);
-  const local = usesCodex(current.state);
-  const work = local && !current.work && projectWork(ctx, await ctx.getApi(), project);
-  const { zh, retained, ordinary } = work ? await describeAttempts(work, nodes, await readReport(work))
+  const { zh, retained, ordinary } = work && !current.work ? await describeAttempts(work, nodes, report)
     : { zh: false, retained: [], ordinary: nodes };
   summary.push(...retained);
   if (ordinary.length && zh) {

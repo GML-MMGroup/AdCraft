@@ -20,6 +20,12 @@ export async function projectState(ctx, project) {
     if (!["provider", "codex"].includes(data?.generation_executor) || !Array.isArray(data.nodes)) {
       throw new AdcraftError("unexpected_response", "AdCraft did not identify the project executor.");
     }
+    // The nodes of one plan have no order of their own. People follow the shots, then the sound.
+    const place = ({ task, queued }) => {
+      const { shot_number, kind } = queued ?? task ?? {};
+      return shot_number ?? (kind === "audio" ? 1e6 : 0);
+    };
+    data.nodes.sort((a, b) => place(a) - place(b));
     return data;
   } catch (error) {
     if ([404, 405].includes(error.status) && (!error.code || error.code === `http_${error.status}`)) {
@@ -214,10 +220,18 @@ export async function film(ctx, input) {
   const { action = "check", editing_node_id, allow_incomplete = false } = input;
   let film, changed;
   if (action === "assemble") {
-    const { data } = await api.post(workflowPath(project) + "/film/assemble", {
-      json: { editing_node_id, allow_incomplete }, signal: ctx.signal,
-    });
-    ({ film, changed } = data);
+    try {
+      const { data } = await api.post(workflowPath(project) + "/film/assemble", {
+        json: { editing_node_id, allow_incomplete }, signal: ctx.signal,
+      });
+      ({ film, changed } = data);
+    } catch (error) {
+      if (error.code !== "film_shots_missing") throw error;
+      const summary = filmSummary(await checkFilm(ctx, project, editing_node_id), zh);
+      throw new AdcraftError(error.code, (zh ? "时间线未更新。" : "The timeline was not changed. ") + summary, {
+        details: error.details, hint: "Finish these shots first. Use allow_incomplete only for a requested preview.",
+      });
+    }
     film = verifiedFilm(film);
   } else film = await checkFilm(ctx, project, editing_node_id);
   return filmGuidance(project, film, zh, changed);

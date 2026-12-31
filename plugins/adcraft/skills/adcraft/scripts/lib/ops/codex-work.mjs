@@ -1,6 +1,6 @@
 import { AdcraftError } from "../errors.mjs";
 import { projectWork, readReport, recover } from "../codex-folder.mjs";
-import { taskTitle } from "../title.mjs";
+import { taskTitle, taskTitles } from "../title.mjs";
 import { projectState, updateRequired } from "./executor.mjs";
 
 const number = n => ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
@@ -66,11 +66,13 @@ function counts({ ordinary: tasks, retained, zh }, queued, ready, missing) {
       : `${number(n)}${noun ? " " + noun + (n === 1 ? "" : "s") : ""} ${n === 1 ? "is" : "are"} ${label}.`);
   };
   add(ready.length, "可领取", "ready to claim");
-  for (const [task, reason] of missing) {
-    const title = taskTitle(task, zh);
+  const blockers = new Map();
+  for (const [task, reason] of missing) blockers.set(reason, [...blockers.get(reason) ?? [], task]);
+  for (const [reason, blocked] of blockers) {
+    const titles = taskTitles(blocked, zh);
     const end = /[.!?。！？]$/.test(reason) ? "" : zh ? "。" : ".";
-    results.push(zh ? `${title}只能登记为受阻，原因是${reason}${end}`
-      : `${title} can only be recorded as blocked. ${reason}${end}`);
+    results.push(zh ? `${titles}只能登记为受阻，原因是${reason}${end}`
+      : `${titles} can only be recorded as blocked. ${reason}${end}`);
   }
   add(waiting, "正在等待输入", "waiting for inputs", ready.length ? "" : "task");
   add(queued.length - waiting, "正在排队，请稍后再查看", "being scheduled. Check again shortly");
@@ -143,9 +145,11 @@ export async function openWork(work, state, nodeIds) {
   const queued = [];
   const nodes = [];
   for (const id of selected) {
-    const { task, queued: waiting, executor } = byId.get(id) ?? {};
+    for (const source of byId.get(id)?.queued?.waiting_for_node_ids ?? []) selected.add(source);
+  }
+  for (const { node_id: id, task, queued: waiting, executor } of state.nodes) {
+    if (!selected.has(id)) continue;
     if (waiting) {
-      for (const source of waiting.waiting_for_node_ids ?? []) selected.add(source);
       queued.push(waiting);
       nodes.push({ id, type: waiting.kind, executor: "codex", title: waiting.title, status: "queued", shot_number: waiting.shot_number });
     } else if (task && ["waiting", "claimed", "publishing"].includes(task.status)) {

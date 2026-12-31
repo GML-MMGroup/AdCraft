@@ -19,6 +19,7 @@ const kinds = {
   music: ["audio", "bgm"], voice: ["audio", "general_audio"],
   clip: ["video", "general_video"], film: ["editing", "editing"],
 };
+const roles = { image: "image_reference", video: "video_reference", audio: "audio_reference" };
 const nodeId = key => "node_" + key.replaceAll("-", "_");
 const upload = example("claim").task.brief.inputs[0];
 const finalFilm = example("film.final");
@@ -35,6 +36,7 @@ export class Canvas {
   receipts = new Map();
   versions = new Map();
   items = new Map();
+  skipped = new Map();
   bytes = new Map([[upload.version_id, media.image]]);
   execution = 0;
 
@@ -76,19 +78,25 @@ export class Canvas {
   get workflow() {
     const { workflow_id, project_id, workflow_revision, nodes } = this.brief;
     return {
-      workflow_id, project_id, revision: workflow_revision, bindings: [], assets: [],
+      workflow_id, project_id, revision: workflow_revision, assets: [],
+      bindings: nodes.flatMap(n => n.input_node_ids.map(id => ({
+        binding_id: "bind_" + n.node_id + "_" + id, source: { kind: "node_output", source_node_id: id },
+        target_node_id: n.node_id, enabled: true, input_role: roles[this.node(id)?.node_type] ?? "text_context",
+      }))),
       nodes: nodes.map(n => ({
         ...n, position: { x: 0, y: 0 }, revision: 1, generation_prompt: n.excerpt,
         parameters: n.node_type === "editing" && this.editor ? { cutia_editor_v1: this.editor } : {},
         output_asset_id: n.asset_id, output_asset_version_id: n.version_id,
         latest_attempt: this.attempt(n.node_id),
         execution_mode: n.node_id === "node_upload" || this.items.get(n.node_id)?.text ? "source_only" : "generative",
-        structured_content: n.node_type === "editing" ? this.editing : {},
+        structured_content: n.node_type === "editing" ? this.editing : { content: this.items.get(n.node_id)?.text },
       })),
     };
   }
 
   attempt(id) {
+    if (this.skipped.has(id)) return { execution_id: this.skipped.get(id), status: "skipped_dependency",
+      error: { code: "skipped_dependency", message: "A required input ended without a usable result." } };
     const task = this.latest(id);
     if (!task || isOpen(task) || this.queued.some(q => q.node_id === id)) return null;
     return { execution_id: task.execution_id, status: task.status === "blocked" ? "failed" : task.status, error: task.error };
@@ -135,6 +143,7 @@ export class Canvas {
     for (const node of selected) {
       node.status = "working";
       const { node_id, title, shot_number, node_type } = node;
+      this.skipped.delete(node_id);
       if (node.executor === "provider") {
         providers.push(node_id);
         continue;
@@ -147,6 +156,22 @@ export class Canvas {
       execution_id: "exec_" + this.execution, accepted_node_ids, joined_node_ids: [], skipped: [],
       waiting_node_ids: this.queued.map(item => item.node_id),
     };
+  }
+
+  /** An attempt ended without a result. Queued nodes that needed it are skipped in the same run. */
+  end(task, status, error = null) {
+    Object.assign(task, { status, error });
+    const node = this.node(task.node_id);
+    node.status = node.has_result ? "ready" : status === "cancelled" ? "draft" : "failed";
+    const ended = new Set(node.has_result ? [] : [task.node_id]);
+    for (const id of ended) {
+      for (const { node_id } of this.queued.filter(q => q.waiting_for_node_ids.includes(id))) {
+        this.queued = this.queued.filter(q => q.node_id !== node_id);
+        this.skipped.set(node_id, "exec_" + this.execution);
+        this.node(node_id).status = "draft";
+        ended.add(node_id);
+      }
+    }
   }
 
   releaseReady() {
