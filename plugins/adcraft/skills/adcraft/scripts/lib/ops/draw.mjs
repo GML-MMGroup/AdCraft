@@ -29,10 +29,10 @@ function requiredNode(workflow, id) {
 
 function confirm(tool, input, assessment, project, { note, selectionChanged, first, override = false } = {}) {
   const { needsConfirmation, cost, costId } = assessment;
-  const approved = agreed(input, assessment);
+  const approved = override ? input.confirm_cost === true && input.cost_id === costId : agreed(input, assessment);
   const changed = approved ? selectionChanged : input.cost_id !== undefined && input.cost_id !== costId;
   const sources = first?.data.next[0].arguments;
-  if (sources && !sources.retry_failed && !changed && approved && input.cost_id && cost.billed_by.length) {
+  if (!override && sources && !sources.retry_failed && !changed && approved && input.cost_id && cost.billed_by.length) {
     const ids = assessment.split(sources.node_ids);
     first.data.next = first.data.next.map((step, i) => ({
       ...quoteStep(step.tool, step.arguments, ids[i], cost),
@@ -54,20 +54,42 @@ function confirm(tool, input, assessment, project, { note, selectionChanged, fir
   };
 }
 
+function providerBillingConfirmation(project, workflow, nodes, items, { wait_seconds, retry_failed }, zh) {
+  const message = zh
+    ? "项目的计费设置已更改，未启动任何任务。请逐项确认模型服务费用。"
+    : "Project billing settings changed. Nothing started. Confirm the provider cost for each node before trying again.";
+  const next = nodes.map((node, i) => {
+    const { costId, cost } = assessCost([items[i]], runInputs(workflow, [node], true));
+    return quoteStep("adcraft_run", {
+      project_id: project.id, node_ids: [node.node_id], wait_seconds, retry_failed,
+    }, costId, cost);
+  });
+  return {
+    summary: message,
+    data: {
+      state: "needs_confirmation", code: "provider_billing_confirmation_required", project,
+      cost: assessCost(items).cost, pending: null, warnings: [], next,
+    },
+  };
+}
+
 function incoming(workflow, id) {
   return workflow.bindings.filter((binding) => binding.target_node_id === id && binding.enabled !== false);
 }
 
 // Bindings and the versions they deliver can change without advancing the target revision.
-function runInputs(workflow, nodes, delivered = []) {
+function runInputs(workflow, nodes, override, delivered = []) {
   const byId = new Map(workflow.nodes.map(n => [n.node_id, n]));
   for (const id of delivered) byId.delete(id);
-  return nodes.map(({ node_id, revision, output_asset_version_id }) => {
+  return nodes.map(({ node_id, revision, output_asset_version_id, latest_attempt }) => {
     const inputs = incoming(workflow, node_id).map(({ binding_id, input_role, order, source, metadata }) => {
       const from = byId.get(source.source_node_id);
       return [binding_id, input_role, order, source, metadata, from?.revision, from?.output_asset_version_id];
     });
-    return [node_id, revision, output_asset_version_id, inputs.sort()];
+    const entry = [node_id, revision, output_asset_version_id, inputs.sort()];
+    // A switch to Codex or a failed paid attempt can leave the node revision unchanged.
+    if (override) entry.push("codex", workflow.workflow_id, latest_attempt?.execution_id);
+    return entry;
   });
 }
 
@@ -323,7 +345,7 @@ export async function runCost(ctx, workflow, nodes, items, catalog, replacement,
   }
   const all = [...targets.keys()];
   function quote(batch, delivered) {
-    const inputs = runInputs(workflow, batch.filter(n => n.node_id), delivered);
+    const inputs = runInputs(workflow, batch.filter(n => n.node_id), state?.generation_executor === "codex", delivered);
     if (replacement && batch.includes(nodes[0])) inputs.push(replacement);
     return assessCost(batch.map(n => targets.get(n)), inputs);
   }
@@ -542,16 +564,20 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
       ? `已跳过使用模型服务的节点${titles}。请逐个指定并确认费用后单独运行。`
       : `Skipped provider nodes ${titles}. Name each one separately and confirm its cost before running it.`);
     const outcome = { excluded, warning, executor };
+    const override = local && executor === "provider";
     if (!nodes.length) return { ...outcome, skipped, ids: [], workflow };
     const first = missingReferences(workflow, project, nodes, repeat) ?? outdatedReferences(workflow, project, nodes, repeat);
-    if (items.some(Boolean)) {
+    if (executor === "provider") {
       if (first?.data.next[0].tool === "adcraft_wait") return { response: first };
+      if (override && repeat.tool === "adcraft_answer") {
+        return { response: providerBillingConfirmation(project, workflow, nodes, items, input, zh) };
+      }
       const assessment = cost ?? await runCost(ctx, workflow, nodes, items, catalog, null, state);
-      if (prepared) input.cost_id ??= assessCost([prepared], runInputs(workflow, nodes)).costId;
+      if (prepared) input.cost_id ??= assessCost([prepared], runInputs(workflow, nodes, prepared.override)).costId;
       const selectionChanged = quoted !== undefined && quoted !== assessment.costId;
       quoted = assessment.costId;
       // Repeating the whole selection notices a finished source that somebody edits before the user agrees.
-      const confirmation = confirm("adcraft_run", input, assessment, project, { selectionChanged, first, override: local });
+      const confirmation = confirm("adcraft_run", input, assessment, project, { selectionChanged, first, override });
       if (confirmation) {
         if (!input.all_drafts && skipped.length) {
           confirmation.data.nodes = summarizeNodes(workflow, null, {
@@ -566,6 +592,7 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
     const json = {
       // Servers without a choice of executor refuse fields they do not know.
       ...(state && { require_executor: required }),
+      ...(override && { confirm_provider_billing: true }),
       scope: all ? "all_drafts" : "selected_nodes",
       node_ids: all ? [] : nodeIds(nodes),
       retry_failed: prepared ? nodes.some((node) => node.status === "failed") : input.retry_failed === true,
@@ -579,6 +606,10 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
         json, idempotencyKey, ifMatch: etag, signal: ctx.signal,
       }));
     } catch (error) {
+      if (error.code === "provider_billing_confirmation_required" && executor === "provider") {
+        const retry = { wait_seconds: input.wait_seconds, retry_failed: json.retry_failed };
+        return { response: providerBillingConfirmation(project, workflow, nodes, items, retry, zh) };
+      }
       if (error.code !== "node_executor_changed") throw error;
       return { response: stoppedRun(project, await projectState(ctx, project), selected, zh, true) };
     }
@@ -874,7 +905,7 @@ async function generate(ctx, input, project, plan, start) {
     };
     const { ids, response, executor } = await admit(ctx, project, request, { ...plan, nodes });
     admitted = Boolean(ids?.length);
-    if (response?.data.code === "node_executor_changed") {
+    if (response?.data.code === "node_executor_changed" || response?.data.code === "provider_billing_confirmation_required") {
       result = response;
     } else if (response?.data.cost) {
       result = response;
@@ -1052,7 +1083,7 @@ export async function redraw(ctx, input) {
   checkNewBindings(refs, workflow.bindings, replace?.node_id);
   const result = await generate(ctx, input, project, {
     prompt: newTake ? `${previousPrompt}\n\n${prompt}` : prompt,
-    title: input.title?.trim(), originalTitle: node.title, model, count: 1, parameters, refs, replace,
+    title: input.title?.trim(), originalTitle: node.title, model, count: 1, parameters, refs, replace, override,
     warnings: checkedInput.warnings,
   }, start);
   if (note) result.summary += " " + note;

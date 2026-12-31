@@ -4,7 +4,7 @@ import { AdcraftError } from "../errors.mjs";
 import { assertAllowedOrigin } from "../http.mjs";
 import { sanitizeTitle, taskTitle } from "../title.mjs";
 import { failure } from "../context.mjs";
-import { checkedSession, register, sessionIdFor } from "../codex-session.mjs";
+import { checkedSession, modelChange, register, sameModel, sessionIdFor } from "../codex-session.mjs";
 import {
   currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, sha, taskPath,
 } from "../codex-folder.mjs";
@@ -30,11 +30,25 @@ async function get(work, suffix, query) {
   }
 }
 
-function compact({ task_id, node_id, kind, title, shot_number, status, stage, stage_note, error, claim, input_version, result }) {
+function compact({ task_id, node_id, attempt_no, kind, title, shot_number, status, stage, stage_note, error, claim, input_version, result }) {
   return {
-    task_id, node_id, kind, title, shot_number, status, stage, stage_note, error, claim, input_version,
-    version_id: result?.version_id ?? result?.text_version_id,
+    task_id, node_id, attempt_no, kind, title, shot_number, status, stage, stage_note, error, claim, input_version,
+    version_id: result?.version_id ?? result?.text_version_id, version_no: result?.version_no,
   };
+}
+
+const isOpen = task => ["waiting", "claimed", "publishing"].includes(task.status);
+
+// /codex has one latest task per node. A queued retry supersedes it even before a new task exists.
+function currentTasks(state, selected) {
+  if (!state) throw updateRequired();
+  const current = [], queued = [];
+  for (const item of state.nodes) {
+    if (item.queued) {
+      if (selected(item.queued)) queued.push(item.queued);
+    } else if (item.task && selected(item.task)) current.push(item.task);
+  }
+  return { current, queued };
 }
 
 function next(project, tool, why, args = {}) {
@@ -83,7 +97,23 @@ export async function takeover(ctx, input) {
   if (input.node_id && node?.executor !== "codex") {
     throw new AdcraftError("codex_required", "Choose an existing Codex node. Use adcraft_executor for an authorized change.");
   }
-  const session = await register(work, { ...input, workflow_id: project.workflow_id, language: brief.language });
+  const earlier = await readReport(work);
+  const previous = modelChange(earlier?.agent_model, input.agent_model);
+  if (previous && !input.confirm_model_change) {
+    const from = sanitizeTitle(previous), to = sanitizeTitle(input.agent_model.used);
+    const question = brief.language === "zh" ? `可以把子代理模型从 ${from} 改为 ${to} 吗？`
+      : `May I change the worker model from ${from} to ${to}?`;
+    return {
+      summary: question,
+      data: {
+        state: "needs_confirmation", project, nodes: [], pending: { question }, warnings: [],
+        next: next(project, "adcraft_takeover", "Add confirm_model_change only after explicit approval.", input),
+      },
+    };
+  }
+  const keepApproval = earlier?.confirm_model_change && sameModel(earlier.agent_model.used, input.agent_model.used);
+  const session = await register(work, { ...input, workflow_id: project.workflow_id, language: brief.language,
+    confirm_model_change: input.confirm_model_change || keepApproval });
   if (!node && brief.generation_executor === "provider") {
     await changeProjectExecutor(ctx, project, "codex");
     brief = await get(work, "/brief");
@@ -101,15 +131,12 @@ export async function takeover(ctx, input) {
   }
   const nodes = node ? brief.nodes.filter(n => scope.has(n.node_id)) : brief.nodes;
   const materials = node ? brief.materials.filter(m => scope.has(m.node_id)) : brief.materials;
-  const state = brief.generation_executor === "codex" ? await projectState(ctx, project) : null;
-  const provider_node_ids = state ? [...new Set([...(state.provider_node_ids ?? []),
+  const state = await projectState(ctx, project);
+  const { current, queued } = currentTasks(state, item => !node || item.node_id === node.node_id);
+  const provider_node_ids = brief.generation_executor === "codex" ? [...new Set([...(state.provider_node_ids ?? []),
     ...state.nodes.filter(n => n.executor === "provider").map(n => n.node_id)])].filter(id => !node || scope.has(id)) : [];
-  const list = await get(work, "/tasks", { status: "all", node_id: input.node_id, limit: 100 });
-  const attempts = list.tasks;
-  const queued = list.queued.filter(item => !node || item.node_id === node.node_id);
-  const active = attempts.filter(t => ["waiting", "claimed", "publishing"].includes(t.status));
-  const recovery = await recover(work, attempts);
-  const tasks = active.map(compact);
+  const recovery = await recover(work, current);
+  const tasks = current.filter(isOpen).map(compact);
   const capabilities = {};
   for (const kind of ["text", "image", "video", "audio"]) {
     capabilities[kind] = { ...capability(abilities, kind, false), with_references: capability(abilities, kind, true) };
@@ -126,7 +153,7 @@ export async function takeover(ctx, input) {
   }
   if (input.open !== false) warnings.push(...await showCanvas(ctx, project));
   ctx.session.accepted++;
-  const { summary, ...action } = guidance(project, tasks, queued, recovery, session);
+  const { summary, ...action } = await guidance(work, current, queued, recovery, session, brief);
   if (!action.next.length && !node) action.next = nextProjectStep(project, brief);
   if (!action.next.length && node?.status === "draft" && !node.has_result && node.node_type !== "editing") {
     action.next = next(project, "adcraft_run", "Start just this Codex node.", { node_ids: [node.node_id] });
@@ -172,30 +199,33 @@ export async function tasks(ctx, { project_id, shot_number, node_id, status = "a
   const work = await open(ctx, project_id);
   const { project } = work;
   const selected = item => (!shot_number || item.shot_number === shot_number) && (!node_id || node_id === item.node_id);
-  const query = { node_id, status, limit: 100 };
-  let list = await get(work, "/tasks", query);
+  const history = status === "open" ? [] : (await get(work, "/tasks", { node_id, status, limit: 100 })).tasks.filter(selected);
+  const read = async request => currentTasks(await projectState(request, project), selected);
+  let { current, queued } = await read(ctx);
   // A server still admitting the run may briefly show a queue with no dependencies.
-  const scheduling = q => selected(q) && !q.waiting_for_node_ids?.length;
-  if (list.queued.some(scheduling)) {
+  const scheduling = q => !q.waiting_for_node_ids?.length;
+  if (queued.some(scheduling)) {
     const timeout = AbortSignal.timeout(3000);
     const signal = AbortSignal.any([work.signal, timeout]);
     try {
       do {
         await delay(150, undefined, { signal });
-        list = await get({ ...work, signal }, "/tasks", query);
-      } while (list.queued.some(scheduling));
+        ({ current, queued } = await read({ ...ctx, signal }));
+      } while (queued.some(scheduling));
     } catch (error) {
       if (!timeout.aborted || work.signal.aborted) throw error;
     }
   }
-  const tasks = list.tasks.filter(selected).map(compact);
-  const queued = list.queued.filter(selected);
+  if (status === "open") current = current.filter(isOpen);
+  // History is capped. Keep older nodes' current assignments visible and actionable too.
+  const listed = new Map([...history, ...current].map(task => [task.task_id, task]));
+  const tasks = [...listed.values()].map(compact);
   const report = await readReport(work);
-  const recovery = report ? await recover(work, tasks) : [];
-  const nodes = [...tasks, ...queued.map(t => ({ ...t, status: "queued" }))].map(t => ({
+  const recovery = report ? await recover(work, current) : [];
+  const nodes = [...current, ...queued.map(t => ({ ...t, status: "queued" }))].map(t => ({
     id: t.node_id, title: t.title, shot_number: t.shot_number, status: t.status === "claimed" ? "working" : t.status,
   }));
-  const { summary, ...action } = guidance(project, tasks, queued, recovery, report);
+  const { summary, ...action } = await guidance(work, current, queued, recovery, report);
   return { summary, data: { ...action, project, tasks, queued, recovery, nodes, warnings: [] } };
 }
 
@@ -255,15 +285,14 @@ export async function report(ctx, { project_id, task_id, stage, note, problem, m
 
 export async function submit(ctx, input) {
   const work = await open(ctx, input.project_id);
-  const { project } = work;
   const result = await locked(work, input.task_id, () => returnResult(ctx, work, input));
   const { released_node_ids = [] } = result.data.receipt;
   if (released_node_ids.length) {
     try {
-      const list = await get(work, "/tasks", { status: "open", limit: 100 });
-      const ready = list.tasks.filter(t => released_node_ids.includes(t.node_id) && t.status === "waiting").map(compact);
+      const { current } = currentTasks(await projectState(ctx, work.project), t => released_node_ids.includes(t.node_id));
+      const ready = current.filter(t => t.status === "waiting").map(compact);
       result.data.ready_tasks = ready;
-      if (ready.length) result.data.next = guidance(project, ready, [], [], await readReport(work)).next;
+      if (ready.length) result.data.next = (await guidance(work, ready, [], [], await readReport(work))).next;
     } catch {
       result.data.warnings.push("Result accepted. Check adcraft_tasks for newly ready work.");
     }

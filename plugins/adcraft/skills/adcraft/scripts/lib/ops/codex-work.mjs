@@ -1,13 +1,37 @@
 import { AdcraftError } from "../errors.mjs";
 import { projectWork, readReport, recover } from "../codex-folder.mjs";
+import { taskTitle } from "../title.mjs";
 import { projectState, updateRequired } from "./executor.mjs";
 
 const number = n => ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
   "Ten", "Eleven", "Twelve"][n] ?? String(n);
 
-function counts(tasks, queued, ready, zh) {
+export const stopped = status => ["blocked", "failed", "cancelled"].includes(status);
+
+// A restored version need not be the result of the last successful task.
+export async function describeAttempts(work, items, report, brief) {
+  const ended = items.filter(item => item.executor !== "provider" && stopped(item.status));
+  if (!brief && (!report || ended.length)) {
+    brief = (await work.api.get(work.path + "/brief", { signal: work.signal })).data;
+  }
+  const zh = (brief?.language ?? report?.language) === "zh";
+  const retained = new Map();
+  for (const item of ended) {
+    const node = brief.nodes.find(n => n.node_id === (item.node_id ?? item.id));
+    if (!node?.has_result || node.executor !== "codex") continue;
+    const version = brief.materials.find(m => m.version_id === node.version_id)?.version_no;
+    const title = taskTitle(node, zh);
+    const outcome = zh ? { blocked: "受阻", failed: "失败", cancelled: "已取消" }[item.status]
+      : { blocked: "was blocked", failed: "failed", cancelled: "was cancelled" }[item.status];
+    retained.set(item, zh ? `${title}重做${outcome}，仍显示${version ? "第 " + version + " 版" : "原版本"}。`
+      : `The redo for ${title} ${outcome}. ${version ? "Version " + version : "The previous version"} is still visible.`);
+  }
+  return { zh, retained: [...retained.values()], ordinary: items.filter(item => !retained.has(item)) };
+}
+
+function counts({ ordinary: tasks, retained, zh }, queued, ready) {
   const waiting = queued.filter(q => q.waiting_for_node_ids?.length).length;
-  const results = [];
+  const results = [...retained];
   const add = (n, status, label, noun = "task") => {
     if (n) results.push(zh ? `${n} 项任务${status}。`
       : `${number(n)}${noun ? " " + noun + (n === 1 ? "" : "s") : ""} ${n === 1 ? "is" : "are"} ${label}.`);
@@ -19,22 +43,23 @@ function counts(tasks, queued, ready, zh) {
   add(tasks.filter(t => t.status === "blocked").length, "受阻", "blocked");
   add(tasks.filter(t => t.status === "failed").length, "失败", "unsuccessful");
   add(tasks.filter(t => t.status === "cancelled").length, "已取消", "cancelled");
-  if (!results.length) add(tasks.filter(t => t.status === "succeeded").length, "已完成", "complete");
+  add(tasks.filter(t => t.status === "succeeded").length, "已完成", "complete");
   return results.join(zh ? "" : " ") || (zh ? "当前没有待处理的任务。" : "No tasks are pending.");
 }
 
 // Use one decision for the run, canvas, task list and takeover so no view waits on its own work.
-export function guidance(project, tasks, queued, recovery, report) {
-  const project_id = project.id;
-  const zh = report?.language === "zh";
+export async function guidance(work, tasks, queued, recovery, report, brief) {
+  const project_id = work.project.id;
+  const display = await describeAttempts(work, tasks, report, brief);
+  const { zh } = display;
   const step = (tool, args, why) => [{ tool, arguments: { project_id, ...args }, why }];
   const recovered = recovery.find(entry => !entry.other_session && (entry.files.length || entry.pending));
   const ready = tasks.filter(t => t.status === "waiting" || (t.status === "claimed" &&
     (t.claim?.expired || recovery.some(entry => entry.task_id === t.task_id && entry.reclaim))));
-  const result = { state: "ready", pending: null, next: [], summary: counts(tasks, queued, ready, zh) };
+  const result = { state: "ready", pending: null, next: [], summary: counts(display, queued, ready) };
   if (recovered && !recovered.reclaim) {
     const { task_id, pending } = recovered;
-    result.summary = zh ? "已有结果可供检查，请核对后提交。" : "A recovered result is ready for review and submission.";
+    result.summary += zh ? "已有结果可供检查，请核对后提交。" : " A recovered result is ready for review and submission.";
     result.next = step("adcraft_submit", {
       task_id, ...pending?.execution, file: pending?.file, file_sha256: pending?.file_sha256,
       contains_version_ids: pending?.contains_version_ids?.length ? pending.contains_version_ids : undefined,
@@ -43,23 +68,24 @@ export function guidance(project, tasks, queued, recovery, report) {
   }
   const task = ready.find(t => t.task_id === recovered?.task_id) ?? ready[0];
   if (task) {
-    const main = report?.abilities[task.kind]?.runs_in === "main" || recovered?.agent?.role === "main";
+    const saved = recovery.find(entry => entry.task_id === task.task_id && entry.reclaim);
+    const main = saved ? saved.agent.role === "main" : report?.abilities[task.kind]?.runs_in === "main";
     const model = report?.agent_model;
-    if (!main && model?.requested && !model.used) {
+    if (!saved && !main && model?.requested && !model.used) {
       const question = zh ? "指定的子代理模型不可用，可以改用哪个模型？"
         : "The requested worker model is unavailable. Which model may I use?";
-      return { state: "needs_input", summary: question, pending: { question },
+      return { state: "needs_input", summary: result.summary + (zh ? "" : " ") + question, pending: { question },
         next: step("adcraft_takeover", {}, "Report the approved model before claiming.") };
     }
-    const role = main ? "main" : recovered?.agent?.role ?? (task.kind === "text" ? "planning" : task.kind);
-    const label = main ? (zh ? "主代理" : "Main agent") : recovered?.agent?.label ?? role;
+    const role = main ? "main" : task.kind === "text" ? "planning" : task.kind;
+    const label = main ? (zh ? "主代理" : "Main agent") : role;
     const why = main ? (zh ? "主代理必须亲自调用该工具。" : "The main agent must call this tool.")
       : (zh ? "用实际执行的子代理和模型领取任务。" : "Claim for the selected worker and model.");
     const check = zh ? "先检查已有文件，无需重新生成。" : " Check existing files before generating again.";
     result.next = step("adcraft_claim", {
-      task_ids: [task.task_id], role, label, model: main ? report?.abilities.text.model : model?.used ?? recovered?.agent?.model,
-      own_file: recovered?.own_file || undefined,
-    }, why + (recovered || task.claim?.expired ? check : ""));
+      task_ids: [task.task_id], ...(saved?.agent ?? { role, label, model: main ? report?.abilities.text.model : model?.used }),
+      own_file: saved?.own_file || undefined,
+    }, why + (saved || task.claim?.expired ? check : ""));
   } else if (queued.length || tasks.some(t => ["claimed", "publishing"].includes(t.status))) {
     result.state = "working";
     result.next = step("adcraft_tasks", {}, zh ? "稍后再查看任务和可用输入。" : "Check again for assignments and available inputs.");
@@ -74,10 +100,11 @@ export async function openWork(work, state, nodeIds) {
   const byId = new Map(state.nodes.map((node) => [node.node_id, node]));
   const selected = new Set(nodeIds ?? byId.keys());
   const tasks = [];
+  const finished = [];
   const queued = [];
   const nodes = [];
   for (const id of selected) {
-    const { task, queued: waiting } = byId.get(id) ?? {};
+    const { task, queued: waiting, executor } = byId.get(id) ?? {};
     if (waiting) {
       for (const source of waiting.waiting_for_node_ids ?? []) selected.add(source);
       queued.push(waiting);
@@ -86,12 +113,16 @@ export async function openWork(work, state, nodeIds) {
       const { task_id, kind, title, status, shot_number, stage, claim, error, input_version } = task;
       tasks.push({ task_id, node_id: id, kind, title, status, shot_number, stage, claim, error, input_version });
       nodes.push({ id, type: kind, executor: "codex", title, shot_number, status: status === "waiting" ? "waiting" : "working" });
+    } else if (task && executor === "codex") {
+      finished.push(task);
+      nodes.push({ id, type: task.kind, executor, title: task.title, shot_number: task.shot_number,
+        status: task.status === "succeeded" ? "ready" : task.status });
     }
   }
   if (!tasks.length && !queued.length) return null;
   const report = await readReport(work);
   const recovery = report && work.root ? await recover(work, tasks) : [];
-  const { summary, ...action } = guidance(project, tasks, queued, recovery, report);
+  const { summary, ...action } = await guidance(work, [...tasks, ...finished], queued, recovery, report);
   return {
     summary, data: { ...action, project, executor: state.generation_executor, nodes, tasks, queued, recovery, warnings: [] },
   };

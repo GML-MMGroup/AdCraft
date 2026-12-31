@@ -4,36 +4,38 @@
 
 > $adcraft Continue my Yibin noodle ad in Codex. Use the uploaded references, delegate the shots to GPT 6.3 Astra and export the 30-second film.
 
-The main agent directs and reviews. It alone calls AdCraft. A worker with a
-task folder follows only its assignment and returns a path to the parent.
+Only the main agent calls AdCraft. Workers follow their briefs and return
+file paths for review.
 
 ## 1. Check this session and open the project
 
-Find the existing project by ID or name and keep its executor. A request for
-Codex subagents to make the media chooses Codex. Invoking the plugin alone
-does not. Ask once for a new campaign if unspecified.
+Find the project by ID or name. Keep its executor unless asked to switch.
+Asking for Codex workers chooses Codex. For a new campaign, ask once if
+unspecified.
 
-Inspect the tools exposed **here** and their parameters. Never spend quota on
-a test generation. For each of the six entries in `abilities`, give `state`
+Inspect this session's tools and parameters without generating samples.
+For each entry in `abilities`, give `state`
 (`available`, `unavailable` or `unknown`), actual `tool`, `model`, `runs_in`
 (`main`, `subagent` or `both`) when known, and a `reason` for any gap.
-A connector with its own account or credits, such as Higgsfield, is an outside
-service. Report it as an ability only if the user asked for it in this
-conversation, with its real name as the `tool`.
+For connectors with separate accounts or credits, report the real `tool`
+only if requested here.
 
 | Ability | Check |
 | --- | --- |
-| `text` | Can the current model write a script or shot list? |
-| `reference_input` | Can the intended tool use the assigned local media as input? |
-| `image` | Is a real generator such as `image_gen__imagegen` exposed? |
-| `video` | Is there a tool that generates a playable clip? `video_understanding_*` only inspects footage. |
-| `audio` | Can this session generate and retrieve the requested sound or voice? |
-| `file_return` | Can the main agent read the output file and send it with `adcraft_submit`? |
+| `text` | Can the model write a script or shot list? |
+| `reference_input` | Does the tool accept local media? |
+| `image` | Is a generator like `image_gen__imagegen` available? |
+| `video` | Can it generate clips? `video_understanding_*` only inspects footage. |
+| `audio` | Can you generate and retrieve sound or voice? |
+| `file_return` | Can the main agent read the file and call `adcraft_submit`? |
 
 Check `list_agent_models` and available slots. Map “GPT 6.3 Astra” to the
 listed ID `gpt-6.3-astra`. Report `agent_model.requested`, `used`,
 `available` and any `reason`. If unavailable, omit `used` and ask before
 changing models or doing delegated work yourself. Continue independent work.
+Only after approval, report the replacement and reason with
+`confirm_model_change: true`. To reassign unfinished work, first use
+`adcraft_report` with `stage: "release"`, then claim again.
 
 Each conversation calls `adcraft_takeover` with `project_id`, `abilities`
 and `agent_model`. Repeat when capabilities change. Set `use_codex: true`
@@ -70,22 +72,22 @@ work with `replace_finished` needs consent.
 
 Use `adcraft_run` for selected drafts or `adcraft_draw` for one picture or
 clip. In a Codex project, `all_drafts` skips `provider_node_ids`. Run each
-provider override separately by ID only after explicit cost approval for
-that run. Add `confirm_cost: true` yourself then. Never pass it for Codex.
-If executors changed, inspect the canvas again. Use `adcraft_tasks` to
+provider override by ID. Only after approval for that run, send its
+`cost_id` and `confirm_cost: true`. Never pass consent for Codex work.
+If billing changes, ask again. Use `adcraft_tasks` to
 claim ready work and see missing inputs. Refresh scheduling or busy tasks.
 Never loop on `adcraft_wait` for your own work.
 
 ## 3. Claim and delegate
 
 Use `adcraft_claim` with `task_ids`, `role`, `label` and the reported worker
-`model`. If the tool runs only in the main agent, claim as `main` and call
-it yourself. Read the brief, verified inputs and output conditions. Check
-`recovery` and `out` first. Respect live claims. Only use `take_over` for a
-deliberate handoff.
+`model`. Claim main-only tools as `main` and call them yourself. Read the
+brief, verified inputs and output conditions. Check `recovery` and `out`
+first. Keep the original maker on restart. Use `take_over` only for an
+intentional handoff.
 
-Use up to three workers. Start independent product and sound tasks together.
-Divide keyframes after the product is ready, then clips after each keyframe.
+Use up to three workers. Start product and sound together. After the product,
+divide keyframes, then clips as their keyframes finish.
 Call `collaboration.spawn_agent({task_name, model, fork_turns: "none", message})`
 with the chosen model, or the host default if unspecified. Workers have
 their own tools and may lack your restrictions. Pass the **entire**
@@ -109,12 +111,11 @@ const { output_hint } = await tools.image_gen__imagegen({
 text(output_hint)
 ```
 
-Copy the indicated file into `out`. Leave the original in place. For audio
-where supported, use `sound_generate_audio` with caption, seconds (up to 180)
-and transcript settings as needed. Retrieve the WAV with
-`sound_get_audio_result(task_id)`. Use `wait_agent` for delegated work.
-Report real stages with `adcraft_report` and a short note. Never invent a
-percentage.
+Copy the indicated file to `out`. Keep the original. For audio, use
+`sound_generate_audio` with caption, seconds (up to 180) and transcript
+settings. Fetch the WAV with `sound_get_audio_result(task_id)`. Use
+`wait_agent` for workers. Report real stages and a note via `adcraft_report`.
+Never invent percentages.
 
 If a checked ability is unavailable, claiming marks only the affected task
 blocked. If unknown, check and refresh takeover first. For a new blocker or
@@ -135,9 +136,11 @@ assignment's `out` folder. Review those bytes and pass their SHA-256 as
 - Play clips and listen to sound. Check real motion, framing, duration,
   required audio, intelligibility and continuity. Read text for accuracy
   and script structure. Redo only the defective output before submission.
-- Call `adcraft_submit` with `task_id`, the absolute `file` or finished `text`,
-  any required `structured_content`, actual `agent`, `method`, `tool`, `model`
-  and a concrete `review_note`. Use `agent.role: "main"` when you made it.
+- Call `adcraft_submit` with `task_id` and the absolute `file` or `text`.
+  For scripts, `text` is the complete readable script. Optional
+  `structured_content` adds fields such as `shots`. Omit duplicate `content`.
+  Give the actual `agent`, `method`, `tool`, `model` and a concrete
+  `review_note`. Use `agent.role: "main"` when you made it.
   Distinguish the agent model from the generator. Use `native_tool`,
   `model_text` or `user_file` as appropriate.
 
@@ -146,10 +149,12 @@ with `adcraft_save` first. Run the node again if closed. Claim with
 `own_file: true` and submit with `method: "user_file"` and the reviewed
 digest. Only `file_return` is needed. Keep the actual generator report.
 
-**Sound.** The timeline has one track. Finish voice and music, mix and listen
-to both, then submit the mix to `music` with `method: "local_composition"`,
-the editor and both current version IDs in `contains_version_ids`. A mix
-needs no preview consent. Remix after either source changes.
+**Sound.** Finish voice and music. For each mix, reopen the single music
+track with `adcraft_redraw`, its `node_id`, `mode: "replace"` and
+`instruction: "Mix voice and music"`. Use `adcraft_claim` on the new task.
+Mix, listen, then submit to `music` with `method: "local_composition"`,
+the editor and both source version IDs in `contains_version_ids`. Remix
+after either source changes. A mix needs no preview consent.
 
 **Clips.** No generator means blocked video. Only for an explicitly requested
 coded preview from pictures, report `video.tool: "local_composition"` and

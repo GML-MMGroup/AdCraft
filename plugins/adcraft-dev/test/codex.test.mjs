@@ -346,7 +346,7 @@ test("a disconnected session's unexpired claim is recoverable without taking ove
 
 test("a batch reports a bad scope separately and leaves the other task usable", async t => {
   const { mock, call, tasks } = await begin(t, [product, { ...product, item_key: "product-side" }]);
-  mock.tasks[0].brief.scope.allowed_version_ids = [];
+  mock.latest(tasks[0].node_id).brief.scope.allowed_version_ids = [];
   const result = await call("claim", { task_ids: tasks.map(t => t.task_id), ...agent });
   assert.equal(result.state, "partial");
   assert.equal(result.problems[0].task_id, tasks[0].task_id);

@@ -132,14 +132,101 @@ test("a provider image in a Codex project needs its own named and approved run",
   assert.deepEqual(runs(mock).map(r => [r.node_ids, r.require_executor]), [[[paid], "provider"]]);
 });
 
+test("Codex billing consent requires the matching quote even for a single provider image", async t => {
+  const { mock, call } = await mixed(t);
+  const args = { node_ids: [paid], wait_seconds: 0, confirm_cost: true };
+  const quote = await call("run", args);
+  assert.equal(quote.state, "needs_confirmation");
+  assert.equal(quote.next[0].arguments.confirm_cost, undefined);
+  const stale = await call("run", { ...args, cost_id: "000000000000" });
+  assert.equal(stale.state, "needs_confirmation");
+  assert.equal(runs(mock).length, 0);
+  const started = await call("run", { ...quote.next[0].arguments, confirm_cost: true });
+  assert.ok(["working", "ready"].includes(started.state));
+  assert.equal(runs(mock).at(-1).confirm_provider_billing, true);
+});
+
+test("a failed provider run in Codex cannot spend the same approval on a retry", async t => {
+  const { call, mock } = await mixed(t);
+  const quote = await call("run", { node_ids: [paid], wait_seconds: 0 });
+  const approved = { ...quote.next[0].arguments, confirm_cost: true };
+  await call("run", approved);
+  assert.equal(mock.execution, 1);
+  mock.node(paid).status = "failed";
+  mock.attempt = id => id === paid ? { execution_id: "exec_paid", status: "failed" } : null;
+  const retry = await call("run", { ...approved, retry_failed: true });
+  assert.equal(retry.state, "needs_confirmation");
+  assert.notEqual(retry.next[0].arguments.cost_id, quote.next[0].arguments.cost_id);
+  assert.equal(runs(mock).length, 1);
+});
+
+for (const tool of ["run", "redraw"]) {
+  const args = { project_id, wait_seconds: 0, ...(tool === "run" ? { node_ids: [paid] }
+    : { node_id: paid, mode: "replace", instruction: "Dusk", save: false, open: false }) };
+
+  test(tool + " cannot reuse a provider quote after a switch to Codex", async t => {
+    const mock = await codexMock(t, { executor: "provider" });
+    mock.plan({ items: images });
+    mock.choices.set(paid, "provider");
+    const call = await mock.connect();
+    const quote = await call(tool, { ...args, cost_id: "000000000000" });
+    assert.equal(quote.state, "needs_confirmation");
+    mock.executor = "codex";
+    const changed = await call(tool, { ...quote.next[0].arguments, confirm_cost: true });
+    assert.equal(changed.state, "needs_confirmation");
+    assert.notEqual(changed.next[0].arguments.cost_id, quote.next[0].arguments.cost_id);
+    assert.equal(mock.node(paid).excerpt, "Blue");
+    assert.equal(runs(mock).length, 0);
+  });
+
+  test(tool + " asks for costs again after a billing race and never repeats the request", async t => {
+    const mock = await codexMock(t, { executor: "provider" });
+    mock.plan({ items: images });
+    mock.choices.set(paid, "provider");
+    const call = await mock.connect();
+    mock.beforeRun = () => { mock.executor = "codex"; };
+    const result = success(tool, await call(tool, args));
+    assert.equal(result.code, "provider_billing_confirmation_required");
+    assert.equal(result.state, "needs_confirmation");
+    assert.equal(mock.execution, 0);
+    assert.equal(runs(mock).length, 1);
+    assert.equal(runs(mock)[0].confirm_provider_billing, undefined);
+    assert.match(result.summary, /cost|费用/i);
+    const [next] = result.next;
+    assert.equal(next.tool, "adcraft_run");
+    assert.deepEqual(next.arguments.node_ids, [paid]);
+    assert.equal(next.arguments.confirm_cost, undefined);
+    assert.ok(next.arguments.cost_id);
+    await call("run", { ...next.arguments, confirm_cost: true, wait_seconds: 0 });
+    assert.equal(mock.execution, 1);
+    assert.equal(runs(mock)[1].confirm_provider_billing, true);
+  });
+}
+
+test("a concurrent switch during all_drafts offers only separate provider approvals", async t => {
+  const mock = await codexMock(t, { executor: "provider" });
+  mock.plan({ items: images });
+  for (const id of [paid, local]) mock.choices.set(id, "provider");
+  const call = await mock.connect();
+  mock.beforeRun = () => { mock.executor = "codex"; };
+  const result = await call("run", { project_id, all_drafts: true, wait_seconds: 0 });
+  assert.equal(result.state, "needs_confirmation");
+  assert.equal(mock.execution, 0);
+  assert.equal(runs(mock).length, 1);
+  assert.deepEqual(result.next.map(step => step.arguments.node_ids), [[paid], [local]]);
+  assert.ok(result.next.every(step => !step.arguments.all_drafts && !step.arguments.confirm_cost));
+  assert.notEqual(result.next[0].arguments.cost_id, result.next[1].arguments.cost_id);
+});
+
 test("a provider redraw in a Codex project asks before changing even one image", async t => {
   const { mock, call } = await mixed(t);
-  const quote = await call("redraw", { node_id: paid, mode: "replace", instruction: "Dusk", wait_seconds: 0 });
+  const quote = await call("redraw", { node_id: paid, mode: "replace", instruction: "Dusk", wait_seconds: 0, confirm_cost: true });
   assert.equal(quote.state, "needs_confirmation");
   assert.equal(mock.node(paid).excerpt, "Blue");
   assert.equal(runs(mock).length, 0);
   const started = await call("redraw", { ...quote.next[0].arguments, confirm_cost: true });
   assert.equal(runs(mock)[0].require_executor, "provider");
+  assert.equal(runs(mock)[0].confirm_provider_billing, true);
   assert.equal(started.executor, "provider");
 });
 
@@ -168,5 +255,6 @@ test("draw, redraw and ordinary provider runs pin their effective executor on th
     await call("redraw", { ...args, node_id: paid, instruction: "Sun", mode: "replace", save: false, open: false });
     await call("run", { ...args, node_ids: [local] });
     assert.deepEqual(runs(mock).map(r => r.require_executor), Array(3).fill(executor));
+    assert.ok(runs(mock).every(r => !("confirm_provider_billing" in r)));
   }
 });

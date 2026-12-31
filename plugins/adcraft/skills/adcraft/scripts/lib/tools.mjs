@@ -417,9 +417,10 @@ export const TOOLS = [
   tool({
     name: "adcraft_takeover",
     title: "Check in as the Codex supervisor",
-    description: "Main agent only. Inspect tools and subagent models without generating samples. Report all six abilities and explain gaps and model changes. Set use_codex only if requested here. For one existing Codex node, include node_id to keep the project executor. Read facts, tasks and unsent files.",
+    description: "Main agent only. Inspect tools and workers without samples. Report six abilities and explain gaps. Set confirm_model_change only after approval, use_codex only if requested here. Give node_id for one Codex node. Read facts, tasks and unsent files.",
     properties: {
       project_id: PROJECT_ID, node_id: ID, use_codex: { type: "boolean", default: false }, open: OPEN,
+      confirm_model_change: { type: "boolean", default: false },
       label: string(120), client_version: string(80),
       abilities: object(Object.fromEntries(KINDS.map(kind => [kind, ABILITY])), KINDS),
       agent_model: object({ requested: string(), used: string(), available: list(string(), 40), reason: string(400) }),
@@ -431,7 +432,7 @@ export const TOOLS = [
   tool({
     name: "adcraft_plan",
     title: "Write the storyboard to the canvas",
-    description: "Write without running. Reuse stable item_key values. Give scripts and notes their finished text, or a prompt if a subagent writes them. Media need prompts. Keyframes and clips need shot number and seconds. Each input names one item_key, node_id or asset_id with version_id. Only replace_finished with user consent.",
+    description: "Plan without running. Reuse item_key. Scripts and notes take finished text or a worker prompt. Media need prompts. Keyframes and clips need shot number and seconds. Inputs name item_key, node_id or asset_id with version_id. Ask before replace_finished.",
     properties: {
       project_id: PROJECT_ID, request_key: ID, target_seconds: SECONDS, aspect_ratio: string(9),
       items: list(PLAN_ITEM, 80, 1), replace_finished: { type: "boolean", default: false },
@@ -472,7 +473,7 @@ export const TOOLS = [
   tool({
     name: "adcraft_submit",
     title: "Return a reviewed result",
-    description: "Main agent only. Send reviewed text or an absolute file path and file_sha256. Generated files belong in out. Name the actual maker, method, tool and checks. Use local_composition only for audio mixes with contains_version_ids or explicitly requested video previews. Only clips need preview consent.",
+    description: "Main agent only. For scripts, text is the complete readable script. Optional structured_content adds fields like shots. No duplicate content needed. For files send absolute path and reviewed file_sha256. Keep generated files in out. Name maker, method, tool and checks. Use local_composition only for audio mixes with contains_version_ids or explicitly requested video previews.",
     properties: {
       project_id: PROJECT_ID, task_id: ID, file: string(4096), file_sha256: { type: "string", minLength: 64, maxLength: 64 },
       text: string(60000), structured_content: { type: "object", additionalProperties: true },

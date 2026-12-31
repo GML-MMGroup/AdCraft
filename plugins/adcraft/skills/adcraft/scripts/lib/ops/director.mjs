@@ -319,7 +319,7 @@ export async function answer(ctx, input) {
       runInput.cost_id = input.cost_id;
       const outcome = await admit({ workflow, etag, cost });
       const data = outcome.response?.data;
-      if (data?.state === "needs_confirmation") {
+      if (data?.state === "needs_confirmation" && data.code !== "provider_billing_confirmation_required") {
         return { response: confirmation(project, input, pending, { cost: data.cost, costId: data.next[0].arguments.cost_id }) };
       }
       return outcome;

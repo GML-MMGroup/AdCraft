@@ -181,8 +181,10 @@ abilities with `adcraft_status`. The examples below come from one profile.
    stays available and the other shots stay put. Ask to compare or restore
    a result with `adcraft_versions`. Replacing accepted work needs your
    permission.
-6. The timeline has one sound track. For voice and music, finish both,
-   mix them and listen to the result. Submit the mix to `music` with
+6. The timeline has one sound track. Finish voice and music. For each mix,
+   use `adcraft_redraw` with the music `node_id`, `mode: "replace"` and
+   `instruction: "Mix voice and music"`. Claim the new task, mix the two
+   tracks and listen to the result. Submit the mix to `music` with
    `method: "local_composition"` and both current version IDs in
    `contains_version_ids`. Remix after either source changes. Audio mixing
    needs no special preview consent. A video composed from stills needs

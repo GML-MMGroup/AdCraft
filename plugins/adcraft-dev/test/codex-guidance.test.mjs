@@ -7,7 +7,7 @@ import { sha } from "../codex-canvas.mjs";
 import { codexMock, media } from "../codex-mock.mjs";
 import { example } from "../codex-schema.mjs";
 import { success } from "../harness.mjs";
-import { findTool } from "../../adcraft/skills/adcraft/scripts/lib/tools.mjs";
+import { findTool, TOOLS } from "../../adcraft/skills/adcraft/scripts/lib/tools.mjs";
 
 const { project_id } = example("brief");
 const { abilities, agent_model } = example("session-report.request");
@@ -22,6 +22,7 @@ async function setup(t, { language = "en", report = {}, items = [shot] } = {}) {
   const connected = success("takeover", await call("takeover", { project_id, abilities, agent_model, ...report }));
   const planned = success("plan", await call("plan", { items }));
   const run = success("run", await call("run", { all_drafts: true }));
+  assert.ok(mock.tasks.length, "A prompted draft should open an assignment");
   const task_id = mock.tasks[0].task_id;
   return { mock, call, connected, planned, run, task_id };
 }
@@ -56,15 +57,38 @@ test("claims use the agreed model and main-only tools stay with the main agent",
   assert.equal(mock.tasks[0].status, "waiting");
 });
 
+test("a reason does not authorize a substitute model and approval stays local to the plugin", async t => {
+  const mock = await codexMock(t);
+  mock.brief.language = "en";
+  const call = await mock.connect();
+  const replacement = { ...agent_model, used: agent_model.available[1], reason: "Requested model unavailable." };
+  const request = { project_id, abilities, agent_model: replacement };
+  const question = await call("takeover", request);
+  assert.equal(question.state, "needs_confirmation");
+  assert.ok(question.summary.includes(replacement.used));
+  assert.equal(mock.sessions.size, 0);
+  assert.ok(question.next.every(step => !step.arguments.confirm_model_change));
+  const approved = success("takeover", await call("takeover", { ...request, confirm_model_change: true }));
+  assert.equal(approved.agent_model.used, replacement.used);
+  assert.equal(mock.sessions.size, 1);
+  const refresh = success("takeover", await call("takeover", request));
+  assert.equal(refresh.agent_model.used, replacement.used);
+  const change = await call("takeover", { ...request, agent_model: { used: "someone-else" } });
+  assert.equal(change.state, "needs_confirmation");
+  assert.equal(mock.sessions.get(approved.session_id).agent_model.used, replacement.used);
+});
+
 test("newly queued nodes without missing inputs are refreshed until a task appears", async t => {
   const { call, mock } = await setup(t);
   const [task] = mock.tasks;
   const { node_id, title, kind, shot_number } = task;
+  const ready = mock.state;
+  const queued = { node_id, title, kind, shot_number, waiting_for_node_ids: [] };
   let reads = 0;
-  Object.defineProperty(mock, "tasks", { get() { return ++reads === 1 ? [] : [task]; } });
-  Object.defineProperty(mock, "queued", { get() { return reads === 1 ? [
-    { node_id, title, kind, shot_number, waiting_for_node_ids: [] },
-  ] : []; } });
+  Object.defineProperty(mock, "state", { get() {
+    return ++reads === 1 ? { ...ready, queued_count: 1, counts: {}, nodes: ready.nodes.map(node =>
+      node.node_id === node_id ? { ...node, task: null, queued } : node) } : ready;
+  } });
   const result = success("tasks", await call("tasks"));
   assert.equal(reads, 2);
   assert.equal(result.next[0].tool, "adcraft_claim");
@@ -79,6 +103,115 @@ test("a worker submission cannot quietly change the model selected for its claim
     method: "native_tool", tool: "test", review_note: "Checked." });
   assert.equal(attempt.error?.code, "codex_model_changed");
   assert.equal(mock.submissions.length, 0);
+});
+
+test("a main-only ability cannot be claimed or credited to a subagent", async t => {
+  const mainOnly = { ...abilities, image: { ...abilities.image, runs_in: "main" } };
+  const { call, mock, task_id } = await setup(t, { report: { abilities: mainOnly } });
+  const attempt = await call("claim", { task_ids: [task_id], role: "image", label: "Worker", model: agent.model });
+  assert.equal(attempt.error?.code, "codex_role_not_allowed");
+  assert.match(attempt.error?.message ?? "", /main/i);
+  assert.equal(mock.tasks[0].status, "waiting");
+  const maker = { role: "main", label: "Director" };
+  const [work] = success("claim", await call("claim", { task_ids: [task_id], ...maker })).claims;
+  const file = join(work.out, "main.png");
+  await writeFile(file, media.image);
+  success("takeover", await call("takeover", { project_id, abilities, agent_model }));
+  const refused = await call("submit", { task_id, file, file_sha256: sha(media.image), agent,
+    method: "native_tool", tool: "test", review_note: "Checked." });
+  assert.equal(refused.error?.code, "codex_role_not_allowed");
+  assert.match(refused.error.message, /main/i);
+  assert.equal(mock.submissions.length, 0);
+  const replay = await call("claim", { task_ids: [task_id], ...agent });
+  assert.equal(replay.error?.code, "codex_role_not_allowed");
+  assert.match(work.subagent_prompt, /main agent/i);
+});
+
+test("a subagent-only tool rejects a main claim, even when no worker was requested", async t => {
+  const only = { ...abilities, image: { ...abilities.image, runs_in: "subagent" } };
+  const { call, task_id } = await setup(t, { report: { abilities: only, agent_model: { used: agent.model } } });
+  const main = await call("claim", { task_ids: [task_id], role: "main", label: "Director" });
+  assert.equal(main.error?.code, "codex_role_not_allowed");
+  assert.match(main.error.message, /subagent/);
+  const wrong = await call("claim", { task_ids: [task_id], ...agent, model: "unreported" });
+  assert.equal(wrong.error?.code, "codex_model_changed");
+});
+
+test("a main claim credits the main model separately from the generator and worker", async t => {
+  const report = { abilities: { ...abilities, text: { ...abilities.text, model: "supervisor" },
+    image: { ...abilities.image, runs_in: "main", model: "image-generator" } } };
+  const { call, run } = await setup(t, { report });
+  const [work] = success("claim", await call("claim", run.next[0].arguments)).claims;
+  assert.equal(work.agent.model, "supervisor");
+});
+
+test("a claim keeps its approved worker model and place after a later report and restart", async t => {
+  const { call, mock, task_id } = await setup(t);
+  const approved = agent;
+  const claimed = success("claim", await call("claim", { task_ids: [task_id], ...approved }));
+  const file = join(claimed.claims[0].out, "stable.png");
+  await writeFile(file, media.image);
+  const changed = { ...abilities, image: { ...abilities.image, runs_in: "main", tool: "other-image-tool" } };
+  const refreshedModel = { used: agent.model, available: agent_model.available };
+  success("takeover", await call("takeover", { project_id, abilities: changed, agent_model: refreshedModel }));
+  const wrong = await call("submit", { task_id, file, file_sha256: sha(media.image), agent: { ...approved, model: "replacement" },
+    method: "native_tool", tool: "other-image-tool", review_note: "Checked." });
+  assert.equal(wrong.error?.code, "codex_model_changed");
+  await call.close();
+  const restart = await mock.connect();
+  const resumed = success("takeover", await restart("takeover", {
+    project_id, abilities: changed, agent_model: { used: "replacement" },
+  }));
+  assert.equal(resumed.next[0].arguments.model, approved.model);
+  assert.equal(resumed.next[0].arguments.role, approved.role);
+  const replay = success("claim", await restart("claim", resumed.next[0].arguments));
+  assert.match(replay.claims[0].subagent_prompt, /image_gen\.imagegen/);
+  const refused = await restart("claim", { task_ids: [task_id], ...agent, model: "replacement", take_over: true });
+  assert.equal(refused.error?.code, "codex_model_changed");
+  const saved = success("submit", await restart("submit", { task_id, file, file_sha256: sha(media.image), agent: approved,
+    method: "native_tool", tool: "image_gen.imagegen", review_note: "Checked after restart." }));
+  assert.equal(saved.receipt.task.result.execution.agent.model, approved.model);
+  assert.equal(mock.submissions.at(-1).execution.agent.model, approved.model);
+});
+
+test("a new model can take over unfinished work only after approval and deliberate release", async t => {
+  const { call, task_id, mock } = await setup(t);
+  success("claim", await call("claim", { task_ids: [task_id], ...agent }));
+  const replacement = { ...agent_model, used: "gpt-6.2-sol", reason: "Astra is busy" };
+  success("takeover", await call("takeover", { project_id, abilities, agent_model: replacement, confirm_model_change: true }));
+  const request = { task_ids: [task_id], ...agent, model: replacement.used };
+  assert.equal((await call("claim", request)).error?.code, "codex_model_changed");
+  success("report", await call("report", { task_id, stage: "release" }));
+  const [work] = success("claim", await call("claim", request)).claims;
+  assert.equal(work.agent.model, replacement.used);
+  assert.equal(mock.tasks[0].claim.agent.model, replacement.used);
+});
+
+test("restarting after release does not authorize reassignment to another model", async t => {
+  const { call, mock, task_id } = await setup(t);
+  success("claim", await call("claim", { task_ids: [task_id], ...agent }));
+  success("report", await call("report", { task_id, stage: "release" }));
+  await call.close();
+  const restart = await mock.connect();
+  const model = agent_model.available[1];
+  const report = { project_id, abilities, agent_model: { used: model } };
+  success("takeover", await restart("takeover", report));
+  const request = { task_ids: [task_id], ...agent, model };
+  assert.equal((await restart("claim", request)).error?.code, "codex_model_changed");
+  assert.equal(mock.tasks[0].status, "waiting");
+  success("takeover", await restart("takeover", { ...report, confirm_model_change: true }));
+  assert.equal(success("claim", await restart("claim", request)).claims[0].agent.model, model);
+});
+
+test("a worker with no preselected model can name the actual model at submission", async t => {
+  const { call, mock, task_id } = await setup(t, { report: { agent_model: {} } });
+  const { role, label } = agent;
+  const [work] = success("claim", await call("claim", { task_ids: [task_id], role, label })).claims;
+  const file = join(work.out, "default.png");
+  await writeFile(file, media.image);
+  success("submit", await call("submit", { task_id, file, file_sha256: sha(media.image), agent,
+    method: "native_tool", tool: "test", review_note: "Checked." }));
+  assert.equal(mock.submissions[0].execution.agent.model, agent.model);
 });
 
 test("claimable tasks, busy workers and recoverable files have distinct next steps", async t => {
@@ -147,6 +280,34 @@ for (const language of ["zh", "en"]) {
   });
 }
 
+for (const code of ["export_outdated", "export_missing"]) {
+  test(code + " offers export after check and assembly only when the cut is ready", async t => {
+    const { call, mock } = await setup(t, { items: plan.items });
+    const film = example("film.final");
+    film.state = code === "export_outdated" ? "preview" : "ready_to_export";
+    if (film.state === "preview") film.export.is_current = false;
+    else film.export = null;
+    film.problems.push({ code, severity: "blocking", message: "Export needed." },
+      { code: "sound_missing", severity: "notice", message: "No sound requested." });
+    Object.defineProperty(mock, "film", { value: film });
+    for (const action of ["check", "assemble"]) {
+      const result = success("film", await call("film", { action }));
+      assert.equal(result.next[0]?.tool, "adcraft_export");
+      assert.equal(result.next[0].arguments.node_id, film.editing_node_id);
+    }
+    if (film.export) {
+      film.export.seconds = 15;
+      film.problems.push({ code: "export_length_wrong", severity: "blocking", message: "Old export is too short." });
+      assert.equal(success("film", await call("film")).next[0]?.tool, "adcraft_export");
+    } else film.state = "incomplete";
+    film.problems.push({ code: "voice_missing", severity: "blocking", message: "Voice required." });
+    const blocked = success("film", await call("film"));
+    assert.ok(!blocked.next.some(step => step.tool === "adcraft_export"));
+    film.missing_shot_numbers = [3];
+    assert.equal(success("film", await call("film")).next[0].tool, "adcraft_tasks");
+  });
+}
+
 test("status and start explain keyless work before and after choosing a Codex project", async t => {
   const mock = await codexMock(t);
   mock.brief.language = "zh";
@@ -209,4 +370,34 @@ test("tool discovery explains worker choice, user files and the distinction betw
   for (const term of ["model", "own_file", "main"]) assert.ok(claim.toLowerCase().includes(term), term);
   const submit = findTool("adcraft_submit").description;
   for (const term of ["file_sha256", "contains_version_ids", "mix", "preview"]) assert.ok(submit.includes(term), term);
+});
+
+test("the sound guide reopens the completed music node before handing in a mix", async () => {
+  const guide = await readFile(new URL("../../adcraft/skills/adcraft/references/codex.md", import.meta.url), "utf8");
+  const sound = guide.split("**Sound.**")[1].split("**Clips.**")[0];
+  for (const term of ["adcraft_redraw", "node_id", 'mode: "replace"', "adcraft_claim", "contains_version_ids"]) {
+    assert.ok(sound.includes(term), "Missing mix step " + term);
+  }
+});
+
+test("script submission explains the complete text and optional shot fields within the tool budget", async () => {
+  const guide = await readFile(new URL("../../adcraft/skills/adcraft/references/codex.md", import.meta.url), "utf8");
+  for (const description of [findTool("adcraft_submit").description, guide.split("## 4. Review and submit")[1]]) {
+    assert.match(description, /text.{0,20}complete readable script/is);
+    assert.match(description, /optional.{0,40}structured_content.{0,50}shots|structured_content.{0,40}optional.{0,50}shots/is);
+  }
+  assert.ok(TOOLS.reduce((sum, tool) => sum + tool.description.length, 0) <= 4572);
+});
+
+test("the reviewed script and shot fields reach the server without a duplicate content field", async t => {
+  const items = [{ item_key: "script", purpose: "script", title: "Storyboard", prompt: "Write a short script." }];
+  const { call, mock, task_id } = await setup(t, { items });
+  const maker = { role: "main", label: "Director" };
+  success("claim", await call("claim", { task_ids: [task_id], ...maker }));
+  const text = "Shot 1. Steam rises from the bowl.";
+  const structured_content = { shots: [{ number: 1, seconds: 4 }] };
+  success("submit", await call("submit", { task_id, agent: maker, text, structured_content,
+    method: "model_text", review_note: "Checked the wording and shot length." }));
+  assert.equal(mock.submissions[0].text, text);
+  assert.deepEqual(mock.submissions[0].structured_content, structured_content);
 });

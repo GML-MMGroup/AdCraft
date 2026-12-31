@@ -65,6 +65,18 @@ export async function endSessions() {
 const modelName = name => name?.trim().toLowerCase().replace(/[\s_-]+/g, "-");
 export const sameModel = (one, other) => modelName(one) === modelName(other);
 
+export function modelChange(previous, { requested, used, reason }) {
+  const substitute = requested && !sameModel(used, requested);
+  if (substitute && !reason?.trim()) {
+    throw new AdcraftError("invalid_arguments", "Explain the model difference. Ask before using another model.");
+  }
+  if (!used) return null;
+  if (sameModel(previous?.used, used) && (!requested || sameModel(previous?.requested, requested))) return null;
+  if (substitute) return requested;
+  const before = previous?.used || previous?.requested;
+  return before && !sameModel(before, used) ? before : null;
+}
+
 export async function register({ api, signal, root, mcp, codexIdentity }, report) {
   const identity = codexIdentity ?? processIdentity;
   const { abilities, agent_model, label, client_version, workflow_id } = report;
@@ -76,9 +88,6 @@ export async function register({ api, signal, root, mcp, codexIdentity }, report
       throw new AdcraftError("invalid_arguments", `Explain why ${kind} is unavailable in this session.`);
     }
   }
-  if (agent_model.requested && !sameModel(agent_model.used, agent_model.requested) && !agent_model.reason?.trim()) {
-    throw new AdcraftError("invalid_arguments", "Explain the model difference. Ask before using another model.");
-  }
   const checked = JSON.parse(JSON.stringify({ abilities, agent_model }, publicField));
   const { data } = await api.post(sessions, {
     json: { ...checked, session_id: identity.sessionId, workflow_id, label, client_version }, signal,
@@ -88,6 +97,7 @@ export async function register({ api, signal, root, mcp, codexIdentity }, report
     throw new AdcraftError("codex_session_not_found", "This Codex conversation has ended. Start a new takeover.");
   }
   checked.language = report.language;
+  if (report.confirm_model_change && agent_model.used) checked.confirm_model_change = true;
   heartbeat(identity, api.origin, checked, workflow_id);
   // CLI calls are separate processes. An MCP conversation must always inspect its own tools.
   if (!mcp) {
@@ -115,9 +125,10 @@ export async function checkedSession(work) {
   if (report) return report;
   if (!work.mcp) {
     const checked = await cliReport(work.root);
-    if (checked) return register({ ...work, codexIdentity: processIdentity }, {
-      ...checked, workflow_id: work.workflow_id ?? work.project?.workflow_id,
-    });
+    if (checked) {
+      await register(work, { ...checked, workflow_id: work.workflow_id ?? work.project?.workflow_id });
+      return sessionReport(work);
+    }
   }
   throw new AdcraftError("codex_ability_unchecked", "Inspect the tools in this session and call adcraft_takeover first. 请先检查本次会话的能力。");
 }

@@ -80,10 +80,17 @@ export class Canvas {
       nodes: nodes.map(n => ({
         ...n, position: { x: 0, y: 0 }, revision: 1, generation_prompt: n.excerpt, parameters: {},
         output_asset_id: n.asset_id, output_asset_version_id: n.version_id,
-        execution_mode: n.node_id === "node_upload" || n.node_type === "script" ? "source_only" : "generative",
+        latest_attempt: this.attempt(n.node_id),
+        execution_mode: n.node_id === "node_upload" || this.items.get(n.node_id)?.text ? "source_only" : "generative",
         structured_content: n.node_type === "editing" ? this.editing : {},
       })),
     };
+  }
+
+  attempt(id) {
+    const task = this.latest(id);
+    if (!task || isOpen(task) || this.queued.some(q => q.node_id === id)) return null;
+    return { execution_id: task.execution_id, status: task.status === "blocked" ? "failed" : task.status, error: task.error };
   }
 
   plan({ items, replace_finished }) {
@@ -192,6 +199,11 @@ export class Canvas {
     if (versions.length) versions[0].is_current = false;
     this.versions.set(node_id, [entry, ...versions]);
     Object.assign(this.node(node_id), { asset_id, version_id, origin: "codex", status: "ready", has_result: true });
+    if (bytes) {
+      this.brief.materials = this.brief.materials.filter(m => m.node_id !== node_id);
+      this.brief.materials.push({ node_id, asset_id, version_id, version_no, title: this.node(node_id).title,
+        media_type: version.kind, origin: entry.origin, content_url: entry.content_url });
+    }
     return entry;
   }
 

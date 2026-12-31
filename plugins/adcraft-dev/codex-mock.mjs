@@ -225,6 +225,7 @@ async function route(mock, req, res) {
   if (path === "/codex/plan") return send(res, "CodexPlanResult", mock.plan(validateWire("CodexPlanRequest", body)));
   if (path === "/runs") {
     mock.beforeRun?.();
+    if ("confirm_provider_billing" in body) assert.equal(typeof body.confirm_provider_billing, "boolean");
     const required = body.require_executor;
     const candidates = mock.brief.nodes.filter(n => body.scope === "all_drafts"
       ? n.status === "draft" && n.node_type !== "editing" : body.node_ids.includes(n.node_id));
@@ -232,13 +233,20 @@ async function route(mock, req, res) {
     if (changed.length) return reject(res, "node_executor_changed", {
       node_ids: changed.map(n => n.node_id), required, executor: changed[0].executor,
     });
+    const billed = candidates.filter(n => n.executor === "provider");
+    if (mock.executor === "codex" && billed.length && body.confirm_provider_billing !== true) {
+      return reject(res, "provider_billing_confirmation_required", { node_ids: billed.map(n => n.node_id) });
+    }
     return reply(res, mock.run(body));
   }
   if (path === "/codex/tasks") {
     const all = searchParams.get("status") === "all";
     const node_id = searchParams.get("node_id");
-    const tasks = mock.tasks.filter(t => (all || isOpen(t)) && (!node_id || node_id === t.node_id));
-    return send(res, "CodexTaskList", { workflow_id, tasks, queued: mock.queued });
+    const tasks = mock.tasks.filter(t => (all || isOpen(t)) && (!node_id || node_id === t.node_id))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || a.task_id.localeCompare(b.task_id))
+      .slice(0, Number(searchParams.get("limit") ?? 100))
+      .map(t => isOpen(t) ? t : { ...t, brief: null });
+    return send(res, "CodexTaskList", { workflow_id, tasks, queued: mock.queued.filter(q => !node_id || node_id === q.node_id) });
   }
   if (path.startsWith("/codex/tasks/")) {
     const [, , , id, action] = path.split("/");

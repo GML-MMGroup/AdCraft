@@ -5,7 +5,7 @@ import { failure } from "../context.mjs";
 import { AdcraftError, toAdcraftError } from "../errors.mjs";
 import { previewFor } from "../media.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
-import { openWork } from "./codex-work.mjs";
+import { describeAttempts, openWork, stopped } from "./codex-work.mjs";
 import { projectWork, readReport } from "../codex-folder.mjs";
 import { taskTitle } from "../title.mjs";
 import { executorFor, projectState, updateRequired } from "./executor.mjs";
@@ -150,12 +150,11 @@ export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = fa
       }
       // A run can also stop before it opens a task. An earlier task then does not explain the state.
       const ended = task?.execution_id === node.latest_attempt?.execution_id ? task : null;
-      if (status === "failed") {
-        if (ended?.status === "blocked") result.status = "blocked";
+      if (stopped(ended?.status) && !rewritten(node)) result.status = ended.status;
+      if (result.status === "failed" || result.status === "blocked") {
         result.error = cleanMessage((ended?.error ?? attemptError(node, live))?.message) ||
           "Check adcraft_tasks and the current Codex abilities.";
       }
-      if (status === "draft" && ended?.status === "cancelled") result.status = "cancelled";
     }
     if (node.latest_attempt?.status === "cancelled" && status === "draft") result.error = "Generation was cancelled.";
     if (status === "ready" && node.output_asset_id) {
@@ -182,10 +181,15 @@ function connections(workflow, nodeIds) {
   return result;
 }
 
-function counts(nodes) {
+const statusesZh = {
+  ready: "已就绪", draft: "仍为草稿", waiting: "等待输入", queued: "排队中",
+  working: "生成中", failed: "生成失败", blocked: "受阻", cancelled: "已取消",
+};
+
+function counts(nodes, zh = false) {
   const totals = new Map();
   for (const { status } of nodes) totals.set(status, (totals.get(status) ?? 0) + 1);
-  return [...totals].map(([status, count]) => `${count} ${status}`).join(", ");
+  return [...totals].map(([status, count]) => zh ? `${count} 个节点${statusesZh[status]}` : `${count} ${status}`).join(zh ? "，" : ", ");
 }
 
 function generationSummary(nodes) {
@@ -236,9 +240,9 @@ export function rememberSaveChoice(ctx, ids, { save, output_dir }) {
 
 function suggestSaves(ctx, data) {
   const folders = new Map();
-  for (const { id, asset_id } of data.nodes) {
+  for (const { id, asset_id, status } of data.nodes) {
     const { save, output_dir } = ctx.session.saveChoices?.get(id) ?? {};
-    if (!asset_id || save === false) continue;
+    if (!asset_id || status !== "ready" || save === false) continue;
     if (!folders.has(output_dir)) folders.set(output_dir, []);
     folders.get(output_dir).push(id);
   }
@@ -511,9 +515,20 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
   if (current.state) data.executor = current.state.generation_executor;
   const summary = [];
   if (canvasView) data.connections = connections(workflow, nodeIds);
-  if (canvasView && nodes.length) summary.push(`Checked ${nodes.length} node${nodes.length === 1 ? "" : "s"} (${counts(nodes)}).`);
-  else if (nodes.length) summary.push(generationSummary(nodes));
-  else if (!turnId) summary.push(canvasView ? "The canvas is empty." : "Nothing is running.");
+  const local = data.executor === "codex" || nodes.some(node => node.executor === "codex");
+  const work = local && !current.work && projectWork(ctx, await ctx.getApi(), project);
+  const { zh, retained, ordinary } = work ? await describeAttempts(work, nodes, await readReport(work))
+    : { zh: false, retained: [], ordinary: nodes };
+  summary.push(...retained);
+  if (ordinary.length && zh) {
+    summary.push(counts(ordinary, true) + "。");
+    const reason = ordinary.find(node => ["blocked", "failed"].includes(node.status))?.error;
+    if (!canvasView && /\p{Script=Han}/u.test(reason)) summary.push(reason + (/[。！？]$/.test(reason) ? "" : "。"));
+  } else if (canvasView && ordinary.length) {
+    summary.push(`Checked ${ordinary.length} node${ordinary.length === 1 ? "" : "s"} (${counts(ordinary)}).`);
+  } else if (ordinary.length) summary.push(generationSummary(ordinary));
+  else if (!nodes.length && !turnId) summary.push(zh ? (canvasView ? "画布为空。" : "当前没有运行中的任务。")
+    : (canvasView ? "The canvas is empty." : "Nothing is running."));
   if (turn) {
     data.pending = turn.pending ?? null;
     if (turn.turn_id) data.turn_id = turn.turn_id;
@@ -527,7 +542,9 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
     else if (turn.state === "working") summary.push("The director is still working.");
     else if (turnId) summary.push("The director replied.");
   }
-  if (canvasView && nodes.some((node) => node.error === REFERENCE_ERROR)) summary.push(REFERENCE_ERROR);
+  if (canvasView && nodes.some((node) => node.error === REFERENCE_ERROR)) {
+    summary.push(zh ? "无法发送该参考素材，请改用参考图或在提示词中描述视频。" : REFERENCE_ERROR);
+  }
   if (state === "working") {
     const args = { project_id: project.id };
     if (nodeIds?.length && nodeIds.length <= 32) args.node_ids = nodeIds;
@@ -545,7 +562,7 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
     summary.splice(0, summary.length, current.work.summary);
   }
   const images = attachPreviews ? await previews(ctx, nodes) : [];
-  return { summary: summary.join(" "), data, ...(images.length ? { images } : {}) };
+  return { summary: summary.join(zh ? "" : " "), data, ...(images.length ? { images } : {}) };
 }
 
 export async function generationResult(ctx, project, nodeIds, { waitSeconds } = {}) {

@@ -527,6 +527,26 @@ test("a changed video estimate requires fresh agreement, including when run hand
   }
 });
 
+test("a billing conflict leaves the director and quotes the named run without repeating it", async () => {
+  const f = mock("manual_node_run", {
+    post(path, { json }) {
+      assert.equal(path, root + "/runs");
+      assert.equal(json.confirm_provider_billing, undefined);
+      throw new AdcraftError("provider_billing_confirmation_required", "Confirm billing", {
+        status: 409, details: { node_ids: json.node_ids },
+      });
+    },
+  });
+  const { pending } = await f.read();
+  const quote = await f.respond(pending, { action: "run" });
+  const { data } = await answer(f.ctx, { ...quote.next[0].arguments, confirm_cost: true });
+  assert.equal(data.code, "provider_billing_confirmation_required");
+  assert.equal(data.next[0].tool, "adcraft_run");
+  assert.equal(data.next[0].arguments.confirm_cost, undefined);
+  assert.notEqual(data.next[0].arguments.cost_id, quote.next[0].arguments.cost_id);
+  assert.equal(f.posts.length, 1);
+});
+
 test("approval for a grid and its follow-up video passes through the smaller run without looping", async () => {
   const f = mock("manual_node_run", { mode: "automatic" });
   Object.assign(f.workflow.nodes[0], { node_type: "image", creative_role: "storyboard_sequence", parameters: {} });

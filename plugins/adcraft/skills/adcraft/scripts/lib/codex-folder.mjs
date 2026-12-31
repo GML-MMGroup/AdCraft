@@ -80,7 +80,7 @@ export async function recover(work, tasks) {
     work.signal.throwIfAborted();
     if (!["waiting", "claimed", "publishing", "succeeded"].includes(task.status)) continue;
     const record = await readClaim(work, task.task_id);
-    if (!record || record.input_version !== task.input_version) continue;
+    if (!record || record.released || record.input_version !== task.input_version) continue;
     if (!record.pending && !["waiting", "claimed"].includes(task.status)) continue;
     const { folder, pending, agent, input_version, own_file } = record;
     const files = await outputFiles(folder);
@@ -153,39 +153,75 @@ function instructions(task, folder, tool, previewOnly) {
   ].join(" ");
 }
 
-export async function acquire(work, id, agent, take_over = false, expectedVersion, own_file = false) {
-  const { abilities, agent_model } = await checkedSession(work);
-  if (!expectedVersion && agent.role !== "main" && agent_model.requested &&
-      (!agent.model?.trim() || !sameModel(agent.model, agent_model.used))) {
-    throw new AdcraftError("codex_model_changed", "Check the requested model with the user. Report the actual choice with adcraft_takeover.");
+export function checkAgent({ agent: approved, runs_in, own_file }, agent) {
+  const main = agent.role === "main";
+  if (!own_file && ((runs_in === "main" && !main) || (runs_in === "subagent" && main))) {
+    const who = runs_in === "main" ? "The main agent" : "A subagent";
+    throw new AdcraftError("codex_role_not_allowed", `${who} must call this tool. Use that role for the claim and submission.`);
   }
-  const { data } = await work.api.post(taskPath(work, id) + "/claim", {
-    json: { session_id: sessionIdFor(work), agent, take_over, own_file }, signal: work.signal,
+  if (agent.role !== approved.role) {
+    throw new AdcraftError("codex_role_not_allowed", "Use the role recorded for this assignment.");
+  }
+  if (!own_file && approved.model && (!main || agent.model) && !sameModel(agent.model, approved.model)) {
+    throw new AdcraftError("codex_model_changed", "Use the approved assignment model. Ask before changing models and releasing the claim.");
+  }
+}
+
+function assignment({ abilities, agent_model }, kind, agent, own_file) {
+  if (own_file) return { agent, own_file };
+  const ability = abilities[kind];
+  const main = agent.role === "main";
+  const model = main ? abilities.text.model : agent_model.used;
+  if (!main && agent_model.requested && !model?.trim()) {
+    throw new AdcraftError("codex_model_changed", "Ask the user which model to use and report it with adcraft_takeover.");
+  }
+  return {
+    agent: { ...agent, model: model || agent.model }, own_file, runs_in: ability.runs_in,
+    ability_tool: ability.tool || ability.model, local_editor: localEditor(ability.tool),
+  };
+}
+
+async function acquire(work, id, agent, take_over, own_file, resume) {
+  const report = await checkedSession(work);
+  const prior = resume ?? await readClaim(work, id);
+  const path = taskPath(work, id);
+  const current = resume ?? (await work.api.get(path, { signal: work.signal })).data;
+  // The server releases the claim on disconnect. A reconnect still belongs to the original assignment.
+  const reuse = prior && !prior.released && prior.input_version === current.input_version;
+  const policy = reuse ? prior : assignment(report, current.kind, agent, own_file);
+  checkAgent(policy, agent);
+  if (prior?.released && !own_file && !prior.own_file && prior.agent.model &&
+      !sameModel(prior.agent.model, policy.agent.model) &&
+      !(report.confirm_model_change && sameModel(report.agent_model.used, policy.agent.model))) {
+    throw new AdcraftError("codex_model_changed",
+      "Ask the user before reassigning to another model. Report approval with confirm_model_change in adcraft_takeover.");
+  }
+  const { data } = await work.api.post(path + "/claim", {
+    json: { session_id: sessionIdFor(work), agent: policy.agent, take_over, own_file: policy.own_file }, signal: work.signal,
   });
   const { task, claim_id } = data;
   if (task.workflow_id !== work.project.workflow_id || task.task_id !== id || !task.brief) {
     throw new AdcraftError("codex_input_version_mismatch", "The assignment changed. Refresh adcraft_tasks before continuing.");
   }
-  const prior = await readClaim(work, id);
-  const same = prior?.input_version === task.input_version;
+  const same = reuse && prior.input_version === task.input_version;
   const folder = folderFor(work, id, task.input_version);
   const record = {
     task_id: id, claim_id, input_version: task.input_version, session_id: sessionIdFor(work), folder,
-    agent: JSON.parse(JSON.stringify(task.claim?.agent ?? agent, publicField)),
+    agent: JSON.parse(JSON.stringify(task.claim?.agent ?? policy.agent, publicField)),
     kind: task.kind, maximum_bytes: task.brief.output.maximum_bytes ?? limits[task.kind],
-    own_file: task.claim?.own_file ?? own_file,
-    local_editor: localEditor(abilities[task.kind].tool),
-    pending: same ? prior.pending : null, verified: expectedVersion === task.input_version && same && prior.verified === true,
+    own_file: task.claim?.own_file ?? policy.own_file, runs_in: policy.runs_in,
+    ability_tool: policy.ability_tool, local_editor: policy.local_editor,
+    pending: same ? prior.pending : null, verified: Boolean(resume && same && prior.verified),
   };
   await saveClaim(work, record);
-  if (expectedVersion && expectedVersion !== record.input_version) {
+  if (resume && !same) {
     throw new AdcraftError("codex_input_version_mismatch", "The inputs changed. Inspect the new assignment before making or submitting work.");
   }
-  return { task, record, replayed: data.replayed, ability: abilities[task.kind] };
+  return { task, record, replayed: data.replayed };
 }
 
 export async function prepare(work, id, agent, takeOver, ownFile = false) {
-  const { task, record, replayed, ability } = await acquire(work, id, agent, takeOver, undefined, ownFile);
+  const { task, record, replayed } = await acquire(work, id, agent, takeOver, ownFile);
   const { folder } = record;
   const out = join(folder, "out");
   await directory(folder);
@@ -213,7 +249,8 @@ export async function prepare(work, id, agent, takeOver, ownFile = false) {
     folder, out, files, replayed, output, agent: record.agent,
     subagent_prompt: record.own_file
       ? "Do not generate, delegate, upload or call AdCraft. The main agent must review the exact file the user named."
-      : instructions(task, folder, ability.tool ?? ability.model, task.kind === "video" && record.local_editor),
+      : record.agent.role === "main" ? "Do not delegate. The main agent must carry out and review this assignment."
+        : instructions(task, folder, record.ability_tool, task.kind === "video" && record.local_editor),
   };
 }
 
@@ -223,8 +260,8 @@ export async function currentClaim(work, id, { allowUnclaimed = false } = {}) {
   await checkedSession(work);
   const record = await readClaim(work, id);
   if (allowUnclaimed && (!record || record.released)) return null;
-  if (!record) throw new AdcraftError("codex_claim_required", "Use adcraft_claim before returning this work.");
-  if (record.session_id === sessionIdFor(work) && !record.released) return record;
+  if (!record || record.released) throw new AdcraftError("codex_claim_required", "Use adcraft_claim before returning this work.");
+  if (record.session_id === sessionIdFor(work)) return record;
   const { data: task } = await work.api.get(taskPath(work, id), { signal: work.signal });
   if (task.input_version !== record.input_version) {
     throw new AdcraftError("codex_input_version_mismatch", "The assignment changed. Check the new inputs in adcraft_claim.");
@@ -232,7 +269,7 @@ export async function currentClaim(work, id, { allowUnclaimed = false } = {}) {
   if (task.status === "waiting" && allowUnclaimed) return null;
   if (task.status === "waiting" || (task.status === "claimed" &&
       (task.claim?.expired || !(await liveSessions(work)).has(task.claim?.session_id)))) {
-    return (await acquire(work, id, record.agent, false, record.input_version, record.own_file)).record;
+    return (await acquire(work, id, record.agent, false, record.own_file, record)).record;
   }
   if (task.status === "claimed") {
     throw new AdcraftError("codex_claim_lost", "Another session holds this claim. Refresh adcraft_tasks before taking over.");

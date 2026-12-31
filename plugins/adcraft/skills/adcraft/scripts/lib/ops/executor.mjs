@@ -214,7 +214,12 @@ export async function film(ctx, input) {
   const state = film.exporting ? "working" : ["final", "ready_to_export"].includes(film.state) ? "ready" : "partial";
   const nodes = film.editing_node_id ? [{ id: film.editing_node_id, type: "editing" }] : [];
   const data = details(project, { state, nodes, film, changed, warnings: film.problems.map((issue) => issue.message) });
-  if (film.exporting || film.state === "ready_to_export") {
+  const blockers = film.problems.filter(issue => issue.severity === "blocking").map(issue => issue.code);
+  // An old render may also have the wrong duration even when the cut is correct.
+  const needsExport = film.state === "ready_to_export" || blockers.includes("export_outdated") || blockers.includes("export_missing");
+  const canExport = film.editing_node_id && !film.missing_shot_numbers.length &&
+    blockers.every(code => ["export_outdated", "export_missing", "export_length_wrong"].includes(code));
+  if (film.exporting || (needsExport && canExport)) {
     data.next = [{ tool: "adcraft_export", arguments: { project_id: project.id, node_id: film.editing_node_id },
       why: film.exporting ? (zh ? "等待本次导出完成并保存文件。" : "Wait for the current export and save it.")
         : (zh ? "导出并检查影片。" : "Render the checked timeline and inspect the export.") }];

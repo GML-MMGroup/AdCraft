@@ -129,14 +129,12 @@ test("an audio local composition is a mix and records contained versions", async
   success("takeover", await call("takeover", { project_id: brief.project_id, open: false, abilities, agent_model: agentModel }));
   const musicItem = plan.items.find(item => item.purpose === "music");
   const voiceItem = { item_key: "voice", purpose: "voice", title: "Voice", prompt: "Read the approved line." };
-  const mixItem = { item_key: "music-mix", purpose: "music", title: "Music mix", prompt: "Mix the approved voice and music." };
-  success("plan", await call("plan", { project_id: brief.project_id, items: [musicItem, voiceItem, mixItem] }));
+  success("plan", await call("plan", { project_id: brief.project_id, items: [musicItem, voiceItem] }));
   success("run", await call("run", { project_id: brief.project_id, all_drafts: true, wait_seconds: 1 }));
   const tasks = success("tasks", await call("tasks", { project_id: brief.project_id })).tasks;
   const voice = tasks.find(item => item.node_id === "node_voice");
   const music = tasks.find(item => item.node_id === "node_music");
-  const mixTask = tasks.find(item => item.node_id === "node_music_mix");
-  assert.ok(voice && music && mixTask, JSON.stringify(tasks));
+  assert.ok(voice && music, JSON.stringify(tasks));
   const claimVoice = success("claim", await call("claim", { project_id: brief.project_id, task_ids: [voice.task_id], ...agent, role: "audio" })).claims[0];
   const voiceFile = join(claimVoice.out, "voice.wav");
   await writeFile(voiceFile, media.audio);
@@ -153,6 +151,11 @@ test("an audio local composition is a mix and records contained versions", async
     tool: "sound_generate_audio", agent: { ...agent, role: "audio" }, review_note: "Checked the music.",
   }));
   const musicVersion = musicResult.version.version_id;
+  const redraw = success("redraw", await call("redraw", {
+    node_id: music.node_id, mode: "replace", instruction: "Mix voice and music",
+  }));
+  const mixTask = redraw.tasks.find(task => task.node_id === music.node_id);
+  assert.notEqual(mixTask.task_id, music.task_id);
   const claimMix = success("claim", await call("claim", { project_id: brief.project_id, task_ids: [mixTask.task_id], ...agent, role: "audio" })).claims[0];
   const mixFile = join(claimMix.out, "mix.wav");
   await writeFile(mixFile, media.audio);
@@ -169,5 +172,6 @@ test("an audio local composition is a mix and records contained versions", async
     tool: "ffmpeg", contains_version_ids: [voiceVersion, musicVersion], agent: { ...agent, role: "audio" }, review_note: "Checked the voice and music mix.",
   }));
   assert.deepEqual(mix.receipt.task.result.contains_version_ids, [voiceVersion, musicVersion]);
+  assert.equal(mix.version.version_no, 2);
   assert.doesNotMatch(mix.summary, /preview/i);
 });

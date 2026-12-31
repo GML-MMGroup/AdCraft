@@ -3,8 +3,7 @@ import { openAsBlob } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 
-import { currentClaim, localEditor, saveClaim, sha, taskPath } from "./codex-folder.mjs";
-import { sameModel, sessionReport } from "./codex-session.mjs";
+import { checkAgent, currentClaim, localEditor, readReport, saveClaim, sha, taskPath } from "./codex-folder.mjs";
 import { taskTitle } from "./title.mjs";
 import { publicField } from "./context.mjs";
 import { AdcraftError } from "./errors.mjs";
@@ -80,6 +79,8 @@ export async function returnResult(ctx, work, input) {
   if (!review_note.trim()) invalid("Describe what the main agent checked before submitting.");
   if (["local_composition", "native_tool"].includes(method) && !tool?.trim()) invalid("Name the tool that made the result.");
   const record = await currentClaim(work, task_id);
+  checkAgent(record, agent);
+  const report = await readReport(work);
   const methods = {
     text: ["model_text", "user_file"], image: ["native_tool", "user_file"],
     video: ["native_tool", "user_file", "local_composition"],
@@ -106,16 +107,11 @@ export async function returnResult(ctx, work, input) {
   if (method === "local_composition" && record.kind === "video" && !input.allow_local_composition) {
     invalid("A locally composed preview needs the user's explicit request and allow_local_composition.");
   }
-  const report = sessionReport(work);
-  if (agent.role !== "main" && report?.agent_model.requested &&
-      (!agent.model?.trim() || !sameModel(agent.model, record.agent.model))) {
-    throw new AdcraftError("codex_model_changed", "Name the worker model approved for this assignment.");
-  }
   if (!record.verified) throw new AdcraftError("codex_input_unusable", "Verify the assignment inputs with adcraft_claim before submitting.");
   if (record.kind === "text" && file) invalid("Supply the finished text.");
   if (record.kind !== "text" && !file) invalid("Supply the actual media file.");
   const { claim_id, input_version } = record;
-  const execution = { agent, method, tool, model };
+  const execution = { agent: { ...agent, model: agent.model ?? record.agent.model }, method, tool, model };
   const submission = { claim_id, input_version, execution, review_note, text, structured_content, contains_version_ids };
   const form = new FormData();
   const pending = { execution: JSON.parse(JSON.stringify(execution, publicField)) };
