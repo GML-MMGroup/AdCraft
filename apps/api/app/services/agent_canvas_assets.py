@@ -46,6 +46,7 @@ from app.schemas.v2_asset_library import (
     AssetVersionCreate,
     AssetVersionMetadataV2,
 )
+from app.services.agent_canvas_orphan_objects import remove_unreferenced_object
 from app.services.v2_storage_adapter import StorageAdapter
 from app.services.agent_canvas_codex_files import handoff_path
 from app.services.v2_asset_renditions import V2AssetRenditionService
@@ -170,7 +171,9 @@ class AgentCanvasAssetService:
         self._notify_version_published(version)
         return self._asset_summary(version)
 
-    def resolve_asset(self, asset_id: str) -> ProjectAssetSummaryV2:
+    def resolve_asset(self, asset_id: str, version_id: str | None = None) -> ProjectAssetSummaryV2:
+        if version_id:
+            return self.resolve_asset_version(asset_id, version_id)
         version = self._assets.find_version(asset_id=asset_id)
         if version is None:
             raise V2PersistenceError(
@@ -248,10 +251,10 @@ class AgentCanvasAssetService:
             )
         return self._asset_summary(version)
 
-    def resolve_asset_path(self, asset_id: str) -> Path:
+    def resolve_asset_path(self, asset_id: str, version_id: str | None = None) -> Path:
         """Resolve a registered asset to its canonical local object path."""
 
-        version = self._assets.find_version(asset_id=asset_id)
+        version = self._assets.find_version(asset_id=asset_id, version_id=version_id)
         if version is None:
             raise V2PersistenceError(
                 "asset_not_found",
@@ -456,7 +459,9 @@ class AgentCanvasAssetService:
                 stage="agent_canvas_asset_service",
             )
         checksum = hashlib.sha256(content).hexdigest()
-        asset_id = _stable_identifier("asset", workflow_id, node_id, fingerprint)
+        # A restored or missing export can require a fresh render of the identical cut.
+        identity = execution_id if source_type == "editing_export" else fingerprint
+        asset_id = _stable_identifier("asset", workflow_id, node_id, identity)
         version_id = f"version_{asset_id}"
         extension = _extension(filename, mime_type)
         storage_key = self._storage.content_storage_key(checksum, extension)
@@ -861,17 +866,11 @@ class AgentCanvasAssetService:
         return "props" if entity_type == "product" else _library_category(entity_type)
 
     def delete_asset(self, asset_id: str) -> None:
-        if self._workflows.asset_is_referenced(asset_id):
-            raise V2PersistenceError(
-                "asset_is_referenced",
-                "Referenced assets cannot be permanently deleted.",
-                stage="agent_canvas_asset_service",
-            )
         storage_keys = self._assets.delete_asset(asset_id)
         for storage_key in storage_keys:
-            if self._storage_key_is_shared(storage_key):
-                continue
-            self._storage.resolve_local_path(storage_key).unlink(missing_ok=True)
+            remove_unreferenced_object(
+                self._assets.database, storage_key, self._storage.resolve_local_path(storage_key)
+            )
 
     def _require_ready_version(
         self,
@@ -891,9 +890,6 @@ class AgentCanvasAssetService:
                 stage="agent_canvas_asset_service",
             )
         return version
-
-    def _storage_key_is_shared(self, storage_key: str) -> bool:
-        return self._assets.count_versions_with_storage_key(storage_key) > 0
 
     def _asset_summary(self, version: AssetVersionMetadataV2) -> ProjectAssetSummaryV2:
         workflow_id = version.source_workflow_id

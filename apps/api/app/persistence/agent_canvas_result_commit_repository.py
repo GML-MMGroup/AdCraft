@@ -218,7 +218,7 @@ class AgentCanvasResultCommitRepository:
                         prior_version_id = node_output_versions(connection, [node]).get(
                             command.node_id
                         )
-                        target = publication_target(connection, node, timestamp, prior_version_id)
+                        target = publication_target(connection, node, timestamp)
                     asset_id, version_id = self._register_asset(
                         connection,
                         command,

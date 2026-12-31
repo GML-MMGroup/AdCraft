@@ -17,6 +17,7 @@ from app.persistence.agent_canvas_executor_repository import (
     RUN_BILLING_REQUIRED,
 )
 from app.persistence.agent_canvas_node_revision_write import node_revision_values
+from app.persistence.agent_canvas_repository import reconcile_editing_manifests
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -617,6 +618,7 @@ class AgentCanvasCommandRepository:
         created_node_ids: list[str] = []
         updated_node_ids: list[str] = []
         deleted_node_ids: list[str] = []
+        removed_assets: set[str] = set()
         created_binding_ids: list[str] = []
         deleted_binding_ids: list[str] = []
         run_node_ids: list[str] = []
@@ -973,6 +975,13 @@ class AgentCanvasCommandRepository:
                                     | (AgentCanvasBindingRow.target_node_id == node_id),
                                 )
                             )
+                            asset_id = connection.scalar(
+                                select(AgentCanvasNodeRow.output_asset_id).where(
+                                    AgentCanvasNodeRow.node_id == node_id
+                                )
+                            )
+                            if asset_id:
+                                removed_assets.add(asset_id)
                             deleted = connection.execute(
                                 delete(AgentCanvasNodeRow).where(
                                     AgentCanvasNodeRow.workflow_id == plan.workflow_id,
@@ -1009,6 +1018,10 @@ class AgentCanvasCommandRepository:
                                 f"Operation {operation_type} is not implemented.",
                             )
                         operation_results.append(result)
+                    if deleted_node_ids or deleted_binding_ids:
+                        reconcile_editing_manifests(
+                            connection, plan.workflow_id, now, removed_assets=removed_assets
+                        )
                     next_revision = current_revision + 1
                     connection.execute(
                         update(AgentCanvasWorkflowRow)

@@ -33,11 +33,7 @@ from app.schemas.agent_canvas import (
     ResolvedTextInputSnapshotV2,
     StorageAccessDescriptorV2,
 )
-from app.schemas.agent_canvas_editing import (
-    EditingBgmEntryV2,
-    EditingNodeContentV2,
-    EditingVideoEntryV2,
-)
+from app.services.agent_canvas_editing_timeline import reconcile_editing_sources
 from app.schemas.agent_canvas_runtime import NodeRunBindingSnapshotV2
 from app.services.agent_canvas_authoring_validation import (
     BindingValidationState,
@@ -288,6 +284,7 @@ class AgentCanvasBindingService:
                 _candidate_with_reconciled_editing(
                     workflow,
                     bindings=(*workflow.bindings, binding),
+                    added=binding,
                     target_node_id=binding.target_node_id,
                 )
             )
@@ -946,63 +943,14 @@ def _candidate_with_reconciled_editing(
     *,
     bindings: tuple[CanvasBindingV2, ...],
     target_node_id: str,
+    added: CanvasBindingV2 | None = None,
 ) -> AgentCanvasWorkflowV2:
-    """Mirror binding membership changes for the pre-commit candidate only."""
-
-    target = next(
-        (node for node in workflow.nodes if node.node_id == target_node_id),
-        None,
-    )
-    if target is None or target.node_type != "editing":
-        return workflow.model_copy(update={"bindings": bindings})
-    content = EditingNodeContentV2.model_validate(target.structured_content)
-    video_ids = [
-        binding.binding_id
-        for binding in bindings
-        if binding.target_node_id == target_node_id and binding.input_role == "video_reference"
-    ]
-    audio_ids = [
-        binding.binding_id
-        for binding in bindings
-        if binding.target_node_id == target_node_id and binding.input_role == "audio_reference"
-    ]
-    video_entries = [
-        entry
-        for entry in content.manifest.video_entries
-        if entry.binding_id is None or entry.binding_id in video_ids
-    ]
-    selected_video_bindings = {
-        entry.binding_id for entry in video_entries if entry.binding_id is not None
-    }
-    video_entries.extend(
-        EditingVideoEntryV2(binding_id=binding_id)
-        for binding_id in video_ids
-        if binding_id not in selected_video_bindings
-    )
-    bgm = content.manifest.bgm
-    if bgm is not None and bgm.binding_id is not None and bgm.binding_id not in audio_ids:
-        bgm = None
-    if bgm is None and audio_ids:
-        bgm = EditingBgmEntryV2(binding_id=audio_ids[0])
-    manifest = content.manifest.model_copy(
-        update={
-            "video_entries": tuple(video_entries),
-            "bgm": bgm,
-            "manifest_revision": content.manifest.manifest_revision + 1,
-        }
-    )
-    updated_target = target.model_copy(
-        update={
-            "structured_content": content.model_copy(
-                update={"manifest": manifest, "dirty": True}
-            ).model_dump(mode="json"),
-            "revision": target.revision + 1,
-        }
-    )
     return workflow.model_copy(
         update={
             "nodes": tuple(
-                updated_target if node.node_id == target_node_id else node
+                reconcile_editing_sources(node, bindings, added=added)
+                if node.node_id == target_node_id and node.node_type == "editing"
+                else node
                 for node in workflow.nodes
             ),
             "bindings": bindings,

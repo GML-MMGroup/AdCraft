@@ -15,13 +15,14 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.persistence.asset_library_repository import canvas_asset_is_referenced
 from app.persistence.database import V2Database
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks
 from app.persistence.agent_canvas_executor_repository import (
     RUN_BILLING_REQUIRED,
     executor_in_transaction,
 )
-from app.persistence.agent_canvas_node_media import pin_initial_media
+from app.persistence.agent_canvas_node_media import mark_browser_preview, pin_initial_media
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
     _parse_json_object,
@@ -83,11 +84,7 @@ from app.schemas.agent_canvas_prompt_assertion import (
     PromptAssertionEvidenceV1,
     safe_prompt_assertion_metadata,
 )
-from app.schemas.agent_canvas_editing import (
-    EditingBgmEntryV2,
-    EditingNodeContentV2,
-    EditingVideoEntryV2,
-)
+from app.services.agent_canvas_editing_timeline import reconcile_editing_sources
 from app.schemas.v2_persistence import V2EventInsert
 from app.schemas.workflow_v2_projects import ProjectCreate
 from app.services.agent_canvas_requirements import (
@@ -395,19 +392,9 @@ class AgentCanvasWorkflowRepository:
 
         try:
             with self._database.engine.connect() as connection:
-                node_reference = connection.execute(
-                    select(AgentCanvasNodeRow.node_id).where(
-                        AgentCanvasNodeRow.output_asset_id == asset_id
-                    )
-                ).first()
-                binding_reference = connection.execute(
-                    select(AgentCanvasBindingRow.binding_id).where(
-                        AgentCanvasBindingRow.source_asset_id == asset_id
-                    )
-                ).first()
+                return canvas_asset_is_referenced(connection, asset_id)
         except SQLAlchemyError as error:
             raise _unavailable_error() from error
-        return node_reference is not None or binding_reference is not None
 
     def add_node(
         self,
@@ -1009,6 +996,8 @@ class AgentCanvasWorkflowRepository:
                     )
                     if updated.rowcount != 1:
                         raise _node_not_found_error()
+                    if node.node_type == "editing" and node.parameters != current_node.parameters:
+                        mark_browser_preview(connection, node)
                     if update_position and node.position != current_node.position:
                         connection.execute(
                             update(AgentCanvasWorkflowRow)
@@ -2137,6 +2126,14 @@ class AgentCanvasWorkflowRepository:
                         )
                         .values(metadata_json=_json_dump(deleted_metadata), updated_at=now)
                     )
+                    reconcile_editing_manifests(
+                        connection,
+                        workflow_id,
+                        now,
+                        removed_assets={node_row["output_asset_id"]}
+                        if node_row["output_asset_id"]
+                        else set(),
+                    )
                     active_execution_ids = tuple(
                         connection.execute(
                             select(AgentCanvasExecutionRow.execution_id)
@@ -2456,10 +2453,12 @@ class AgentCanvasWorkflowRepository:
             prioritized_binding_id=binding.binding_id,
             requested_order=binding.display_order,
         )
-        _reconcile_editing_manifest_for_binding(
+        reconcile_editing_manifests(
             connection,
-            binding,
-            updated_at=now,
+            binding.workflow_id,
+            now,
+            target_node_id=binding.target_node_id,
+            added=binding,
         )
         if user_authoring:
             _make_target_prompt_user_owned(
@@ -2630,10 +2629,8 @@ class AgentCanvasWorkflowRepository:
                         workflow_id=workflow_id,
                         target_node_id=binding.target_node_id,
                     )
-                    _reconcile_editing_manifest_for_binding(
-                        connection,
-                        binding,
-                        updated_at=now,
+                    reconcile_editing_manifests(
+                        connection, workflow_id, now, target_node_id=binding.target_node_id
                     )
                     if user_authoring:
                         _make_target_prompt_user_owned(
@@ -3347,7 +3344,6 @@ def _restore_snapshot_bindings(
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     restored: list[CanvasBindingV2] = []
     skipped: list[str] = []
-    live_target_ids: set[str] = set()
     for saved in cast(list[dict[str, object]], snapshot.get("bindings", [])):
         values = {**saved, "metadata_json": _json_dump(saved["metadata_json"])}
         endpoint_ids = [saved["target_node_id"]]
@@ -3363,8 +3359,6 @@ def _restore_snapshot_bindings(
             ).mappings()
             if not _row_is_deleted(row)
         }
-        if saved["target_node_id"] in live_ids:
-            live_target_ids.add(str(saved["target_node_id"]))
         duplicate = connection.execute(
             select(AgentCanvasBindingRow.binding_id)
             .where(
@@ -3393,18 +3387,9 @@ def _restore_snapshot_bindings(
         _normalize_target_binding_order(
             connection, workflow_id=restored[0].workflow_id, target_node_id=target_id
         )
-    for binding in restored:
-        _reconcile_editing_manifest_for_binding(connection, binding, updated_at=updated_at)
-    reconcile_targets = live_target_ids | {node.node_id} if skipped else set()
-    if node.node_type == "editing":
-        reconcile_targets.add(node.node_id)
-    for target_id in sorted(reconcile_targets - {binding.target_node_id for binding in restored}):
-        _reconcile_editing_manifest_for_node(
-            connection,
-            workflow_id=node.workflow_id,
-            target_node_id=target_id,
-            updated_at=updated_at,
-        )
+    reconcile_editing_manifests(
+        connection, node.workflow_id, updated_at, restored_asset=node.output_asset_id
+    )
     return tuple(binding.binding_id for binding in restored), tuple(skipped)
 
 
@@ -3428,103 +3413,59 @@ def _restore_node_document(connection: Connection, node: CanvasNodeV2, *, now: s
     )
 
 
-def _reconcile_editing_manifest_for_binding(
+def reconcile_editing_manifests(
     connection: Connection,
-    binding: CanvasBindingV2,
-    *,
-    updated_at: str,
-) -> None:
-    _reconcile_editing_manifest_for_node(
-        connection,
-        workflow_id=binding.workflow_id,
-        target_node_id=binding.target_node_id,
-        updated_at=updated_at,
-    )
-
-
-def _reconcile_editing_manifest_for_node(
-    connection: Connection,
-    *,
     workflow_id: str,
-    target_node_id: str,
     updated_at: str,
+    *,
+    target_node_id: str | None = None,
+    added: CanvasBindingV2 | None = None,
+    removed_assets: set[str] | None = None,
+    restored_asset: str | None = None,
 ) -> None:
-    target = (
-        connection.execute(
-            select(AgentCanvasNodeRow).where(
-                AgentCanvasNodeRow.workflow_id == workflow_id,
-                AgentCanvasNodeRow.node_id == target_node_id,
-            )
-        )
-        .mappings()
-        .one_or_none()
+    """Keep editor changes in the graph mutation's write transaction."""
+    query = select(AgentCanvasNodeRow).where(
+        AgentCanvasNodeRow.workflow_id == workflow_id,
+        AgentCanvasNodeRow.node_type == "editing",
     )
-    if target is None or str(target["node_type"]) != "editing":
+    if target_node_id:
+        query = query.where(AgentCanvasNodeRow.node_id == target_node_id)
+    editors = connection.execute(query).mappings().all()
+    if not editors:
         return
-    bindings = (
-        connection.execute(
-            select(AgentCanvasBindingRow)
-            .where(
-                AgentCanvasBindingRow.workflow_id == workflow_id,
-                AgentCanvasBindingRow.target_node_id == target_node_id,
-            )
-            .order_by(
-                AgentCanvasBindingRow.order_index.asc(),
-                AgentCanvasBindingRow.created_at.asc(),
-                AgentCanvasBindingRow.binding_id.asc(),
-            )
-        )
-        .mappings()
-        .all()
-    )
-    video_ids = [
-        str(row["binding_id"]) for row in bindings if str(row["input_role"]) == "video_reference"
-    ]
-    audio_ids = [
-        str(row["binding_id"]) for row in bindings if str(row["input_role"]) == "audio_reference"
-    ]
-    content = EditingNodeContentV2.model_validate_json(str(target["structured_content_json"]))
-    video_entries = [
-        entry
-        for entry in content.manifest.video_entries
-        if entry.binding_id is None or entry.binding_id in set(video_ids)
-    ]
-    selected_video_bindings = {
-        entry.binding_id for entry in video_entries if entry.binding_id is not None
-    }
-    video_entries.extend(
-        EditingVideoEntryV2(binding_id=binding_id)
-        for binding_id in video_ids
-        if binding_id not in selected_video_bindings
-    )
-    bgm = content.manifest.bgm
-    if bgm is not None and bgm.binding_id is not None and bgm.binding_id not in audio_ids:
-        bgm = None
-    if bgm is None and audio_ids:
-        bgm = EditingBgmEntryV2(binding_id=audio_ids[0])
-    manifest = content.manifest.model_copy(
-        update={
-            "video_entries": tuple(video_entries),
-            "bgm": bgm,
-            "manifest_revision": content.manifest.manifest_revision + 1,
-        }
-    )
-    connection.execute(
-        update(AgentCanvasNodeRow)
-        .where(
-            AgentCanvasNodeRow.workflow_id == workflow_id,
-            AgentCanvasNodeRow.node_id == target_node_id,
-        )
-        .values(
-            structured_content_json=_json_dump(
-                content.model_copy(update={"manifest": manifest, "dirty": True}).model_dump(
-                    mode="json"
+    if removed_assets:
+        # A direct reference can still have another live source on this canvas.
+        removed_assets = removed_assets.difference(
+            connection.scalars(
+                select(AgentCanvasNodeRow.output_asset_id).where(
+                    AgentCanvasNodeRow.workflow_id == workflow_id,
+                    AgentCanvasNodeRow.output_asset_id.in_(removed_assets),
+                    func.json_extract(AgentCanvasNodeRow.metadata_json, "$._deleted_at").is_(None),
                 )
-            ),
-            revision=int(target["revision"]) + 1,
-            updated_at=updated_at,
+            )
         )
-    )
+    # Undo can restore a direct asset's owner before restoring the editor itself.
+    for row in editors:
+        node = _node_from_row(row)
+        updated = reconcile_editing_sources(
+            node,
+            _load_target_bindings(connection, workflow_id, node.node_id),
+            added=added,
+            removed_assets=removed_assets or (),
+            restored_asset=restored_asset,
+        )
+        if updated is node:
+            continue
+        connection.execute(
+            update(AgentCanvasNodeRow)
+            .where(AgentCanvasNodeRow.node_id == node.node_id)
+            .values(
+                structured_content_json=_json_dump(updated.structured_content),
+                metadata_json=_json_dump(updated.metadata),
+                revision=updated.revision,
+                updated_at=updated_at,
+            )
+        )
 
 
 def _node_values(node: CanvasNodeV2) -> dict[str, object]:
@@ -4292,7 +4233,6 @@ def node_output_versions(
             version.version_id,
             version.version_no,
             version.source_node_id,
-            version.source_workflow_id,
             version.created_at,
             func.json_extract(version.metadata_json, "$.restored_from_version_id").label(
                 "restored"
@@ -4329,14 +4269,13 @@ def node_output_versions(
             if isinstance(pin, str) and pin:
                 current = newer[0] if newer else pin
             else:
-                # Older imports had no pin. A later take by another project was
-                # never the version the user selected when creating this node.
+                # Legacy imports selected the latest version at creation. Only
+                # this node's own later publications can replace that selection.
                 current = next(
                     (
                         row.version_id
                         for row in available.get(asset_id, ())
-                        if row.source_workflow_id in (None, node["workflow_id"])
-                        or row.created_at <= node["created_at"]
+                        if row.source_node_id == node_id or row.created_at <= node["created_at"]
                     ),
                     None,
                 )

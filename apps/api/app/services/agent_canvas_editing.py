@@ -32,8 +32,8 @@ from app.schemas.agent_canvas_editing import (
 from app.services.agent_canvas_editing_timeline import normalize_manifest
 
 
-AssetResolver = Callable[[str], ProjectAssetSummaryV2]
-AssetPathResolver = Callable[[str], Path]
+AssetResolver = Callable[[str, str | None], ProjectAssetSummaryV2]
+AssetPathResolver = Callable[[str, str | None], Path]
 CODEX_CLIP_TOLERANCE = 0.05
 
 
@@ -91,20 +91,14 @@ class EditingNodeService:
         if node.node_type != "editing":
             raise _error("node_type_mismatch", "Node is not an Editing node.")
         content = EditingNodeContentV2.model_validate(node.structured_content)
-        self._validate_manifest_bindings_from_snapshot(
-            workflow,
-            node_id,
-            content.manifest,
+        selected = self._validate_manifest_bindings_from_snapshot(
+            workflow, node_id, content.manifest, reading=True
         )
-        manifest = self._response_manifest(
-            workflow,
-            node_id,
-            content.manifest,
-            current_manifest=content.manifest,
-        )
+        manifest = self._response_manifest(workflow, node_id, selected, current_manifest=selected)
         return content.model_copy(
             update={
                 "manifest": manifest,
+                "dirty": content.dirty or selected != content.manifest,
                 "preview": self._preview_from_manifest(workflow, node_id, manifest),
             }
         )
@@ -361,44 +355,50 @@ class EditingNodeService:
         workflow: AgentCanvasWorkflowV2,
         node_id: str,
         manifest: EditingManifestV2,
-    ) -> None:
+        *,
+        reading: bool = False,
+    ) -> EditingManifestV2:
         nodes = {node.node_id: node for node in workflow.nodes}
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
-        for entry in manifest.video_entries:
-            if entry.binding_id is not None:
-                binding = bindings.get(entry.binding_id)
-                source = _manifest_binding_source(
-                    binding,
-                    nodes,
-                    target_node_id=node_id,
-                    input_role="video_reference",
-                )
-                if source.node_type != "video":
-                    raise _error(
-                        "editing_manifest_invalid",
-                        "Editing video bindings must reference Video nodes.",
-                    )
-                continue
-            asset = _required_asset(self._asset_resolver, entry.asset_id)
-            _validate_project_asset(workflow.workflow_id, workflow.project_id, asset, "video")
-        if manifest.bgm is None:
-            return
-        if manifest.bgm.binding_id is not None:
-            binding = bindings.get(manifest.bgm.binding_id)
+
+        def present(entry: EditingVideoEntryV2 | EditingBgmEntryV2) -> bool:
+            kind = "video" if isinstance(entry, EditingVideoEntryV2) else "audio"
+            if entry.binding_id is None:
+                resolve = _safe_asset if reading else _required_asset
+                asset = resolve(self._asset_resolver, entry.asset_id)
+                if asset is None:
+                    return False
+                _validate_project_asset(workflow.workflow_id, workflow.project_id, asset, kind)
+                return True
+            binding = bindings.get(entry.binding_id)
+            # Old databases can contain a saved cut whose edge was deleted.
+            # Keep new authoring strict while letting the user open and undo it.
+            if reading and _source_node(binding, nodes) is None:
+                return False
             source = _manifest_binding_source(
                 binding,
                 nodes,
                 target_node_id=node_id,
-                input_role="audio_reference",
+                input_role=f"{kind}_reference",
             )
-            if source.node_type != "audio" or source.creative_role != "bgm":
+            if kind == "video" and source.node_type != "video":
+                raise _error(
+                    "editing_manifest_invalid",
+                    "Editing video bindings must reference Video nodes.",
+                )
+            if kind == "audio" and (source.node_type != "audio" or source.creative_role != "bgm"):
                 raise _error(
                     "editing_audio_role_invalid",
                     "Editing audio input must use the bgm creative role.",
                 )
-            return
-        asset = _required_asset(self._asset_resolver, manifest.bgm.asset_id)
-        _validate_project_asset(workflow.workflow_id, workflow.project_id, asset, "audio")
+            return True
+
+        return manifest.model_copy(
+            update={
+                "video_entries": tuple(entry for entry in manifest.video_entries if present(entry)),
+                "bgm": manifest.bgm if manifest.bgm and present(manifest.bgm) else None,
+            }
+        )
 
     def _require_editing_node(self, workflow_id: str, node_id: str) -> CanvasNodeV2:
         node = self._workflows.get_node(workflow_id, node_id)
@@ -476,6 +476,7 @@ class EditingInputResolver:
                 asset = _required_asset(
                     self._asset_resolver,
                     source.output_asset_id if source is not None else entry.asset_id,
+                    source.output_asset_version_id if source is not None else None,
                 )
                 _validate_project_asset(
                     workflow_id,
@@ -486,7 +487,7 @@ class EditingInputResolver:
                 playable = _playable_asset(entry, asset, planned)
                 if asset.status != "ready" or not _entry_trim_is_valid(entry, playable):
                     raise ValueError("Editing video input is not available.")
-                path = self._path_resolver(asset.asset_id)
+                path = self._path_resolver(asset.asset_id, asset.version_id)
                 if not path.is_file():
                     raise OSError("Editing video file is unavailable.")
             except (LookupError, OSError, ValueError, V2PersistenceError):
@@ -528,6 +529,7 @@ class EditingInputResolver:
                     asset = _required_asset(
                         self._asset_resolver,
                         source.output_asset_id if source is not None else bgm_entry.asset_id,
+                        source.output_asset_version_id if source is not None else None,
                     )
                     _validate_project_asset(
                         workflow_id,
@@ -537,7 +539,7 @@ class EditingInputResolver:
                     )
                     if asset.status != "ready" or not _entry_trim_is_valid(bgm_entry, asset):
                         raise ValueError("Editing BGM input is not available.")
-                    path = self._path_resolver(asset.asset_id)
+                    path = self._path_resolver(asset.asset_id, asset.version_id)
                     if not path.is_file():
                         raise OSError("Editing BGM file is unavailable.")
                     bgm = ResolvedEditingMedia(
@@ -584,6 +586,7 @@ def _entry_asset(
     return _safe_asset(
         resolver,
         source.output_asset_id if source is not None else entry.asset_id,
+        source.output_asset_version_id if source is not None else None,
     )
 
 
@@ -722,11 +725,12 @@ def _skip_reason(node: CanvasNodeV2) -> str | None:
 def _safe_asset(
     resolver: AssetResolver,
     asset_id: str | None,
+    version_id: str | None = None,
 ) -> ProjectAssetSummaryV2 | None:
     if asset_id is None:
         return None
     try:
-        return resolver(asset_id)
+        return resolver(asset_id, version_id)
     except (LookupError, V2PersistenceError):
         return None
 
@@ -734,8 +738,9 @@ def _safe_asset(
 def _required_asset(
     resolver: AssetResolver,
     asset_id: str | None,
+    version_id: str | None = None,
 ) -> ProjectAssetSummaryV2:
-    asset = _safe_asset(resolver, asset_id)
+    asset = _safe_asset(resolver, asset_id, version_id)
     if asset is None:
         raise _error(
             "editing_manifest_invalid",

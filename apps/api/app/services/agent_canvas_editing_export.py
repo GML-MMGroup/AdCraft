@@ -163,9 +163,14 @@ class EditingExportService:
         fingerprint = _fingerprint(manifest.model_dump(mode="json"), resolved, renderer_payload)
         reusable = self._exports.find_completed(workflow_id, node_id, fingerprint)
         reusable_export_id = None
-        if reusable is not None and reusable.output_asset_id is not None:
-            self._assets.resolve_asset_path(reusable.output_asset_id)
-            reusable_export_id = reusable.export_id
+        if reusable is not None:
+            previous_id, asset_id, version_id = reusable
+            try:
+                self._assets.resolve_asset_version_path(asset_id, version_id)
+            except (OSError, V2PersistenceError):
+                pass
+            else:
+                reusable_export_id = previous_id
         workflow = self._workflows.get_workflow(workflow_id)
         node = self._workflows.get_node(workflow_id, node_id)
         source_assets = tuple(
@@ -253,8 +258,7 @@ class EditingExportService:
                 self._finish_cancelled(workflow_id, node_id, runtime, lease)
                 return
             manifest = self._exports.manifest(export_id)
-            self._require_current_manifest(workflow_id, node_id, runtime)
-            resolved = self._inputs.resolve(workflow_id, node_id, manifest)
+            resolved = self._require_current_manifest(workflow_id, node_id, runtime)
             staging, metadata_path = self._staging_paths(workflow_id, export_id)
             renderer_digest = _sha256_json(_renderer_fingerprint_payload(self._renderer))
             recover = getattr(self._renderer, "recover", None)
@@ -308,6 +312,9 @@ class EditingExportService:
                     content=result.output_path.read_bytes(),
                     fingerprint=runtime.fingerprint,
                     source_type="editing_export",
+                    before_object_publish=lambda planned: self._exports.pin_publication(
+                        lease, planned.prepared_object.storage_key, now=self._clock()
+                    ),
                 ),
             )
             committed_at = self._clock()
@@ -326,6 +333,10 @@ class EditingExportService:
                     fingerprint=runtime.fingerprint,
                     lease=lease,
                     outcome="completed",
+                    rendered_inputs=tuple(
+                        (item.node_id, item.asset.asset_id, item.asset.version_id)
+                        for item in (*resolved.videos, *((resolved.bgm,) if resolved.bgm else ()))
+                    ),
                     prepared_object=prepared.prepared_object,
                     asset_id=prepared.asset_id,
                     version_id=prepared.version_id,
@@ -517,7 +528,7 @@ class EditingExportService:
         runtime: EditingExportRuntimeV2,
         *,
         exact_versions: bool = False,
-    ) -> None:
+    ) -> ResolvedEditingInputs:
         manifest = self._nodes.content(workflow_id, node_id).manifest
         if manifest.manifest_revision != runtime.manifest_revision:
             raise _error(
@@ -544,6 +555,7 @@ class EditingExportService:
                 "editing_export_stale",
                 "Editing source versions changed after this export was accepted.",
             )
+        return resolved
 
     def _finish_cancelled(
         self,

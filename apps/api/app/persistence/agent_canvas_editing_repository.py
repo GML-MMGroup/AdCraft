@@ -12,10 +12,12 @@ from sqlalchemy import func, insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.persistence.agent_canvas_repository import node_output_versions
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
+    AgentCanvasEditingExportCommitRow,
     AgentCanvasEditingExportRow,
     AgentCanvasNodeRow,
     AgentCanvasWorkflowRow,
@@ -360,10 +362,25 @@ class AgentCanvasEditingExportRepository:
             .one_or_none()
         )
         if row is None:
-            raise _error(
-                "editing_export_stale",
-                "The reusable Editing output changed before admission.",
+            return None
+        node = (
+            connection.execute(
+                select(AgentCanvasNodeRow).where(AgentCanvasNodeRow.node_id == command.node_id)
             )
+            .mappings()
+            .one()
+        )
+        version_id = connection.scalar(
+            select(AgentCanvasEditingExportCommitRow.version_id).where(
+                AgentCanvasEditingExportCommitRow.export_id == row["export_id"]
+            )
+        )
+        if (
+            not version_id
+            or node["output_asset_id"] != row["output_asset_id"]
+            or node_output_versions(connection, [node]).get(command.node_id) != version_id
+        ):
+            return None
         return EditingExportStartResultV2(
             export=_runtime(row),
             disposition="completed_reuse",
@@ -517,6 +534,27 @@ class AgentCanvasEditingExportRepository:
                 "Editing export lease could not be renewed.",
             ) from error
         return lease.model_copy(update={"heartbeat_at": now, "expires_at": expires_at})
+
+    def pin_publication(
+        self, lease: FencedLeaseTokenV2, storage_key: str, *, now: datetime
+    ) -> None:
+        # Project deletion scans storage_key columns under the same SQLite write lock.
+        export = AgentCanvasEditingExportRow
+        with self._database.engine.begin() as connection:
+            changed = connection.execute(
+                update(export)
+                .where(
+                    export.export_id == lease.resource_id,
+                    export.status == "exporting",
+                    export.lease_owner_id == lease.owner_id,
+                    export.lease_generation == lease.generation,
+                    export.lease_expires_at > now.isoformat(),
+                    export.cancel_requested.is_(False),
+                )
+                .values(pending_storage_key=storage_key)
+            )
+            if changed.rowcount != 1:
+                raise _stale_lease_error()
 
     def assert_current_lease(
         self,
@@ -718,20 +756,30 @@ class AgentCanvasEditingExportRepository:
         workflow_id: str,
         node_id: str,
         fingerprint: str,
-    ) -> EditingExportRuntimeV2 | None:
+    ) -> tuple[str, str, str] | None:
+        """Return the export and the exact asset version registered by its commit."""
+        commit = AgentCanvasEditingExportCommitRow
         row = self._one(
-            select(AgentCanvasEditingExportRow)
+            select(
+                AgentCanvasEditingExportRow.export_id,
+                AgentCanvasEditingExportRow.output_asset_id,
+                commit.version_id,
+            )
+            .join(commit, commit.export_id == AgentCanvasEditingExportRow.export_id)
             .where(
                 AgentCanvasEditingExportRow.workflow_id == workflow_id,
                 AgentCanvasEditingExportRow.node_id == node_id,
                 AgentCanvasEditingExportRow.fingerprint == fingerprint,
                 AgentCanvasEditingExportRow.status == "completed",
                 AgentCanvasEditingExportRow.output_asset_id.is_not(None),
+                commit.version_id.is_not(None),
             )
             .order_by(AgentCanvasEditingExportRow.created_at.desc())
             .limit(1)
         )
-        return _runtime(row) if row is not None else None
+        if row is None:
+            return None
+        return row["export_id"], row["output_asset_id"], row["version_id"]
 
     def find_active(
         self,
@@ -846,6 +894,7 @@ class AgentCanvasEditingExportRepository:
             values["started_at"] = now.isoformat()
         if status in {"completed", "failed", "cancelled"}:
             values["finished_at"] = now.isoformat()
+            values["pending_storage_key"] = None
         if output_asset_id is not None:
             values["output_asset_id"] = output_asset_id
         try:

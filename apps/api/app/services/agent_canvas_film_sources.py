@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 import re
 import subprocess
@@ -36,6 +36,7 @@ from app.schemas.agent_canvas_editing import (
 )
 from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.services.agent_canvas_assets import _asset_summary
+from app.services.agent_canvas_composition_renderer import _audio_trim, _frame_at, _samples
 from app.services.agent_canvas_editing import EditingInputResolver, EditingNodeService
 from app.services.agent_canvas_film_freshness import clip_submissions
 from app.services.v2_final_composition_renderer import (
@@ -72,30 +73,31 @@ def _probe_cached(ffprobe_path: str, path: Path, media_type: str) -> V2MediaProb
 
 
 @lru_cache(maxsize=256)
-def _audible(ffmpeg: str, path: Path, start: float, end: float | None) -> bool:
+def _audible(ffmpeg: str, path: Path, start: float, end: float | None, volume: float = 1.0) -> bool:
     """Check the selected portion of a verified content-addressed file."""
-    command = [ffmpeg, "-nostdin", "-hide_banner", "-ss", str(start)]
-    if end is not None:
-        command.extend(["-t", str(end - start)])
-    command.extend(
-        [
-            *local_media_input(path),
-            "-map",
-            "0:a:0",
-            "-af",
-            "astats=measure_perchannel=none:measure_overall=Peak_level",
-            "-f",
-            "null",
-            "-",
-        ]
-    )
+    if volume <= 0 or (end is not None and end <= start):
+        return False
+    command = [
+        ffmpeg,
+        "-nostdin",
+        "-hide_banner",
+        *local_media_input(path),
+        "-map",
+        "0:a:0",
+        "-af",
+        f"{_audio_trim(start, end)},volume={volume:.6f},"
+        "astats=measure_perchannel=none:measure_overall=Peak_level",
+        "-f",
+        "null",
+        "-",
+    ]
     try:
         result = subprocess.run(command, capture_output=True, check=False, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    # FFmpeg reports -inf for a silent stream, including the silent AAC track
-    # added by the Editing renderer for clips without original sound.
-    return result.returncode == 0 and re.search(rb"Peak level dB: -?\d", result.stderr) is not None
+    # Apply the same audibility floor as Codex submission validation after gain.
+    peak = re.search(rb"Peak level dB: (-?\d+(?:\.\d+)?)", result.stderr)
+    return result.returncode == 0 and peak is not None and float(peak[1]) > -70
 
 
 class FilmSources:
@@ -171,12 +173,6 @@ class FilmSources:
             for key in self.bindings
             if key in self.nodes and self.nodes[key].creative_role == "bgm"
         ]
-        tracks = sorted(music or sounds, key=lambda key: key not in self.bindings)
-        if bgm and not music:
-            tracks.sort(key=lambda key: not self.matches(key, bgm))
-        self.track_id = tracks[0] if tracks else None
-        self.track_is_voice = sounds.get(self.track_id) == "voice"
-        self.mixed_sounds = {k: v for k, v in sounds.items() if k != self.track_id}
         clips = {p.shot_number: p for p in plan if p.purpose == "clip"}
         frames = {p.shot_number: p for p in plan if p.purpose == "keyframe"}
         self.planned = bool(clips or frames)
@@ -201,16 +197,17 @@ class FilmSources:
             if shot.clip_id in self.nodes
             and self.nodes[shot.clip_id].parameters.get("generate_audio") is True
         }
-        self.sound_requested = bool(
-            self.track_id or self.audio_mode not in (None, "none") or self.required_audio_shots
-        )
-        selected = {self.track_id, editing_node_id, *self.bindings, *sounds}
+        selected = {editing_node_id, *self.bindings, *sounds}
         for shot in self.sources:
             selected.update((shot.clip_id, shot.keyframe_id))
+        # Asset-only entries follow the latest ready file even if another node
+        # has pinned an earlier take of that same asset.
         asset_ids = {
             self.nodes[key].output_asset_id
             for key in selected
-            if key in self.nodes and self.nodes[key].output_asset_id
+            if key in self.nodes
+            and self.nodes[key].output_asset_id
+            and not self.nodes[key].output_asset_version_id
         }
         asset_ids.update(e.asset_id for e in self.content.manifest.video_entries if e.asset_id)
         if bgm and bgm.asset_id:
@@ -224,16 +221,19 @@ class FilmSources:
             for node in self.nodes.values()
             if node.node_id in selected and node.output_asset_id and node.output_asset_version_id
         ]
-        self.versions = self._library.find_latest_ready_versions(
-            tuple(asset_ids - {node.output_asset_id for node in pinned})
-        )
+        self.versions = self._library.find_latest_ready_versions(tuple(asset_ids))
         self._pinned = self._library.find_versions_by_id(
             tuple(node.output_asset_version_id for node in pinned)
         )
-        for node in pinned:
-            version = self.version(node.node_id)
-            if version:
-                self.versions[version.asset_id] = version
+        tracks = sorted(music or sounds, key=lambda key: key not in self.bindings)
+        if bgm and not music:
+            tracks.sort(key=lambda key: not self.matches(key, bgm))
+        self.track_id = tracks[0] if tracks else None
+        self.track_is_voice = sounds.get(self.track_id) == "voice"
+        self.mixed_sounds = {k: v for k, v in sounds.items() if k != self.track_id}
+        self.sound_requested = bool(
+            self.track_id or self.audio_mode not in (None, "none") or self.required_audio_shots
+        )
         if self.editor and any(
             entry.timeline_start_seconds is None for entry in self.content.manifest.video_entries
         ):
@@ -326,8 +326,9 @@ class FilmSources:
     def matches(self, node_id: str | None, entry: EditingVideoEntryV2 | EditingBgmEntryV2) -> bool:
         if entry.binding_id:
             return self.bindings.get(node_id) == entry.binding_id
-        node = self.nodes.get(node_id)
-        return bool(node and node.output_asset_id == entry.asset_id)
+        version = self.version(node_id)
+        current = self.versions.get(entry.asset_id)
+        return bool(version and current and version.version_id == current.version_id)
 
     def resolves(self, entry: EditingVideoEntryV2 | EditingBgmEntryV2) -> bool:
         """Say whether an entry of the timeline still has its source on the canvas."""
@@ -352,6 +353,8 @@ class FilmSources:
         return "missing"
 
     def _method(self, version: AssetVersionMetadataV2) -> CodexExecutionMethodV1 | None:
+        if version.metadata.get("codex_preview_only") is True:
+            return "local_composition"
         execution = version.metadata.get("codex_execution") or version.metadata.get("execution")
         method = execution.get("method") if isinstance(execution, dict) else None
         if task := self.submissions.get(version.version_id):
@@ -411,15 +414,55 @@ class FilmSources:
             timeline_seconds=duration if duration and duration > 0 else None,
         )
 
-    def audible(
-        self, version: AssetVersionMetadataV2, entry: EditingVideoEntryV2 | EditingBgmEntryV2
-    ) -> bool:
-        return _audible(
-            self.ffmpeg, self.path(version), entry.trim_start_seconds, entry.trim_end_seconds
-        )
+    @cached_property
+    def _timeline_fps(self) -> float:
+        """The renderer inherits the first enabled clip's rate when no rate was set."""
+        manifest = self.content.manifest
+        if manifest.output.fps:
+            return manifest.output.fps
+        sources = {binding: node for node, binding in self.bindings.items()}
+        for entry in manifest.video_entries:
+            if not entry.enabled:
+                continue
+            version = (
+                self.version(sources.get(entry.binding_id))
+                if entry.binding_id
+                else self.versions.get(entry.asset_id)
+            )
+            if version:
+                try:
+                    return self.probe(self.path(version), "video").fps or 30.0
+                except (OSError, V2PersistenceError):
+                    continue
+        return 30.0
 
-    def _asset(self, asset_id: str) -> ProjectAssetSummaryV2:
-        version = self.versions[asset_id]
+    def audible(
+        self,
+        version: AssetVersionMetadataV2,
+        entry: EditingVideoEntryV2 | EditingBgmEntryV2 | None = None,
+    ) -> bool:
+        if entry is None:
+            return _audible(self.ffmpeg, self.path(version), 0.0, version.duration_seconds)
+        start = entry.trim_start_seconds
+        manifest = self.content.manifest
+        stop = manifest.timeline_duration_seconds
+        limits = [version.duration_seconds, entry.trim_end_seconds]
+        if stop is not None:
+            fps = self._timeline_fps
+            if isinstance(entry, EditingVideoEntryV2):
+                offset = entry.timeline_start_seconds or 0.0
+                if end := entry.trim_end_seconds or version.duration_seconds:
+                    stop = min(stop, offset + end - start)
+                # The renderer cuts native audio at the clip's cumulative frame boundaries.
+                played = _samples(_frame_at(offset, fps), _frame_at(stop, fps), fps) / 48000
+            else:
+                played = _frame_at(stop, fps) / fps
+            limits.append(start + played)
+        end = min((limit for limit in limits if limit is not None), default=None)
+        return _audible(self.ffmpeg, self.path(version), start, end, entry.volume)
+
+    def _asset(self, asset_id: str, version_id: str | None = None) -> ProjectAssetSummaryV2:
+        version = self._pinned[version_id] if version_id else self.versions[asset_id]
         return _asset_summary(
             version,
             project_id=self.workflow.project_id
@@ -432,7 +475,11 @@ class FilmSources:
         # Resolve using this check's verified versions. The normal export path
         # independently verifies its inputs before rendering and publication.
         resolver = EditingInputResolver(
-            self.runtime.workflows, self._asset, lambda key: self.path(self.versions[key])
+            self.runtime.workflows,
+            self._asset,
+            lambda key, version: self.path(
+                self._pinned[version] if version in self._pinned else self.versions[key]
+            ),
         )
         manifest = self.content.manifest
         try:

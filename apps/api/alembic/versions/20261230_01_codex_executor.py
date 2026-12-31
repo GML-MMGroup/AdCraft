@@ -34,6 +34,7 @@ def _workflow_id() -> sa.Column:
 
 
 def upgrade() -> None:
+    op.add_column("agent_canvas_editing_exports", sa.Column("pending_storage_key", sa.Text()))
     with op.batch_alter_table("agent_canvas_execution_settings") as batch:
         batch.add_column(
             sa.Column("generation_executor", sa.Text(), nullable=False, server_default="provider")
@@ -226,6 +227,7 @@ def downgrade() -> None:
         raise RuntimeError("Restore a pre-upgrade backup before removing Codex task history.")
     for table in _NEW_TABLES:
         op.drop_table(table)
+    op.drop_column("agent_canvas_editing_exports", "pending_storage_key")
     with op.batch_alter_table("agent_canvas_execution_settings") as batch:
         batch.drop_constraint("ck_agent_canvas_execution_settings_executor", type_="check")
         batch.drop_column("generation_executor")

@@ -15,6 +15,7 @@ class SavedEditorExport:
     asset_id: str
     snapshot_digest: str
     has_unexported_changes: bool
+    video_version_ids: tuple[str, ...]
 
     @property
     def export_id(self) -> str:
@@ -51,16 +52,23 @@ def saved_editor_export(node: CanvasNodeV2) -> SavedEditorExport | None:
         scene = next(
             item for item in rendered["scenes"] if item["id"] == rendered["currentSceneId"]
         )
-        if not any(
-            element["type"] == "video"
+        videos = {
+            (element["mediaId"], not track.get("hidden") and not element.get("hidden"))
+            for track in scene["tracks"]
+            for element in track["elements"]
+            if element["type"] == "video"
             and element.get("mediaId") in media
             and isinstance(element.get("duration"), (int, float))
             and math.isfinite(element["duration"])
             and element["duration"] > 0
-            for track in scene["tracks"]
-            for element in track["elements"]
-        ):
+        }
+        if not videos:
             return None
+        video_version_ids = tuple(
+            item["versionId"]
+            for item in rendered["media"]
+            if (item["id"], True) in videos and isinstance(item.get("versionId"), str)
+        )
         current = {
             "scenes": [{"id": item["id"], "tracks": item["tracks"]} for item in project["scenes"]],
             "currentSceneId": project["currentSceneId"],
@@ -72,6 +80,6 @@ def saved_editor_export(node: CanvasNodeV2) -> SavedEditorExport | None:
         digest = sha256(
             json.dumps(rendered, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
         ).hexdigest()
-        return SavedEditorExport(asset_id, digest, current != rendered)
+        return SavedEditorExport(asset_id, digest, current != rendered, video_version_ids)
     except (KeyError, TypeError, ValueError, StopIteration, AttributeError):
         return None

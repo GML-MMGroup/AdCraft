@@ -7,11 +7,9 @@ from pathlib import Path
 import shutil
 
 from app.persistence.database import V2Database
-from app.persistence.project_deletion_repository import (
-    ProjectDeletionRepository,
-    storage_key_is_referenced,
-)
+from app.persistence.project_deletion_repository import ProjectDeletionRepository
 from app.schemas.project_deletion import ProjectDeletionManifestV1
+from app.services.agent_canvas_orphan_objects import remove_unreferenced_object
 from app.services.v2_storage_adapter import StorageAdapter
 
 
@@ -44,15 +42,8 @@ class ProjectPermanentDeletionService:
                     raise ValueError("Deletion cleanup does not follow symbolic links.")
                 if not path.exists():
                     continue
-                # Recheck content-addressed sharing immediately before unlinking.
-                # A different logical Asset may own the same object bytes.
-                with self._repository.database.engine.connect() as connection:
-                    connection.exec_driver_sql("BEGIN IMMEDIATE")
-                    if not storage_key_is_referenced(connection, key):
-                        path.unlink(missing_ok=True)
-                    else:
-                        completed = False
-                    connection.commit()
+                if not remove_unreferenced_object(self._repository.database, key, path):
+                    completed = False
             except Exception:
                 completed = False
                 logger.exception(

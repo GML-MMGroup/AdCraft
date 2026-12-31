@@ -6,17 +6,19 @@ from dataclasses import dataclass
 import json
 from uuid import uuid4
 
-from sqlalchemy import Connection, RowMapping, func, insert, or_, select
+from sqlalchemy import Connection, RowMapping, func, insert, or_, select, update
 
 from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
     AgentCanvasBindingRow as Binding,
+    AgentCanvasCodexTaskRow as Task,
     AgentCanvasNodeRow as Node,
     AssetRow as Asset,
     AssetVersionRow as Version,
 )
 from app.persistence.project_deletion_repository import require_asset_not_purged
 from app.schemas.agent_canvas import CanvasNodeV2
+from app.services.agent_canvas_editor_export_evidence import saved_editor_export
 
 
 def _new_asset(connection: Connection, source_asset_id: str, title: str, now: str) -> str:
@@ -36,8 +38,67 @@ def _new_asset(connection: Connection, source_asset_id: str, title: str, now: st
     return asset_id
 
 
-def library_media(source: RowMapping, title: str) -> dict:
+def has_preview_video(connection: Connection, version_ids: tuple[str, ...]) -> bool:
+    """Older clips recorded their method on the task or a restored version."""
+    return (
+        connection.scalar(
+            select(Version.version_id)
+            .outerjoin(Task, Task.version_id == Version.version_id)
+            .where(
+                Version.version_id.in_(version_ids),
+                Version.mime_type.startswith("video/"),
+                or_(
+                    func.json_extract(Version.metadata_json, "$.codex_preview_only") == 1,
+                    func.json_extract(Version.metadata_json, "$.codex_execution.method")
+                    == "local_composition",
+                    func.json_extract(Version.metadata_json, "$.execution.method")
+                    == "local_composition",
+                    func.json_extract(Task.result_json, "$.execution.method")
+                    == "local_composition",
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def mark_browser_preview(connection: Connection, node: CanvasNodeV2) -> None:
+    """The browser uploads the bytes before it saves the rendered timeline."""
+    saved = saved_editor_export(node)
+    if not saved or not saved.video_version_ids:
+        return
+    inputs = connection.scalars(
+        select(Version.version_id).where(
+            Version.source_workflow_id == node.workflow_id,
+            Version.version_id.in_(saved.video_version_ids),
+        )
+    ).all()
+    if inputs and has_preview_video(connection, tuple(inputs)):
+        connection.execute(
+            update(Version)
+            .where(
+                Version.asset_id == saved.asset_id,
+                Version.source_workflow_id == node.workflow_id,
+                Version.version_no == 1,
+                Version.mime_type.startswith("video/"),
+                func.json_extract(Version.metadata_json, "$.source_type") == "upload",
+            )
+            .values(
+                metadata_json=func.json_set(
+                    Version.metadata_json, "$.codex_preview_only", func.json("true")
+                )
+            )
+        )
+
+
+def library_media(connection: Connection, source: RowMapping, title: str) -> dict:
     """Keep only facts about the file when it crosses a project boundary."""
+    metadata: dict[str, object] = {"source_type": "library", "display_name": title}
+    if source["mime_type"].startswith("video/") and has_preview_video(
+        connection, (source["version_id"],)
+    ):
+        metadata["codex_preview_only"] = True
     return {
         **{
             key: source[key]
@@ -53,7 +114,7 @@ def library_media(source: RowMapping, title: str) -> dict:
                 "has_audio",
             )
         },
-        "metadata_json": json.dumps({"source_type": "library", "display_name": title}),
+        "metadata_json": json.dumps(metadata),
     }
 
 
@@ -75,7 +136,7 @@ def _import_file(
             source_workflow_id=workflow_id,
             source_node_id=node_id,
             created_at=now,
-            **library_media(source, title),
+            **library_media(connection, source, title),
         )
     )
     return version_id
@@ -131,29 +192,25 @@ class PublicationTarget:
         return json.dumps(metadata)
 
 
-def _first_version(
-    connection: Connection, node: RowMapping, current: str | None
-) -> RowMapping | None:
+def initial_media_version(connection: Connection, node: RowMapping) -> RowMapping | None:
     """The version a node was created with. Older nodes did not record it."""
     metadata = json.loads(node["metadata_json"])
     pin = metadata.get("initial_version_id") or metadata.get("source_version_id")
-    borrowed = (Version.version_id == current) & Version.source_node_id.is_distinct_from(
-        node["node_id"]
-    )
-    uploaded = Version.source_node_id.is_(None) & (Version.version_no == 1)
     query = (
         select(Version).where(Version.version_id == pin)
         if pin
         else select(Version)
-        .where(Version.asset_id == node["output_asset_id"], or_(borrowed, uploaded))
-        .order_by((Version.version_id == current).desc())
+        .where(
+            Version.asset_id == node["output_asset_id"],
+            Version.created_at <= node["created_at"],
+            Version.status == "ready",
+        )
+        .order_by(Version.version_no.desc())
     )
     return connection.execute(query.limit(1)).mappings().one_or_none()
 
 
-def publication_target(
-    connection: Connection, node: RowMapping, now: str, current: str | None
-) -> PublicationTarget:
+def publication_target(connection: Connection, node: RowMapping, now: str) -> PublicationTarget:
     """Choose the next version under the same write lock as publication or restore."""
     asset_id = node["output_asset_id"]
     require_asset_not_purged(connection, asset_id)
@@ -169,7 +226,7 @@ def publication_target(
         .where(Node.output_asset_id == asset_id, Node.node_id != node["node_id"])
         .limit(1)
     )
-    first = _first_version(connection, node, current)
+    first = initial_media_version(connection, node)
     metadata = json.loads(node["metadata_json"])
     if first:
         metadata["initial_version_id"] = first["version_id"]

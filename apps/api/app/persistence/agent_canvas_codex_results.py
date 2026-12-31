@@ -110,6 +110,10 @@ def codex_result(
                     AssetVersionRow.metadata_json, "$.source_type", "upload"
                 ),
             )
+        if task.kind == "video" and execution.method == "local_composition":
+            values["metadata_json"] = func.json_set(
+                AssetVersionRow.metadata_json, "$.codex_preview_only", func.json("true")
+            )
         if result.contains_version_ids:
             values["metadata_json"] = func.json_set(
                 values.get("metadata_json", AssetVersionRow.metadata_json),

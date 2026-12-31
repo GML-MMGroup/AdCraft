@@ -94,12 +94,18 @@ def ready_upstream_outputs(
                 if target == editing_node_id and kind == "video":
                     found_video = True
     content = EditingNodeContentV2.model_validate(nodes[editing_node_id].structured_content)
+    # An old cut can still refer to deleted connections. Wait for an edit or undo.
+    live = {b.binding_id for b in workflow.bindings if b.target_node_id == editing_node_id}
+    bgm = content.manifest.bgm
+    if bgm and bgm.enabled and bgm.binding_id and bgm.binding_id not in live:
+        return None
     for entry in content.manifest.video_entries:
+        if entry.enabled and entry.binding_id and entry.binding_id not in live:
+            return None
         if entry.enabled and entry.asset_id:
             if not ready_asset(entry.asset_id, "video"):
                 return None
             found_video = True
-    bgm = content.manifest.bgm
     if bgm and bgm.enabled and bgm.asset_id and not ready_asset(bgm.asset_id, "audio"):
         return None
     return outputs if found_video else None

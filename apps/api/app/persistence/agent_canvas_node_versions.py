@@ -20,7 +20,6 @@ from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import 
 )
 from app.persistence.agent_canvas_repository import (
     invalidate_prompt_preparations_for_source_in_transaction,
-    node_output_versions,
 )
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -101,11 +100,10 @@ def _restore_media(
         .mappings()
         .one()
     )
-    current = node_output_versions(connection, [node]).get(node["node_id"])
-    target = publication_target(connection, node, now, current)
+    target = publication_target(connection, node, now)
     restored_id = f"version_{uuid4().hex}"
     if source["source_workflow_id"] not in (None, node["workflow_id"]):
-        source = library_media(source, node["title"])
+        source = library_media(connection, source, node["title"])
     metadata = json.loads(source["metadata_json"])
     if version.origin == "editing_export":
         metadata["source_type"] = "editing_export"

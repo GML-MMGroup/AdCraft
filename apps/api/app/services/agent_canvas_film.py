@@ -202,7 +202,6 @@ def _music(sources: FilmSources, shots_with_sound: list[int]) -> FilmSoundV1:
         ready
         and entry
         and entry.enabled
-        and entry.volume > 0
         and (not sources.track_id or sources.matches(sources.track_id, entry))
         and sources.audible(version, entry)
         and (
@@ -306,7 +305,6 @@ def _check(sources: FilmSources) -> FilmCheckV1:
         if (
             shot.clip_has_audio
             and entry.preserve_native_audio
-            and entry.volume > 0
             and sources.audible(sources.version(shot.clip_node_id), entry)
         ):
             audible.append(number)
@@ -350,6 +348,13 @@ def _check(sources: FilmSources) -> FilmCheckV1:
                 "The export does not match the current cut and input versions.",
                 severity="notice" if exporting else "blocking",
             )
+        elif (
+            sources.sound_requested
+            and not sound.silent
+            and not sources.audible(sources.version(sources.editor.node_id))
+        ):
+            sound = sound.model_copy(update={"silent": True})
+            problem("sound_missing", "The exported film is silent.")
         if (
             not export.seconds
             or abs(export.seconds - expected) > 1 / (export.frame_rate or 30) + TIMELINE_EPSILON

@@ -13,7 +13,11 @@ from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.persistence.agent_canvas_codex_text import pending_text_version
-from app.persistence.agent_canvas_node_media import editing_imports, library_media
+from app.persistence.agent_canvas_node_media import (
+    editing_imports,
+    initial_media_version,
+    library_media,
+)
 from app.persistence.agent_canvas_node_versions import get_node, restore_version
 from app.persistence.agent_canvas_repository import node_output_versions
 from app.persistence.agent_canvas_result_origin import is_own_file, media_origin, text_origin
@@ -225,18 +229,7 @@ class AgentCanvasNodeVersionService:
         if not node["output_asset_id"]:
             return ()
         current = node_output_versions(connection, [node]).get(node["node_id"])
-        metadata = json.loads(node["metadata_json"])
-        pin = metadata.get("initial_version_id") or metadata.get("source_version_id")
-        # A fork changes the asset, never the identity of earlier published takes.
-        seed = (
-            MediaVersion.version_id == pin
-            if pin
-            else (
-                (MediaVersion.asset_id == node["output_asset_id"])
-                & MediaVersion.source_node_id.is_(None)
-                & (MediaVersion.version_no == 1)
-            )
-        )
+        seed = initial_media_version(connection, node)
         rows = (
             connection.execute(
                 select(MediaVersion, AssetRow.media_type, AssetRow.source_type)
@@ -246,8 +239,7 @@ class AgentCanvasNodeVersionService:
                     or_(
                         (MediaVersion.source_workflow_id == node["workflow_id"])
                         & (MediaVersion.source_node_id == node["node_id"]),
-                        seed,
-                        MediaVersion.version_id == current,
+                        MediaVersion.version_id == seed["version_id"] if seed else False,
                     ),
                 )
                 .order_by(MediaVersion.created_at.desc(), MediaVersion.version_no.desc())
@@ -267,7 +259,7 @@ class AgentCanvasNodeVersionService:
             if row["source_workflow_id"] in (None, node["workflow_id"])
             else {
                 **row,
-                **library_media(row, node["title"]),
+                **library_media(connection, row, node["title"]),
                 "prompt": None,
                 "provider": None,
                 "model_id": None,

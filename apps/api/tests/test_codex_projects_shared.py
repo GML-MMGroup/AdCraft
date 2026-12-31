@@ -1,14 +1,21 @@
 """Shared sources and node-local publication through the canvas APIs."""
 
+from hashlib import sha256
 import json
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, update
 
+from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.models import AgentCanvasNodeRow, AssetVersionRow
-from test_codex_acceptance import make, ok
-from test_codex_tasks_helpers import Canvas, canvas as canvas
+from app.schemas.v2_asset_library import AssetRecordCreate, AssetVersionCreate
+from app.services.v2_storage_adapter import StorageAdapter
+from test_agent_canvas_editor_export_evidence import _state
+from test_codex_acceptance import clip, item, make, ok
+from test_codex_projects_tasks import _claim, _export, _ids, _plan, _submit
+from test_codex_tasks_helpers import AGENT, Canvas, canvas as canvas
+from test_codex_tasks_publication import _purge
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.media]
@@ -47,6 +54,94 @@ def _restore(canvas, node, target, current):
         f"{canvas.url}/nodes/{node}/versions/{target}/restore",
         json={"expected_current_version_id": current},
     )
+
+
+@pytest.mark.parametrize("source", ["clip", "export", "browser"])
+def test_local_preview_survives_library_copy_restore_and_export(canvas, tmp_path, source):
+    client = canvas.client
+    film = item("film", "film", "clip1")
+    ids = _ids(_plan(canvas, dict(clip(1, 1), prompt="Private prompt"), film))
+    canvas.run(ids["clip1"])
+    result = _submit(
+        canvas,
+        _claim(canvas, ids["clip1"]),
+        make(tmp_path / "preview.mp4", seconds=1),
+        execution={"agent": AGENT, "method": "native_tool", "tool": "本地 FFmpeg 合成"},
+        review_note="Private review",
+    )
+    assert result["execution"]["method"] == "local_composition"
+    with canvas.runtime.database.engine.connect() as conn:
+        metadata = conn.scalar(
+            select(AssetVersionRow.metadata_json).where(
+                AssetVersionRow.version_id == result["version_id"]
+            )
+        )
+    assert json.loads(metadata)["codex_preview_only"] is True
+    ok(client.post(canvas.url + "/film/assemble", json={}))
+    exported = _export(canvas, ids["film"], expected_state="preview")["export"]
+    if source == "browser":
+        render = make(tmp_path / "browser.mp4", seconds=1, variant=1)
+        exported = ok(
+            client.post(
+                canvas.url + "/assets/upload",
+                headers={"Idempotency-Key": uuid4().hex},
+                data={"metadata": json.dumps({"media_type": "video", "title": "Browser cut"})},
+                files={"file": ("render.mp4", render.read_bytes(), "video/mp4")},
+            )
+        )["asset"]
+        state = _state(
+            [{"id": "one", "assetId": result["asset_id"], "versionId": result["version_id"]}]
+        )
+        state["snapshot"]["project"]["metadata"]["id"] = f"{canvas.workflow_id}:{ids['film']}"
+        state["export"]["assetId"] = exported["asset_id"]
+        ok(
+            client.patch(
+                f"{canvas.url}/nodes/{ids['film']}",
+                headers={"If-Match": client.get(canvas.url).headers["etag"]},
+                json={"parameters": {"cutia_editor_v1": state}},
+            )
+        )
+    if source == "export":
+        imported = ok(
+            client.post(
+                f"{canvas.url}/nodes/{ids['film']}/import-export",
+                headers={
+                    "If-Match": client.get(canvas.url).headers["etag"],
+                    "Idempotency-Key": uuid4().hex,
+                },
+                json={"export_id": exported["export_id"], "position": {"x": 400, "y": 0}},
+            )
+        )["node"]
+        assert imported["output_asset_id"] == exported["asset_id"]
+    other = Canvas(client, canvas.settings)
+    try:
+        asset = result if source == "clip" else exported
+        node = _create(
+            other,
+            "video",
+            "Copy",
+            source_asset_id=asset["asset_id"],
+            generation_prompt="New version",
+        )
+        (seed,) = _versions(other, node)
+        assert seed["origin"] == "library" and not seed["execution"]
+        assert "Private" not in json.dumps(seed)
+        editor = _ids(_plan(other, dict(clip(1, 1), use_node_id=node), film))["film"]
+        ok(client.post(other.url + "/film/assemble", json={}))
+        check = _export(other, editor, expected_state="preview")
+        assert check["shots"][0]["clip_method"] == "local_composition"
+        assert "clip_is_local_composition" in {p["code"] for p in check["problems"]}
+        other.run(node)
+        fresh = _submit(
+            other, _claim(other, node), make(tmp_path / "new.mp4", seconds=1, variant=2)
+        )
+        _export(other, editor)
+        ok(_restore(other, node, seed["version_id"], fresh["version_id"]))
+        restored = _export(other, editor, expected_state="preview")
+        assert restored["shots"][0]["clip_method"] == "local_composition"
+        assert "Private" not in json.dumps(_versions(other, node))
+    finally:
+        other.runtime.database.dispose()
 
 
 def test_borrowed_picture_never_follows_or_exposes_the_other_project(canvas, tmp_path):
@@ -213,6 +308,66 @@ def _upload(canvas, picture):
             files={"file": ("photo.png", picture, "image/png")},
         )
     )["asset"]
+
+
+def test_legacy_copies_show_only_the_selected_version_and_their_own_results(canvas, tmp_path):
+    canvas.executor("provider")
+    other = Canvas(canvas.client, canvas.settings)
+    other.executor("provider")
+    library = V2AssetLibraryRepository(canvas.runtime.database)
+    storage = StorageAdapter(canvas.settings.media_data_dir)
+    original = _upload(canvas, make(tmp_path / "v1.png").read_bytes())
+    asset = original["asset_id"]
+
+    def publish(node, number):
+        path = make(tmp_path / f"v{number}.png", variant=number)
+        data = path.read_bytes()
+        checksum = sha256(data).hexdigest()
+        library.create_asset_version(
+            AssetRecordCreate(
+                asset_id=asset, media_type="image", source_type="generated", display_name="Photo"
+            ),
+            AssetVersionCreate(
+                version_id=f"v{number}",
+                asset_id=asset,
+                mime_type="image/png",
+                storage_key=storage.publish_verified_file(path, checksum, "png"),
+                sha256=checksum,
+                size_bytes=len(data),
+                source_workflow_id=canvas.workflow_id,
+                source_node_id=node,
+                provider="offline",
+                prompt=f"Private {number}",
+            ),
+        )
+        return data
+
+    def history(project, node):
+        versions = _versions(project, node)
+        assert versions[0]["is_current"]
+        return [v["version_id"] for v in versions]
+
+    try:
+        owner = _create(canvas, "image", "Owner", source_asset_id=asset)
+        selected = publish(owner, 2)
+        local = _create(canvas, "image", "Local", source_asset_id=asset)
+        foreign = _create(other, "image", "Foreign", source_asset_id=asset)
+        assert history(canvas, owner) == ["v2", original["version_id"]]
+        publish(owner, 3)
+        assert history(canvas, owner) == ["v3", "v2", original["version_id"]]
+        assert [history(canvas, local), history(other, foreign)] == [["v2"], ["v2"]]
+        publish(local, 4)
+        assert history(canvas, local) == ["v4", "v2"]
+        assert history(canvas, owner) == ["v3", "v2", original["version_id"]]
+        restored = ok(_restore(canvas, local, "v2", "v4"))["versions"]["versions"]
+        assert [v["version_id"] for v in restored[1:]] == ["v4", "v2"]
+        _purge(canvas)
+        assert history(other, foreign) == ["v2"]
+        (borrowed,) = _versions(other, foreign)
+        assert not borrowed["prompt"] and borrowed["origin"] == "library"
+        assert other.client.get(borrowed["content_url"]).content == selected
+    finally:
+        other.runtime.database.dispose()
 
 
 @pytest.mark.parametrize("pinned", [True, False], ids=["new", "legacy"])
