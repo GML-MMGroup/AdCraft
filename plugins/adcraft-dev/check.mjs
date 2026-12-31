@@ -9,7 +9,7 @@ import { startStack, statusStack, stopStack } from "./mock-stack.mjs";
 
 const cwd = fileURLToPath(new URL(".", import.meta.url));
 // Independent stacks keep media processing and database locks out of the other suites' timing.
-const STACKS = Math.max(2, Math.min(4, Math.floor(availableParallelism() / 4)));
+const STACKS = process.env.ADCRAFT_TEST_STACKS === "1" ? 1 : Math.max(2, Math.min(4, Math.floor(availableParallelism() / 4)));
 // The long ones go first, on as many stacks as there are.
 const SLOW = ["draw-clips", "draw-linked", "draw-live", "e2e", "mcp", "resilience"];
 
@@ -73,7 +73,7 @@ const { urls, stop } = await stacks();
 console.log("Using " + urls.join(", "));
 try {
   const queue = names.map((name) => (url) =>
-    run(name, ["--test", "--test-reporter=spec", "test/" + name + ".test.mjs"], url));
+    run(name, ["--test", "--test-concurrency=2", "--test-reporter=spec", "test/" + name + ".test.mjs"], url));
   // Whether real hosts find the plugin does not depend on a running AdCraft.
   if (process.env.ADCRAFT_SKIP_HOST_CHECK === "1") {
     console.log("SKIP  host-check           ADCRAFT_SKIP_HOST_CHECK=1 (no plugin installation or real host discovery)");

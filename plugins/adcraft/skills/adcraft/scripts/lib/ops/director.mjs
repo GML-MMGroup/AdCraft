@@ -10,7 +10,7 @@ import { directorSnapshot, workflowPath } from "../interactions/timeline.mjs";
 import { agreed, quoteStep } from "../models.mjs";
 import { titleFrom } from "../title.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
-import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
+import { loadWorkflow, mutateWorkflow, oneEdit } from "../workflow.mjs";
 import { admission, finishRun, missingReferences } from "./draw.mjs";
 import { supervisor } from "./codex-work.mjs";
 import { resolveProject, showCanvas } from "./projects.mjs";
@@ -270,7 +270,9 @@ async function finishWaiting(ctx, project, input, outcome, start, pending) {
   return response;
 }
 
-export async function answer(ctx, input) {
+export const answer = oneEdit(answerOnce);
+
+async function answerOnce(ctx, input) {
   checkCancelled(ctx);
   const start = Date.now();
   const deadline = start + (input.wait_seconds ?? DEFAULT_WAIT_SECONDS) * 1000;

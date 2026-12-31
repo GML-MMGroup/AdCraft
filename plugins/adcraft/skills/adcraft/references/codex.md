@@ -4,14 +4,12 @@
 
 > $adcraft Continue my Yibin noodle ad in Codex. Use the uploaded references, delegate the shots to GPT 6.3 Astra and export the 30-second film.
 
-Only the main agent calls AdCraft. Workers follow their briefs and return
-file paths for review.
+Only the main agent calls AdCraft. Workers return file paths for review.
 
 ## 1. Check this session and open the project
 
 Find the project by ID or name. Keep its executor unless asked to switch.
-Asking for Codex workers chooses Codex. For a new campaign, ask once if
-unspecified.
+Requesting Codex workers selects Codex. Ask once for a new project if unclear.
 
 Inspect this session's tools and parameters without generating samples.
 For each entry in `abilities`, give `state`
@@ -29,13 +27,12 @@ only if requested here.
 | `audio` | Can you generate and retrieve sound or voice? |
 | `file_return` | Can the main agent read the file and call `adcraft_submit`? |
 
-Check `list_agent_models` and available slots. Map “GPT 6.3 Astra” to the
-listed ID `gpt-6.3-astra`. Report `agent_model.requested`, `used`,
-`available` and any `reason`. If unavailable, omit `used` and ask before
-changing models or doing delegated work yourself. Continue independent work.
-Only after approval, report the replacement and reason with
-`confirm_model_change: true`. To reassign unfinished work, first use
-`adcraft_report` with `stage: "release"`, then claim again.
+Check `list_agent_models` and slots. Map “GPT 6.3 Astra” to `gpt-6.3-astra`.
+Report `agent_model.requested`, `used`, `available` and any `reason`.
+If unavailable, omit `used`. A refresh keeps the chosen model. Ask before
+switching or taking over a worker's job. Report an approved replacement
+with its reason and `confirm_model_change: true`. Before reassignment,
+use `adcraft_report` with `stage: "release"`, then claim again.
 
 Each conversation calls `adcraft_takeover` with `project_id`, `abilities`
 and `agent_model`. Repeat when capabilities change. Set `use_codex: true`
@@ -45,10 +42,10 @@ For **one node in a provider project** get consent first. Call
 then `adcraft_takeover` with the same IDs, the reports and `use_codex: true`.
 Run only that node. If an update is required, say so and keep the project intact.
 
-Read the facts, direction, open question, pinned materials, plan, tasks and
-recovery files. Share the canvas link and what can run. Keep settled facts.
-Direct work here. Skip `adcraft_chat` and `adcraft_answer`. A full commission
-includes routine decisions like framing. Never invent brand claims.
+Keep settled facts. Read the direction, question, materials, plan, tasks and
+recovered files. Share the canvas link and what can run. Skip `adcraft_chat`
+and `adcraft_answer`. A full commission covers framing and other routine
+choices. Never invent brand claims.
 
 ## 2. Put the storyboard on the canvas
 
@@ -86,8 +83,8 @@ brief, verified inputs and output conditions. Check `recovery` and `out`
 first. Keep the original maker on restart. Use `take_over` only for an
 intentional handoff.
 
-Use up to three workers. Start product and sound together. After the product,
-divide keyframes, then clips as their keyframes finish.
+Use up to three workers. Start product and sound together, then keyframes,
+then clips as each frame finishes.
 Call `collaboration.spawn_agent({task_name, model, fork_turns: "none", message})`
 with the chosen model, or the host default if unspecified. Workers have
 their own tools and may lack your restrictions. Pass the **entire**
@@ -162,10 +159,10 @@ the restriction. Submit `method: "local_composition"`, the editor and
 `allow_local_composition: true`. Always say **preview**. Refresh abilities
 afterward. Pictures cannot use this method.
 
-Check the receipt, notices and newly ready tasks. Fix refusals and retry
-the same claim. After disconnecting, take over again, reclaim as needed and
-verify the same inputs. Review and submit existing files or replay a pending
-submission before generating again. Stop on stale claims or changed inputs.
+Check receipts, notices and new tasks. Fix refusals on the same claim.
+On reconnect, take over, reclaim and verify inputs. Review and submit
+existing files or replay pending submissions before regenerating.
+Stop on stale claims or changed inputs.
 
 ## 5. Revise and finish
 
@@ -174,13 +171,15 @@ submission before generating again. Stop on stale claims or changed inputs.
   for a clip. Leave other shots alone. Cancel one task by `task_id` with
   `adcraft_cancel`. Use `adcraft_versions` to list or show earlier results.
   Restore only on request with the observed `expected_current_version_id`.
-- Ask before extra payment, changing executors or replacing accepted work.
-  Use `adcraft_executor` for an approved node override, inheritance or a
-  project return to `provider`. Explain who may bill for what and set
-  `confirm_cost: true` only after explicit consent. Check open tasks separately.
-- Use `adcraft_film` to check shot numbers, sound and length. With clips ready,
-  assemble, export and check again. If `exporting`, wait via `adcraft_export`.
-  Use `allow_incomplete` only for a requested partial preview. Verify the
-  current export plays and matches the planned length within one frame.
-  Only `final` is finished. Report missing shots, sound, outdated versions
-  or timing problems alongside the actual file path and canvas link.
+- Ask before extra payment, executor changes or replacing accepted work.
+  For `adcraft_executor`, name the payer and charges. Set `confirm_cost: true`
+  only with consent. Check open tasks separately.
+- Check `adcraft_film` for missing shots, sound and length. Assemble the planned
+  clips and soundtrack. Use `allow_incomplete` only for a requested preview.
+  Export when ready. If `exporting`, wait via `adcraft_export`. Check playback
+  and duration within one frame. Only `final` is finished. Give the path and canvas link.
+- For `hand_cut`, save a current editor export as **Hand-made cut, not checked**.
+  If missing or stale, ask for an editor export or explicit permission for
+  `automatic: true`. Automatic exports omit edits but keep them in the editor.
+  Provider projects and older servers export automatically with that warning.
+  To replace edits, the user confirms **Use the automatic timeline** in the editor.

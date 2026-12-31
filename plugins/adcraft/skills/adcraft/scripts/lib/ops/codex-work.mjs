@@ -29,7 +29,36 @@ export async function describeAttempts(work, items, report, brief) {
   return { zh, retained: [...retained.values()], ordinary: items.filter(item => !retained.has(item)) };
 }
 
-function counts({ ordinary: tasks, retained, zh }, queued, ready) {
+export function capability(abilities, kind, references, ownFile = false) {
+  const required = ownFile ? [] : [kind];
+  if (!ownFile && references) required.push("reference_input");
+  if (ownFile || kind !== "text") required.push("file_return");
+  const unmet = required.filter(key => abilities[key].state !== "available");
+  const state = unmet.some(key => abilities[key].state === "unavailable") ? "unavailable" : unmet.length ? "unknown" : "available";
+  return { state, required, reasons: unmet.map(key => abilities[key].reason || key + " unchecked") };
+}
+
+async function knownBlockers(work, candidates, recovery, abilities) {
+  const missing = new Map();
+  if (!abilities || !candidates.length) return missing;
+  const references = new Set();
+  // Project state omits task briefs. Only fetch the pinned inputs when that distinction matters.
+  if (abilities.reference_input.state === "unavailable") {
+    const { data } = await work.api.get(work.path + "/tasks", { query: { status: "open", limit: 100 }, signal: work.signal });
+    for (const task of data.tasks) {
+      if (task.brief?.inputs.some(input => input.media_type !== "text")) references.add(task.task_id);
+    }
+  }
+  for (const task of candidates) {
+    const saved = recovery.find(entry => entry.task_id === task.task_id && entry.reclaim);
+    const { required } = capability(abilities, task.kind, references.has(task.task_id), saved?.own_file);
+    const key = required.find(key => abilities[key].state === "unavailable");
+    if (key) missing.set(task, abilities[key].reason.trim());
+  }
+  return missing;
+}
+
+function counts({ ordinary: tasks, retained, zh }, queued, ready, missing) {
   const waiting = queued.filter(q => q.waiting_for_node_ids?.length).length;
   const results = [...retained];
   const add = (n, status, label, noun = "task") => {
@@ -37,9 +66,15 @@ function counts({ ordinary: tasks, retained, zh }, queued, ready) {
       : `${number(n)}${noun ? " " + noun + (n === 1 ? "" : "s") : ""} ${n === 1 ? "is" : "are"} ${label}.`);
   };
   add(ready.length, "可领取", "ready to claim");
+  for (const [task, reason] of missing) {
+    const title = taskTitle(task, zh);
+    const end = /[.!?。！？]$/.test(reason) ? "" : zh ? "。" : ".";
+    results.push(zh ? `${title}只能登记为受阻，原因是${reason}${end}`
+      : `${title} can only be recorded as blocked. ${reason}${end}`);
+  }
   add(waiting, "正在等待输入", "waiting for inputs", ready.length ? "" : "task");
   add(queued.length - waiting, "正在排队，请稍后再查看", "being scheduled. Check again shortly");
-  add(tasks.filter(t => ["claimed", "publishing"].includes(t.status) && !ready.includes(t)).length, "正在处理", "in progress");
+  add(tasks.filter(t => ["claimed", "publishing"].includes(t.status) && !ready.includes(t) && !missing.has(t)).length, "正在处理", "in progress");
   add(tasks.filter(t => t.status === "blocked").length, "受阻", "blocked");
   add(tasks.filter(t => t.status === "failed").length, "失败", "unsuccessful");
   add(tasks.filter(t => t.status === "cancelled").length, "已取消", "cancelled");
@@ -54,9 +89,11 @@ export async function guidance(work, tasks, queued, recovery, report, brief) {
   const { zh } = display;
   const step = (tool, args, why) => [{ tool, arguments: { project_id, ...args }, why }];
   const recovered = recovery.find(entry => !entry.other_session && (entry.files.length || entry.pending));
-  const ready = tasks.filter(t => t.status === "waiting" || (t.status === "claimed" &&
+  const candidates = tasks.filter(t => t.status === "waiting" || (t.status === "claimed" &&
     (t.claim?.expired || recovery.some(entry => entry.task_id === t.task_id && entry.reclaim))));
-  const result = { state: "ready", pending: null, next: [], summary: counts(display, queued, ready) };
+  const missing = await knownBlockers(work, candidates, recovery, report?.abilities);
+  const ready = candidates.filter(t => !missing.has(t));
+  const result = { state: "ready", pending: null, next: [], summary: counts(display, queued, ready, missing) };
   if (recovered && !recovered.reclaim) {
     const { task_id, pending } = recovered;
     result.summary += zh ? "已有结果可供检查，请核对后提交。" : " A recovered result is ready for review and submission.";
@@ -66,16 +103,17 @@ export async function guidance(work, tasks, queued, recovery, report, brief) {
     }, zh ? "检查已有结果及输入版本，无需重新生成。" : "Review the recovered output and its input version before submitting.");
     return result;
   }
-  const task = ready.find(t => t.task_id === recovered?.task_id) ?? ready[0];
+  const task = ready.find(t => t.task_id === recovered?.task_id) ?? ready[0] ?? candidates[0];
   if (task) {
     const saved = recovery.find(entry => entry.task_id === task.task_id && entry.reclaim);
-    const main = saved ? saved.agent.role === "main" : report?.abilities[task.kind]?.runs_in === "main";
+    const placement = report?.abilities[task.kind]?.runs_in;
+    const main = saved ? saved.agent.role === "main" : placement === "main" || (missing.has(task) && placement !== "subagent");
     const model = report?.agent_model;
     if (!saved && !main && model?.requested && !model.used) {
       const question = zh ? "指定的子代理模型不可用，可以改用哪个模型？"
         : "The requested worker model is unavailable. Which model may I use?";
       return { state: "needs_input", summary: result.summary + (zh ? "" : " ") + question, pending: { question },
-        next: step("adcraft_takeover", {}, "Report the approved model before claiming.") };
+        next: step("adcraft_takeover", {}, zh ? "领取前先报告用户同意的模型。" : "Report the approved model before claiming.") };
     }
     const role = main ? "main" : task.kind === "text" ? "planning" : task.kind;
     const label = main ? (zh ? "主代理" : "Main agent") : role;
@@ -85,7 +123,8 @@ export async function guidance(work, tasks, queued, recovery, report, brief) {
     result.next = step("adcraft_claim", {
       task_ids: [task.task_id], ...(saved?.agent ?? { role, label, model: main ? report?.abilities.text.model : model?.used }),
       own_file: saved?.own_file || undefined,
-    }, why + (saved || task.claim?.expired ? check : ""));
+    }, missing.has(task) ? (zh ? "此调用只会登记任务受阻，不会开始生成。" : "This call only records the task as blocked.")
+      : why + (saved || task.claim?.expired ? check : ""));
   } else if (queued.length || tasks.some(t => ["claimed", "publishing"].includes(t.status))) {
     result.state = "working";
     result.next = step("adcraft_tasks", {}, zh ? "稍后再查看任务和可用输入。" : "Check again for assignments and available inputs.");
@@ -137,7 +176,8 @@ export async function supervisor(ctx, project) {
     data: {
       state: "ready", project, executor: "codex", pending: null, nodes: [], warnings: [],
       next: [{ tool: "adcraft_takeover", arguments: { project_id: project.id },
-        why: "Report the six checked abilities, keep settled facts and plan here." }],
+        why: report?.language === "zh" ? "报告已检查的六项能力，保留已确认的要求，在这里编写分镜。"
+          : "Report the six checked abilities, keep settled facts and plan here." }],
     },
   };
 }

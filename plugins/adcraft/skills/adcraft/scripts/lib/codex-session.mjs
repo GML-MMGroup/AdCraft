@@ -65,16 +65,18 @@ export async function endSessions() {
 const modelName = name => name?.trim().toLowerCase().replace(/[\s_-]+/g, "-");
 export const sameModel = (one, other) => modelName(one) === modelName(other);
 
-export function modelChange(previous, { requested, used, reason }) {
+export function workerChoice(previous, reported) {
+  const { requested, used, reason, available } = reported;
+  if (previous && !requested?.trim() && !used?.trim()) {
+    return { selection: { ...previous, available: available ?? previous.available } };
+  }
   const substitute = requested && !sameModel(used, requested);
   if (substitute && !reason?.trim()) {
     throw new AdcraftError("invalid_arguments", "Explain the model difference. Ask before using another model.");
   }
-  if (!used) return null;
-  if (sameModel(previous?.used, used) && (!requested || sameModel(previous?.requested, requested))) return null;
-  if (substitute) return requested;
-  const before = previous?.used || previous?.requested;
-  return before && !sameModel(before, used) ? before : null;
+  const before = previous?.used || previous?.requested || (used && requested);
+  const after = used || requested;
+  return { selection: reported, change: before && !sameModel(before, after) ? before : null };
 }
 
 export async function register({ api, signal, root, mcp, codexIdentity }, report) {

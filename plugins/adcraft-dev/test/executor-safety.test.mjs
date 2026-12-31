@@ -146,6 +146,44 @@ test("Codex billing consent requires the matching quote even for a single provid
   assert.equal(runs(mock).at(-1).confirm_provider_billing, true);
 });
 
+for (const [id, same] of [[paid, true], [paid, false], [local, false]]) {
+  test((same ? "one MCP process uses" : "two MCP processes use") + " one admission for " + id + " after the first result", async t => {
+    const { mock, call } = await mixed(t);
+    const other = same ? call : await mock.connect();
+    const args = { project_id, node_ids: [id], wait_seconds: 0 };
+    if (id === paid) {
+      const quote = await call("run", args);
+      Object.assign(args, quote.next[0].arguments, { confirm_cost: true });
+    }
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let count = 0;
+    mock.beforeRun = () => {
+      if (++count === 1) return pending;
+      release();
+    };
+    const run = mock.run.bind(mock);
+    mock.run = body => {
+      const result = run(body);
+      mock.node(id).status = "ready";
+      return result;
+    };
+    const results = await Promise.all([call("run", args), other("run", args)]);
+    assert.equal(runs(mock).length, 2);
+    assert.equal(mock.execution, 1);
+    for (const result of results) success("run", result);
+  });
+}
+
+test("concurrent storyboard plans create the nodes once and return the same receipt", async t => {
+  const mock = await codexMock(t);
+  const call = await mock.connect();
+  const args = { project_id, items: images };
+  const [first, second] = await Promise.all([call("plan", args), call("plan", args)]);
+  assert.equal(mock.requests.filter(r => r.path === "/codex/plan").length, 1);
+  assert.deepEqual(success("plan", first).plan, success("plan", second).plan);
+});
+
 test("a failed provider run in Codex cannot spend the same approval on a retry", async t => {
   const { call, mock } = await mixed(t);
   const quote = await call("run", { node_ids: [paid], wait_seconds: 0 });

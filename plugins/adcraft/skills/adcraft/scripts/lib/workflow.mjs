@@ -1,4 +1,28 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+
+export function decisionHash(value) {
+  const json = JSON.stringify(value, (_, item) => item && typeof item === "object" && !Array.isArray(item)
+    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+  return createHash("sha256").update(json).digest("hex");
+}
+
+// Before nodes exist there is no run key. Share only overlapping calls, never a later deliberate edit.
+export function oneEdit(edit, scope) {
+  const pending = new Map();
+  return async (ctx, input) => {
+    const project = input.project_id ?? ctx.codexIdentity?.sessionId ?? ctx.session.project?.id;
+    const key = decisionHash([ctx.config?.url, ctx.cwd, project, scope?.(ctx, input), input]);
+    if (pending.has(key)) return pending.get(key);
+    const result = edit(ctx, input);
+    pending.set(key, result);
+    try {
+      return await result;
+    } finally {
+      pending.delete(key);
+    }
+  };
+}
 
 // The canvas moved on after it was read, or the run that has just delivered a result is still being closed.
 // The server has changed nothing when it answers with one of these.

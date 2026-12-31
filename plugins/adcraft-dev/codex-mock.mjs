@@ -197,10 +197,10 @@ async function route(mock, req, res) {
     return reply(res, { items: [{ provider: "fake", model_id: "fake:image", available: true, output_type: "image" }] });
   }
   if (path.startsWith("/assets/")) {
-    const bytes = mock.bytes.get(searchParams.get("v"));
+    const bytes = mock.bytes.get(searchParams.get("v") ?? path.split("/")[2]);
     if (!bytes) return reject(res, "asset_missing", {}, 404);
     const content = path.endsWith("/content");
-    const video = bytes === mock.exportBytes || bytes.equals(media.video);
+    const video = bytes === mock.exportBytes || bytes.subarray(4, 8).toString() === "ftyp";
     const kind = content && video ? "video" : content && bytes.equals(media.audio) ? "audio" : "image";
     res.setHeader("Content-Type", mime[kind]);
     return res.end(content ? (mock.corruptInput ? Buffer.alloc(bytes.length) : bytes) : media.image);
@@ -217,14 +217,22 @@ async function route(mock, req, res) {
       ...(!mock.legacy && { generation_executor: mock.executor, provider_node_ids: mock.state.provider_node_ids }) });
   }
   if (path === "") return reply(res, mock.workflow);
+  if (path === "/chat/timeline") return reply(res, { items: [], next_cursor: 0 });
   if (path === "/runtime") return reply(res, { node_runtime: {}, active_execution_id: mock.execution ? "exec_1" : null });
-  if (mock.legacy) return reply(res, { detail: "Not Found" }, 404);
+  if (mock.legacy && !/^\/nodes\/[^/]+(?:\/export)?$/.test(path)) return reply(res, { detail: "Not Found" }, 404);
   if (path === "/codex") return send(res, "CodexProjectState", mock.state);
   if (path.startsWith("/codex/sessions")) return sessions(mock, res, method, path.split("/")[3], body);
   if (path === "/codex/brief") return send(res, "CodexProjectBrief", mock.brief);
   if (path === "/codex/plan") return send(res, "CodexPlanResult", mock.plan(validateWire("CodexPlanRequest", body)));
   if (path === "/runs") {
-    mock.beforeRun?.();
+    const key = req.headers["idempotency-key"];
+    assert.ok(key);
+    await mock.beforeRun?.();
+    const admission = mock.admissions.get(key);
+    if (admission) {
+      if (JSON.stringify(body) !== JSON.stringify(admission.body)) return reject(res, "idempotency_conflict");
+      return reply(res, admission.result);
+    }
     if ("confirm_provider_billing" in body) assert.equal(typeof body.confirm_provider_billing, "boolean");
     const required = body.require_executor;
     const candidates = mock.brief.nodes.filter(n => body.scope === "all_drafts"
@@ -237,7 +245,9 @@ async function route(mock, req, res) {
     if (mock.executor === "codex" && billed.length && body.confirm_provider_billing !== true) {
       return reject(res, "provider_billing_confirmation_required", { node_ids: billed.map(n => n.node_id) });
     }
-    return reply(res, mock.run(body));
+    const result = mock.run(body);
+    mock.admissions.set(key, { body, result });
+    return reply(res, result);
   }
   if (path === "/codex/tasks") {
     const all = searchParams.get("status") === "all";
@@ -268,6 +278,7 @@ async function route(mock, req, res) {
 
 export async function codexMock(t, options) {
   const mock = new Canvas(options);
+  mock.admissions = new Map();
   const clients = new Set();
   const cwd = await mkdtemp(join(tmpdir(), "adcraft 任务 "));
   let failure;

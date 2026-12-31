@@ -129,6 +129,131 @@ function userConsent({ summary, data }) {
   return { ...args, confirm_cost: true };
 }
 
+for (const mode of ["draw", "replace", "variant"]) {
+  test("one concurrent " + mode + " approval makes one edit and starts one run", async () => {
+    const original = draft(1, "video", ready);
+    const { ctx, posts } = setup([original]);
+    const tool = mode === "draw" ? draw : redraw;
+    const input = mode === "draw" ? { prompt: "Waves", media: "video" }
+      : { node_id: original.node_id, instruction: "Waves", mode };
+    const args = userConsent(await tool(ctx, { ...input, ...instant }));
+    const copy = Object.fromEntries(Object.entries(args).reverse());
+    const [first, second] = await Promise.all([tool(ctx, args), tool({ ...ctx, session: { ...ctx.session } }, copy)]);
+    assert.equal(posts.filter(p => p.url.includes("/nodes")).length, 1);
+    assert.equal(posts.filter(p => p.url.endsWith("/runs")).length, 1);
+    assert.deepEqual(first, second);
+    if (mode !== "replace") {
+      await tool(ctx, args);
+      assert.equal(posts.filter(p => p.url.endsWith("/runs")).length, 2);
+    }
+  });
+}
+
+test("different pictures at the same price are independent even while the first is pending", async () => {
+  const { ctx, posts, api } = setup();
+  const args = userConsent(await draw(ctx, { ...instant, media: "video", prompt: "Cold" }));
+  const post = api.post;
+  let release, signal;
+  const started = new Promise(resolve => { signal = resolve; });
+  const pending = new Promise(resolve => { release = resolve; });
+  api.post = async (url, options) => {
+    const response = await post(url, options);
+    if (url.endsWith("/runs") && posts.length === 2) {
+      signal();
+      await pending;
+    }
+    return response;
+  };
+  const first = draw(ctx, args);
+  await started;
+  const other = draw(ctx, { ...args, prompt: "Hot" });
+  release();
+  await Promise.all([first, other]);
+  assert.deepEqual(posts.filter(p => p.url.endsWith("/nodes")).map(p => p.json.generation_prompt), ["Cold", "Hot"]);
+});
+
+test("a provider retry needs a new decision after each failed or cancelled generation", async () => {
+  const node = draft(1, "video");
+  const { ctx, posts } = setup([node]);
+  const args = { node_ids: [node.node_id], retry_failed: true, wait_seconds: 0 };
+  let choice = userConsent(await run(ctx, args));
+  for (const status of ["failed", "failed", "cancelled"]) {
+    await run(ctx, choice);
+    node.status = status === "cancelled" ? "draft" : status;
+    node.latest_attempt = { execution_id: "e" + posts.length, status };
+    const retry = userConsent(await run(ctx, choice));
+    assert.notEqual(retry.cost_id, choice.cost_id);
+    choice = retry;
+  }
+  assert.equal(new Set(posts.map(p => p.idempotencyKey)).size, 3);
+});
+
+test("reordering the same approved selection replays the identical request and key", async () => {
+  const { ctx, posts, workflow } = setup([draft(1, "video"), draft(2)]);
+  const args = userConsent(await run(ctx, { node_ids: ["node_2", "node_1"], wait_seconds: 0 }));
+  await run(ctx, args);
+  for (const node of workflow.nodes) node.status = "draft";
+  await run(ctx, { ...args, node_ids: args.node_ids.toReversed() });
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].idempotencyKey, posts[0].idempotencyKey);
+  assert.deepEqual(posts[1].json, posts[0].json);
+});
+
+test("a legacy provider run key describes the decision, including every failed or cancelled attempt", async () => {
+  const source = draft(1, "image", ready);
+  const node = draft(2, "image", { parameters: { seed: 1, aspect_ratio: "1:1" } });
+  const { ctx, defaults, workflow, posts } = setup([source, node]);
+  workflow.bindings.push({ source: { source_node_id: source.node_id }, target_node_id: node.node_id, input_role: "image_reference" });
+  const key = async (retry_failed = false) => {
+    node.status = node.latest_attempt?.status === "failed" ? "failed" : "draft";
+    await run(ctx, { node_ids: [node.node_id], retry_failed, wait_seconds: 0 });
+    return posts.at(-1).idempotencyKey;
+  };
+  const first = await key();
+  workflow.revision++;
+  node.parameters = { aspect_ratio: "1:1", seed: 1 };
+  assert.equal(await key(), first, "unrelated edits and object property order do not change the decision");
+  const keys = [first];
+  node.parameters.seed = 2;
+  keys.push(await key());
+  defaults.image = paid.model_id;
+  keys.push(await key());
+  source.output_asset_version_id = "v2";
+  keys.push(await key());
+  node.revision++;
+  keys.push(await key());
+  keys.push(await key(true));
+  for (const status of ["cancelled", "cancelled", "failed", "failed", "failed"]) {
+    node.latest_attempt = { execution_id: "e" + keys.length, status };
+    keys.push(await key(true));
+    assert.equal(await key(true), keys.at(-1));
+  }
+  assert.equal(new Set(keys).size, keys.length);
+});
+
+test("a refused admission retains the key only if the reloaded selection is unchanged", async () => {
+  const { ctx, api, workflow } = setup([draft(1)]);
+  const keys = [];
+  const post = api.post;
+  api.post = async (path, options) => {
+    keys.push(options.idempotencyKey);
+    if (keys.length === 1) {
+      workflow.revision++;
+      throw new AdcraftError("workflow_revision_conflict", "Stale", { status: 412 });
+    }
+    if (keys.length === 2) {
+      workflow.nodes[0].parameters.seed = 17;
+      workflow.nodes[0].revision++;
+      throw new AdcraftError("run_intent_stale", "Changed", { status: 409 });
+    }
+    return post(path, options);
+  };
+  await run(ctx, { all_drafts: true, wait_seconds: 0 });
+  assert.equal(keys.length, 3);
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[1], keys[2]);
+});
+
 test("an unconfirmed video checks local media but creates no project, upload or run", async (t) => {
   const { ctx, workflow, posts } = setup();
   ctx.session.project = null;
@@ -329,7 +454,7 @@ test("retrying a chain whose first picture never worked makes progress with ever
   assert.match(summary, /previous version of “Draft 2” \(node_2\)\..*failed for “Draft 1”/);
   assert.deepEqual(data.next[0].arguments, { project_id: "proj_1", node_ids: ["node_2", "node_1"], retry_failed: true });
   assert.equal((await run(ctx, { ...data.next[0].arguments, wait_seconds: 0 })).data.state, "working");
-  assert.deepEqual(posts[0].json.node_ids, ["node_2", "node_1"]);
+  assert.deepEqual(posts[0].json.node_ids, ["node_1", "node_2"]);
   for (const node of workflow.nodes.slice(0, 2)) {
     Object.assign(node, ready, { output_asset_version_id: "v2", latest_attempt: { status: "succeeded", updated_at: time(3) } });
   }

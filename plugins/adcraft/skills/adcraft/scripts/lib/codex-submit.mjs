@@ -145,8 +145,10 @@ export async function returnResult(ctx, work, input) {
   const { task } = receipt;
   const version = task.result;
   const warnings = (version?.notices ?? []).map(n => n.message);
-  if (method === "local_composition" && task.kind === "video") warnings.push("Locally composed preview only. 本地合成，仅供预览。");
-  await saveClaim(work, { ...record, pending: null }).catch(() => warnings.push("Accepted. Check the receipt before retrying."));
+  const zh = report?.language === "zh";
+  if (method === "local_composition" && task.kind === "video") warnings.push(zh ? "本地合成，仅供预览。" : "Locally composed preview only.");
+  await saveClaim(work, { ...record, pending: null }).catch(() => warnings.push(zh ? "结果已接收，重试前请先核对回执。"
+    : "Accepted. Check the receipt before retrying."));
   const preview = await previewFor(ctx, {
     assetId: version?.asset_id, versionId: version?.version_id, mediaType: task.kind, label: task.title,
   });
@@ -154,7 +156,6 @@ export async function returnResult(ctx, work, input) {
   const version_id = version?.version_id ?? version?.text_version_id;
   const node = { id: task.node_id, title: task.title, type: task.kind, version_id, asset_id: version?.asset_id,
     status: publishing ? "working" : "ready" };
-  const zh = report?.language === "zh";
   const title = taskTitle(task, zh);
   const no = version?.version_no;
   const saved = no ? (zh ? `已保存为第 ${no} 版。` : ` was saved as version ${no}.`) : (zh ? "已保存。" : " was saved.");
@@ -166,7 +167,7 @@ export async function returnResult(ctx, work, input) {
     data: {
       state: publishing ? "working" : "ready", project: work.project, nodes: [node], receipt, version,
       pending: null, ready_tasks: [], warnings,
-      next: [{ tool: "adcraft_tasks", arguments: { project_id: work.project.id }, why: "Check remaining work." }],
+      next: [{ tool: "adcraft_tasks", arguments: { project_id: work.project.id }, why: zh ? "查看剩余任务。" : "Check remaining work." }],
     },
   };
 }

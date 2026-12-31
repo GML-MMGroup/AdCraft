@@ -75,6 +75,29 @@ describe("canvas generation", { concurrency: 2 }, () => {
   test("video references, edited costs and repeated runs follow the browser's latest canvas", live, referenceRun);
 });
 
+test("the server replays an identical admission after completion and rejects a different body", live, async t => {
+  const { api, call, insert, workflow } = await setup(t);
+  const node = await insert("image", { x: 100, y: 0 });
+  const post = api.post.bind(api);
+  let admission;
+  api.post = async (path, options) => {
+    const result = await post(path, options);
+    if (path.endsWith("/runs")) admission = { path, options, execution: result.data.execution_id };
+    return result;
+  };
+  const args = { node_ids: [node.node_id] };
+  const result = ready(await call("run", args));
+  const { path, options, execution } = admission;
+  await insert("image", { x: 500, y: 0 });
+  const replay = await post(path, options);
+  assert.equal(replay.data.execution_id, execution);
+  await assert.rejects(post(path, { ...options, json: { ...options.json, retry_failed: true } }),
+    { code: "idempotency_conflict", status: 409 });
+  const current = (await workflow()).nodes.find(n => n.node_id === node.node_id);
+  assert.equal(current.latest_attempt.execution_id, execution);
+  assert.equal(current.output_asset_version_id, result.asset_version_id);
+});
+
 async function imageVersions(t) {
   const { ctx, call, workflow, project } = await setup(t);
   const one = await call("draw", { prompt: "Red maple leaf", title: "秋 雨 #1", open: false });

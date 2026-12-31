@@ -128,8 +128,9 @@ the chat when using a configured provider.
 Include the project name or ID if you have several. The main agent opens the
 canvas and calls `adcraft_takeover` to read your decisions, creative direction,
 open question, uploaded versions and unfinished tasks. It checks the tools
-and model list without generating a test image. If the requested subagent
-model is unavailable, it asks before using an alternative. Each conversation
+and model list without generating a test image. Refreshing the list keeps
+your chosen worker model. Even if it is unavailable, only your approval
+can change it. Each conversation
 reports its own capabilities and model choice. Only the main agent can invoke
 a tool marked `runs_in: "main"`.
 
@@ -195,6 +196,14 @@ abilities with `adcraft_status`. The examples below come from one profile.
    with `adcraft_export`. Before calling a film **final**, check the actual
    playback, current clips, audible mix and length within one frame of the
    target. A recorded list of track versions cannot prove what you hear.
+
+The automatic timeline uses the planned clips and one soundtrack. After
+you edit it in the browser, Codex saves the editor’s current export as
+**Hand-made cut, not checked**. If it is missing or out of date, export
+again in the editor or ask for the automatic version (`automatic: true`).
+Automatic exports omit your edits and leave them in place. Provider
+projects and older servers export the automatic version with a warning.
+To replace your edits, confirm **Use the automatic timeline** in the Codex project’s editor.
 
 For details, see the [Codex workflow](../plugins/adcraft/skills/adcraft/references/codex.md).
 

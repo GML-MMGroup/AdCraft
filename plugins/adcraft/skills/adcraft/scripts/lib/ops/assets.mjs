@@ -1,6 +1,7 @@
 import path from "node:path";
 
 import { AdcraftError } from "../errors.mjs";
+import { projectWork, readReport } from "../codex-folder.mjs";
 import { saveMedia } from "../media.mjs";
 import { sanitizeTitle } from "../title.mjs";
 import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
@@ -161,9 +162,11 @@ export async function save(ctx, input) {
     }
   }
   if (!files.length) throw failure;
+  const zh = (await readReport(projectWork(ctx, api, project)))?.language === "zh";
+  const name = sanitizeTitle(project.name);
   return {
-    summary: `Saved ${files.length} file${files.length === 1 ? "" : "s"} from “${sanitizeTitle(project.name)}”.` +
-      (warnings.length ? " Some results were unavailable." : ""),
+    summary: zh ? `已从《${name}》保存 ${files.length} 个文件。` + (warnings.length ? "部分结果暂不可用。" : "")
+      : `Saved ${files.length} file${files.length === 1 ? "" : "s"} from “${name}”.` + (warnings.length ? " Some results were unavailable." : ""),
     data: { state: warnings.length ? "partial" : "ready", project, nodes, files, ...(warnings.length && { warnings }) },
   };
 }

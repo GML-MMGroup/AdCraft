@@ -36,6 +36,8 @@ export function executorFor(state, id) {
   return state?.nodes.find((node) => node.node_id === id)?.executor ?? state?.generation_executor ?? "provider";
 }
 
+export const usesCodex = state => state?.generation_executor === "codex" || state?.nodes.some(n => n.executor === "codex");
+
 export async function changeProjectExecutor(ctx, project, executor, confirmCost = false) {
   const api = await ctx.getApi();
   assertAllowedOrigin(api.origin);
@@ -79,7 +81,7 @@ export async function executor(ctx, input) {
       data: details(project, {
         state: "needs_confirmation", executor: "codex",
         next: [{ tool: "adcraft_executor", arguments: { project_id: project.id, node_id, executor: choice },
-          why: "Add confirm_cost only after the user explicitly accepts provider billing." }],
+          why: zh ? "用户明确同意模型服务费用后再加上 confirm_cost。" : "Add confirm_cost only after the user explicitly accepts provider billing." }],
       }),
     };
   }
@@ -171,6 +173,13 @@ export async function checkFilm(ctx, project, editing_node_id, saved) {
 }
 
 export function filmSummary(film, zh = false) {
+  if (film.hand_cut) {
+    const current = film.hand_cut.export_is_current && film.hand_cut.export_asset_id;
+    const cut = current ? (zh ? "手动剪辑已有最新导出文件，可直接保存，AdCraft 未核对。" : "The current hand-made cut can be saved. AdCraft has not checked it.")
+      : (zh ? "手动剪辑尚无最新导出文件。" : "The hand-made cut has no current export.");
+    return cut + (zh ? "请在编辑器中导出，或明确要求导出不含手动修改的自动时间线。"
+      : " Export in the editor or explicitly request the automatic timeline without those edits.");
+  }
   if (film.exporting) return zh ? "正在导出，请稍候。" : "Exporting the film.";
   const label = zh ? {
     final: "成片", preview: "仅供预览", incomplete: "影片尚未完成", ready_to_export: "可以导出",
@@ -211,7 +220,11 @@ export async function film(ctx, input) {
     ({ film, changed } = data);
     film = verifiedFilm(film);
   } else film = await checkFilm(ctx, project, editing_node_id);
-  const state = film.exporting ? "working" : ["final", "ready_to_export"].includes(film.state) ? "ready" : "partial";
+  return filmGuidance(project, film, zh, changed);
+}
+
+export function filmGuidance(project, film, zh, changed) {
+  const state = film.hand_cut ? "partial" : film.exporting ? "working" : ["final", "ready_to_export"].includes(film.state) ? "ready" : "partial";
   const nodes = film.editing_node_id ? [{ id: film.editing_node_id, type: "editing" }] : [];
   const data = details(project, { state, nodes, film, changed, warnings: film.problems.map((issue) => issue.message) });
   const blockers = film.problems.filter(issue => issue.severity === "blocking").map(issue => issue.code);
@@ -219,12 +232,25 @@ export async function film(ctx, input) {
   const needsExport = film.state === "ready_to_export" || blockers.includes("export_outdated") || blockers.includes("export_missing");
   const canExport = film.editing_node_id && !film.missing_shot_numbers.length &&
     blockers.every(code => ["export_outdated", "export_missing", "export_length_wrong"].includes(code));
-  if (film.exporting || (needsExport && canExport)) {
+  if (film.hand_cut) {
+    if (film.hand_cut.export_is_current && film.hand_cut.export_asset_id) {
+      data.next = [{ tool: "adcraft_export", arguments: { project_id: project.id, node_id: film.editing_node_id },
+        why: zh ? "保存编辑器导出的手动剪辑，AdCraft 未核对。" : "Save the hand-made cut from the editor, not checked by AdCraft." }];
+    } else {
+      data.state = "needs_input";
+      data.pending = { question: zh ? "要在编辑器中导出手动剪辑，还是导出自动时间线？"
+        : "Export the hand-made cut in the editor or use the automatic timeline?" };
+    }
+  } else if (film.missing_shot_numbers.length || blockers.includes("clip_missing")) {
+    data.next = [{ tool: "adcraft_tasks", arguments: { project_id: project.id },
+      why: zh ? "先补齐缺少的镜头。" : "Finish the missing shots." }];
+  } else if (blockers.some(code => ["voice_missing", "music_missing", "sound_missing"].includes(code))) {
+    data.next = [{ tool: "adcraft_tasks", arguments: { project_id: project.id },
+      why: zh ? "先补齐所需的声音，核对混音。" : "Complete the required sound and check the mix." }];
+  } else if (film.exporting || (needsExport && canExport)) {
     data.next = [{ tool: "adcraft_export", arguments: { project_id: project.id, node_id: film.editing_node_id },
       why: film.exporting ? (zh ? "等待本次导出完成并保存文件。" : "Wait for the current export and save it.")
         : (zh ? "导出并检查影片。" : "Render the checked timeline and inspect the export.") }];
-  } else if (film.missing_shot_numbers.length) {
-    data.next = [{ tool: "adcraft_tasks", arguments: { project_id: project.id }, why: "Finish the missing shots." }];
   }
   return { summary: filmSummary(film, zh), data };
 }

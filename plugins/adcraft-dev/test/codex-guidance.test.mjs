@@ -38,6 +38,58 @@ test("a requested worker model is required even when its replacement is still un
   assert.ok(run.pending.question);
 });
 
+for (const selected of [false, true]) {
+  test(`refreshing capabilities keeps the ${selected ? "selected" : "unavailable requested"} worker before the first claim`, async t => {
+    const [astra, sol] = agent_model.available;
+    const choice = selected ? agent_model : { requested: astra, available: [sol], reason: "Astra is unavailable." };
+    const items = [{ item_key: "script", purpose: "script", title: "Storyboard", prompt: "Write a short script." }];
+    const { call, mock, task_id } = await setup(t, { report: { agent_model: choice }, items });
+    const claim = { task_ids: [task_id], role: "planning", label: "Worker", model: sol };
+    assert.equal((await call("claim", claim)).error?.code, "codex_model_changed");
+    for (const inventory of [{ available: choice.available }, {}]) {
+      const result = success("takeover", await call("takeover", { project_id, abilities, agent_model: inventory }));
+      assert.equal((await call("claim", claim)).error?.code, "codex_model_changed");
+      assert.equal(result.agent_model.requested, astra);
+      if (selected) assert.equal(result.next[0].arguments.model, astra);
+      else assert.equal(result.state, "needs_input");
+    }
+    assert.equal(mock.tasks[0].status, "waiting");
+    assert.ok(!mock.requests.some(r => r.path.endsWith("/claim")));
+    const change = { project_id, abilities, agent_model: { used: sol } };
+    assert.equal((await call("takeover", change)).state, "needs_confirmation");
+    success("takeover", await call("takeover", { ...change, confirm_model_change: true }));
+    assert.equal(success("claim", await call("claim", claim)).claims[0].agent.model, sol);
+  });
+}
+
+test("a Chinese confirmation explains when the worker model can change", async t => {
+  const { call } = await setup(t, { language: "zh" });
+  const question = await call("takeover", { project_id, abilities, agent_model: { used: agent_model.available[1] } });
+  assert.match(question.next[0].why, /同意.*confirm_model_change/u);
+});
+
+test("CLI refreshes keep an approved replacement through release and cannot reset it with a new request", async t => {
+  const mock = await codexMock(t);
+  const call = mock.cli;
+  const [astra, sol] = agent_model.available;
+  const report = { project_id, abilities, agent_model };
+  success("takeover", await call("takeover", report));
+  mock.plan({ items: [shot] });
+  mock.run({ node_ids: [mock.brief.nodes.at(-1).node_id] });
+  const { task_id } = mock.tasks[0];
+  success("claim", await call("claim", { project_id, task_ids: [task_id], ...agent }));
+  const replacement = { ...agent_model, used: sol, reason: "Astra is busy." };
+  success("takeover", await call("takeover", { ...report, agent_model: replacement, confirm_model_change: true }));
+  const updated = success("takeover", await call("takeover", { ...report, agent_model: { available: [sol] } }));
+  assert.deepEqual(updated.agent_model, { ...replacement, available: [sol] });
+  const reset = await call("takeover", { ...report, agent_model: { requested: astra, reason: "Astra is busy." } });
+  assert.equal(reset.state, "needs_confirmation");
+  assert.ok(reset.summary.includes(sol) && reset.summary.includes(astra));
+  success("report", await call("report", { project_id, task_id, stage: "release" }));
+  const claim = { project_id, task_ids: [task_id], ...agent, model: sol };
+  assert.equal(success("claim", await call("claim", claim)).claims[0].agent.model, sol);
+});
+
 test("claims use the agreed model and main-only tools stay with the main agent", async t => {
   const { call, mock, run, task_id } = await setup(t);
   const list = success("tasks", await call("tasks"));

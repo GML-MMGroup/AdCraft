@@ -99,7 +99,7 @@ async function follow(t, call, name, args) {
   assert.fail("next must finish");
 }
 
-describe("paid runs with references", { ...integration, concurrency: 3 }, () => {
+describe("paid runs with references", { ...integration, concurrency: 2 }, () => {
   for (const route of ["missing image", "revised image", "chain", "replace", "five pictures"]) {
     test(`one approval covers both steps for ${route}`, async t => {
       const { ctx, invoke, call, node, link, edit, read } = await setup(t);
@@ -192,7 +192,7 @@ async function linkedImages(t) {
   return { call, edit, read, source, target, original };
 }
 
-describe("linked generation", { ...integration, concurrency: 3 }, () => {
+describe("linked generation", { ...integration, concurrency: 2 }, () => {
   test("an all-drafts approval cannot transfer to a different clip at the same price", async (t) => {
     const { call, edit, node, read } = await setup(t);
     const first = await node("Red umbrella", "video", 0);

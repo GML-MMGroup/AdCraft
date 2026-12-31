@@ -913,6 +913,24 @@ test("automatic storyboards include planned image and video generations, with ex
   }
 });
 
+test("an approved automatic storyboard or plan submitted twice concurrently has one receipt", async () => {
+  for (const kind of ["concept_choice", "command_plan"]) {
+    const f = mock(kind, { mode: "automatic" });
+    if (kind === "concept_choice") {
+      const session = f.data.timeline.guidance_session;
+      Object.assign(session.interaction.content, { capability_id: "storyboard_design", stage: "storyboard_grids" });
+      Object.assign(f.data.proposal, { capability_id: "storyboard_design", proposal_kind: "storyboard" });
+    }
+    const { pending } = await f.read();
+    const quote = await f.respond(pending, kind === "concept_choice" ? { choices: ["A"] } : { action: "confirm" });
+    assert.equal(quote.state, "needs_confirmation");
+    const args = { ...quote.next[0].arguments, confirm_cost: true };
+    const [first, second] = await Promise.all([answer(f.ctx, args), answer(f.ctx, { ...args })]);
+    assert.equal(f.posts.length, 1, kind);
+    assert.deepEqual(first, second);
+  }
+});
+
 test("a reviewed storyboard can release a video in automatic mode and an advance or retry may resume video production", async () => {
   for (const [name, action] of [["media_review", "accept"], ["guidance_advance", "advance"], ["failed", "retry"]]) {
     const f = mock(name, { mode: "automatic" });

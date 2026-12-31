@@ -78,7 +78,8 @@ export class Canvas {
     return {
       workflow_id, project_id, revision: workflow_revision, bindings: [], assets: [],
       nodes: nodes.map(n => ({
-        ...n, position: { x: 0, y: 0 }, revision: 1, generation_prompt: n.excerpt, parameters: {},
+        ...n, position: { x: 0, y: 0 }, revision: 1, generation_prompt: n.excerpt,
+        parameters: n.node_type === "editing" && this.editor ? { cutia_editor_v1: this.editor } : {},
         output_asset_id: n.asset_id, output_asset_version_id: n.version_id,
         latest_attempt: this.attempt(n.node_id),
         execution_mode: n.node_id === "node_upload" || this.items.get(n.node_id)?.text ? "source_only" : "generative",
@@ -266,6 +267,12 @@ export class Canvas {
       film.timeline_seconds += shot.timeline_seconds ?? 0;
     }
     if (!music) film.problems.push({ code: "music_missing", severity: "blocking", message: "The music is missing." });
+    film.exporting = ["queued", "exporting"].includes(this.editing?.active_export?.status);
+    if (this.editor && this.editor.automatic !== true) {
+      const export_asset_id = this.editor.export?.assetId ?? null;
+      film.hand_cut = { export_asset_id, export_is_current: Boolean(export_asset_id && this.editorCurrent) };
+      film.problems.push({ code: "timeline_edited_by_hand", severity: "blocking", message: "The cut was edited by hand." });
+    }
     if (this.editing && Math.abs(film.target_seconds - film.timeline_seconds) > 1 / 24) {
       film.problems.push({ code: "timeline_length_wrong", severity: "blocking", message: "Check the timeline length." });
     }

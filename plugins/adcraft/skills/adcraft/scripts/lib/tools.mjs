@@ -396,9 +396,10 @@ export const TOOLS = [
     name: "adcraft_export",
     title: "Export the finished film",
     description:
-      "Render and save the timeline locally. Check adcraft_film first for Codex work. Report previews with their remaining problems and only call a verified final export finished.",
+      "Save the current hand-made cut or render locally. Set automatic only on explicit request to omit editor changes. Check adcraft_film before calling a film final.",
     properties: {
       project_id: PROJECT_ID,
+      automatic: { type: "boolean", default: false },
       node_id: { type: "string", description: "Editing node. Omit when the project has only one." },
       output_dir: OUTPUT_DIR,
       wait_seconds: WAIT_SECONDS,

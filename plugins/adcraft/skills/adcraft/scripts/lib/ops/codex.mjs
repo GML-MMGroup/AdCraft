@@ -4,11 +4,12 @@ import { AdcraftError } from "../errors.mjs";
 import { assertAllowedOrigin } from "../http.mjs";
 import { sanitizeTitle, taskTitle } from "../title.mjs";
 import { failure } from "../context.mjs";
-import { checkedSession, modelChange, register, sameModel, sessionIdFor } from "../codex-session.mjs";
+import { oneEdit } from "../workflow.mjs";
+import { checkedSession, register, sameModel, sessionIdFor, workerChoice } from "../codex-session.mjs";
 import {
   currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, sha, taskPath,
 } from "../codex-folder.mjs";
-import { guidance } from "./codex-work.mjs";
+import { capability, guidance } from "./codex-work.mjs";
 import { returnResult } from "../codex-submit.mjs";
 import { changeProjectExecutor, projectState, updateRequired } from "./executor.mjs";
 import { projectForStatus, remember, resolveProject, showCanvas } from "./projects.mjs";
@@ -56,20 +57,14 @@ function next(project, tool, why, args = {}) {
 }
 
 function nextProjectStep(project, brief) {
-  if (!brief.plan.exists) return next(project, "adcraft_plan", "Use the settled facts and pinned material versions.");
+  const zh = brief.language === "zh";
+  if (!brief.plan.exists) return next(project, "adcraft_plan", zh ? "按已确认的要求和选定的素材版本编写分镜。"
+    : "Use the settled facts and pinned material versions.");
   const drafts = brief.nodes.filter(node => node.executor === "codex" && !node.has_result &&
     node.node_type !== "editing" && node.status === "draft").map(node => node.node_id);
-  if (drafts.length) return next(project, "adcraft_run", "Start the intended draft nodes.", { node_ids: drafts.slice(0, 32) });
-  return next(project, "adcraft_film", "Check shot coverage, sound and length.");
-}
-
-function capability(abilities, kind, references) {
-  const required = [kind];
-  if (references) required.push("reference_input");
-  if (kind !== "text") required.push("file_return");
-  const unmet = required.filter(key => abilities[key].state !== "available");
-  const state = unmet.some(key => abilities[key].state === "unavailable") ? "unavailable" : unmet.length ? "unknown" : "available";
-  return { state, required, reasons: unmet.map(key => abilities[key].reason || key + " unchecked") };
+  if (drafts.length) return next(project, "adcraft_run", zh ? "运行选定的草稿节点。" : "Start the intended draft nodes.",
+    { node_ids: drafts.slice(0, 32) });
+  return next(project, "adcraft_film", zh ? "检查镜头是否齐全、声音是否完整、时长是否符合计划。" : "Check shot coverage, sound and length.");
 }
 
 export async function takeover(ctx, input) {
@@ -87,7 +82,8 @@ export async function takeover(ctx, input) {
         project, state: "needs_input", executor: "provider", pending: { question },
         nodes: brief.nodes.filter(n => !input.node_id || n.node_id === input.node_id)
           .map(({ title }) => ({ title: sanitizeTitle(title) })),
-        next: next(project, "adcraft_takeover", "Only after the user requests Codex in this conversation.",
+        next: next(project, "adcraft_takeover", brief.language === "zh" ? "仅在用户在本次对话中要求使用 Codex 后接手。"
+          : "Only after the user requests Codex in this conversation.",
           { node_id: input.node_id, use_codex: true }),
         warnings: [],
       },
@@ -98,21 +94,22 @@ export async function takeover(ctx, input) {
     throw new AdcraftError("codex_required", "Choose an existing Codex node. Use adcraft_executor for an authorized change.");
   }
   const earlier = await readReport(work);
-  const previous = modelChange(earlier?.agent_model, input.agent_model);
-  if (previous && !input.confirm_model_change) {
-    const from = sanitizeTitle(previous), to = sanitizeTitle(input.agent_model.used);
+  const { selection, change } = workerChoice(earlier?.agent_model, input.agent_model);
+  if (change && !input.confirm_model_change) {
+    const from = sanitizeTitle(change), to = sanitizeTitle(selection.used || selection.requested);
     const question = brief.language === "zh" ? `可以把子代理模型从 ${from} 改为 ${to} 吗？`
       : `May I change the worker model from ${from} to ${to}?`;
     return {
       summary: question,
       data: {
         state: "needs_confirmation", project, nodes: [], pending: { question }, warnings: [],
-        next: next(project, "adcraft_takeover", "Add confirm_model_change only after explicit approval.", input),
+        next: next(project, "adcraft_takeover", brief.language === "zh" ? "用户明确同意后再加上 confirm_model_change。"
+          : "Add confirm_model_change only after explicit approval.", input),
       },
     };
   }
-  const keepApproval = earlier?.confirm_model_change && sameModel(earlier.agent_model.used, input.agent_model.used);
-  const session = await register(work, { ...input, workflow_id: project.workflow_id, language: brief.language,
+  const keepApproval = earlier?.confirm_model_change && sameModel(earlier.agent_model.used, selection.used);
+  const session = await register(work, { ...input, agent_model: selection, workflow_id: project.workflow_id, language: brief.language,
     confirm_model_change: input.confirm_model_change || keepApproval });
   if (!node && brief.generation_executor === "provider") {
     await changeProjectExecutor(ctx, project, "codex");
@@ -156,7 +153,8 @@ export async function takeover(ctx, input) {
   const { summary, ...action } = await guidance(work, current, queued, recovery, session, brief);
   if (!action.next.length && !node) action.next = nextProjectStep(project, brief);
   if (!action.next.length && node?.status === "draft" && !node.has_result && node.node_type !== "editing") {
-    action.next = next(project, "adcraft_run", "Start just this Codex node.", { node_ids: [node.node_id] });
+    action.next = next(project, "adcraft_run", brief.language === "zh" ? "只运行这个 Codex 节点。" : "Start just this Codex node.",
+      { node_ids: [node.node_id] });
   }
   const title = sanitizeTitle(project.name);
   return {
@@ -172,7 +170,7 @@ export async function takeover(ctx, input) {
   };
 }
 
-export async function plan(ctx, { project_id, request_key, ...body }) {
+export const plan = oneEdit(async (ctx, { project_id, request_key, ...body }) => {
   const work = await open(ctx, project_id);
   const { project, api, path, signal } = work;
   const state = await projectState(ctx, project);
@@ -187,13 +185,14 @@ export async function plan(ctx, { project_id, request_key, ...body }) {
   const json = { request_key: request_key ?? "plan-" + sha(JSON.stringify(body)), ...body };
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
-  const nextStep = next(project, "adcraft_canvas", "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
+  const nextStep = next(project, "adcraft_canvas", zh ? "先核对各节点的执行方式，再用 adcraft_run 运行选定的草稿。"
+    : "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
   return {
     summary: zh ? `已保存分镜，共 ${data.shot_count} 镜，${data.planned_seconds} 秒。尚未开始生成。`
       : `Storyboard saved. ${data.shot_count} shots, ${data.planned_seconds}s. No generation started.`,
     data: { state: "ready", project, nodes, plan: data, pending: null, warnings: [], next: nextStep },
   };
-}
+}, ctx => ctx.codexIdentity?.sessionId);
 
 export async function tasks(ctx, { project_id, shot_number, node_id, status = "all" }) {
   const work = await open(ctx, project_id);
@@ -243,14 +242,16 @@ export async function claim(ctx, { project_id, task_ids, take_over, own_file = f
       problems.push({ task_id: id, ...failure(error).error });
     }
   }
+  const zh = (await readReport(work))?.language === "zh";
   return {
-    summary: (await readReport(work))?.language === "zh" ? `已准备 ${claims.length} 项任务。请先检查已有文件。`
+    summary: zh ? `已准备 ${claims.length} 项任务。请先检查已有文件。`
       : `${claims.length} assignment${claims.length === 1 ? "" : "s"} prepared. Check existing files before delegating.`,
     data: {
       state: !problems.length ? "ready" : claims.length ? "partial" : "failed", project: work.project, claims, problems,
       nodes: claims.map(c => ({ id: c.node_id, shot_number: c.shot_number, status: "working" })),
       pending: null, warnings: problems.map(p => p.message),
-      next: next(work.project, "adcraft_tasks", "Review completed files before submitting. Continue independent work."),
+      next: next(work.project, "adcraft_tasks", zh ? "提交前先检查已完成的文件。其他能独立进行的任务可以继续。"
+        : "Review completed files before submitting. Continue independent work."),
     },
   };
 }
@@ -278,7 +279,7 @@ export async function report(ctx, { project_id, task_id, stage, note, problem, m
     return {
       summary: (zh ? `${title}${actionName}。` : `${title} is ${actionName}. `) + (stop ? message : remark ?? ""),
       data: { state: "ready", project, task: compact(data), nodes: [{ id: data.node_id, status: data.status }],
-        warnings: [], pending: null, next: next(project, "adcraft_tasks", "Continue the other assignments.") },
+        warnings: [], pending: null, next: next(project, "adcraft_tasks", zh ? "继续处理其他任务。" : "Continue the other assignments.") },
     };
   });
 }
@@ -294,7 +295,8 @@ export async function submit(ctx, input) {
       result.data.ready_tasks = ready;
       if (ready.length) result.data.next = (await guidance(work, ready, [], [], await readReport(work))).next;
     } catch {
-      result.data.warnings.push("Result accepted. Check adcraft_tasks for newly ready work.");
+      result.data.warnings.push((await readReport(work))?.language === "zh" ? "结果已接收。用 adcraft_tasks 查看新任务。"
+        : "Result accepted. Check adcraft_tasks for newly ready work.");
     }
   }
   return result;

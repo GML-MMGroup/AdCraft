@@ -7,7 +7,7 @@ import { success } from "../harness.mjs";
 
 const { project_id } = example("brief");
 const { abilities, agent_model } = example("session-report.request");
-const report = { project_id, abilities, agent_model };
+const report = { project_id, abilities: { ...abilities, video: { state: "available", tool: "test" } }, agent_model };
 const clip = { ...example("plan.request").items.find(item => item.item_key === "clip-3"), inputs: [] };
 const node_id = "node_clip_3";
 const selected = { node_ids: [node_id] };

@@ -8,7 +8,7 @@ import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { describeAttempts, openWork, stopped } from "./codex-work.mjs";
 import { projectWork, readReport } from "../codex-folder.mjs";
 import { taskTitle } from "../title.mjs";
-import { executorFor, projectState, updateRequired } from "./executor.mjs";
+import { checkFilm, executorFor, filmGuidance, projectState, updateRequired, usesCodex } from "./executor.mjs";
 import { resolveProject } from "./projects.mjs";
 
 const REFERENCE_ERROR = "AdCraft could not send this reference. Use an image reference or describe the clip in the prompt.";
@@ -238,16 +238,17 @@ export function rememberSaveChoice(ctx, ids, { save, output_dir }) {
   for (const id of ids) choices.set(id, { save, output_dir });
 }
 
-function suggestSaves(ctx, data) {
+function suggestSaves(ctx, data, zh, local) {
   const folders = new Map();
-  for (const { id, asset_id, status } of data.nodes) {
+  for (const { id, asset_id, status, type } of data.nodes) {
+    if (local && type === "editing") continue;
     const { save, output_dir } = ctx.session.saveChoices?.get(id) ?? {};
     if (!asset_id || status !== "ready" || save === false) continue;
     if (!folders.has(output_dir)) folders.set(output_dir, []);
     folders.get(output_dir).push(id);
   }
   for (const [output_dir, ids] of folders) {
-    nodeSteps(data, ids, "adcraft_save", output_dir ? { output_dir } : {}, "Save the finished files to this computer.");
+    nodeSteps(data, ids, "adcraft_save", output_dir ? { output_dir } : {}, zh ? "将已完成的文件保存到本机。" : "Save the finished files to this computer.");
   }
 }
 
@@ -291,16 +292,40 @@ function editingReady(workflow, node) {
   });
 }
 
-function suggestActions(data, workflow, nodeIds) {
+async function suggestActions(ctx, data, workflow, nodeIds, local, zh, summary) {
   const project_id = data.project.id;
   const drafts = workflow.nodes.filter((n) => (!nodeIds || nodeIds.includes(n.node_id)) && canRunDraft(n));
   if (drafts.length) {
     const args = nodeIds ? { node_ids: drafts.map((n) => n.node_id) } : { all_drafts: true };
     addNext(data, { tool: "adcraft_run", arguments: { project_id, ...args },
-      why: "Generate the drafts that are ready to run." });
+      why: zh ? "运行已就绪的草稿。" : "Generate the drafts that are ready to run." });
   }
   for (const node of workflow.nodes) {
-    if (node.node_type !== "editing" || !editingReady(workflow, node)) continue;
+    if (node.node_type !== "editing") continue;
+    if (local) {
+      if (nodeIds && !nodeIds.includes(node.node_id)) continue;
+      const film = await checkFilm(ctx, data.project, node.node_id);
+      const guide = filmGuidance(data.project, film, zh);
+      if (film.hand_cut) {
+        // An editing node's output links to the automatic render, even after the user edits the cut.
+        const shown = data.nodes.find(n => n.id === node.node_id);
+        if (shown) {
+          delete shown.asset_id;
+          delete shown.asset_version_id;
+          delete shown.media_url;
+          shown.hand_cut = film.hand_cut;
+        }
+      }
+      summary.push(guide.summary);
+      data.next ??= [];
+      for (const step of guide.data.next) addNext(data, step);
+      if (guide.data.pending) {
+        data.pending = guide.data.pending;
+        data.state = "needs_input";
+      }
+      continue;
+    }
+    if (!editingReady(workflow, node)) continue;
     addNext(data, { tool: "adcraft_export", arguments: { project_id, node_id: node.node_id },
       why: `Export “${node.title}” from the finished clips.` });
   }
@@ -515,7 +540,7 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
   if (current.state) data.executor = current.state.generation_executor;
   const summary = [];
   if (canvasView) data.connections = connections(workflow, nodeIds);
-  const local = data.executor === "codex" || nodes.some(node => node.executor === "codex");
+  const local = usesCodex(current.state);
   const work = local && !current.work && projectWork(ctx, await ctx.getApi(), project);
   const { zh, retained, ordinary } = work ? await describeAttempts(work, nodes, await readReport(work))
     : { zh: false, retained: [], ordinary: nodes };
@@ -549,11 +574,11 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
     const args = { project_id: project.id };
     if (nodeIds?.length && nodeIds.length <= 32) args.node_ids = nodeIds;
     if (turnId) args.turn_id = turnId;
-    addNext(data, { tool: "adcraft_wait", arguments: args, why: "Check for the remaining results." });
+    addNext(data, { tool: "adcraft_wait", arguments: args, why: zh ? "查看其余结果。" : "Check for the remaining results." });
   }
   suggestRetries(data, workflow, runtime);
   if (state !== "working" && suggest && !turn?.pending && !turn?.error_code && !summarizeNodes(workflow, runtime).some(running)) {
-    suggestActions(data, workflow, nodeIds);
+    await suggestActions(ctx, data, workflow, nodeIds, local, zh, summary);
   }
   await modelGuidance(ctx, data, workflow, runtime);
   if (current.work) {
@@ -561,6 +586,7 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
     Object.assign(data, { state, tasks, queued, recovery, next, pending });
     summary.splice(0, summary.length, current.work.summary);
   }
+  if (suggest && !canvasView) suggestSaves(ctx, data, zh, local);
   const images = attachPreviews ? await previews(ctx, nodes) : [];
   return { summary: summary.join(zh ? "" : " "), data, ...(images.length ? { images } : {}) };
 }
@@ -591,9 +617,7 @@ export async function wait(ctx, input) {
   const current = await poll(ctx, project, {
     nodeIds, turnId, waitSeconds: input.wait_seconds, director: Boolean(turnId) || !nodeIds,
   });
-  const result = await render(ctx, project, current, { nodeIds, turnId, suggest: true, attachPreviews: true });
-  suggestSaves(ctx, result.data);
-  return result;
+  return render(ctx, project, current, { nodeIds, turnId, suggest: true, attachPreviews: true });
 }
 
 export async function cancel(ctx, input) {

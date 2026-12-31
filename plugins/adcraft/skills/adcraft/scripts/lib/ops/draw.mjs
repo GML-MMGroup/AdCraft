@@ -1,12 +1,11 @@
 import { failure } from "../context.mjs";
 import { projectWork, readReport } from "../codex-folder.mjs";
 import { AdcraftError } from "../errors.mjs";
-import { newIdempotencyKey } from "../http.mjs";
 import { saveMedia } from "../media.mjs";
 import { agreed, assessCost, checkParameters, imageReferenceLimit, loadModels, quoteStep, resolveModel } from "../models.mjs";
 import { sanitizeTitle, titleFrom } from "../title.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
-import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
+import { decisionHash, loadWorkflow, mutateWorkflow, oneEdit } from "../workflow.mjs";
 import { generationResult, modelGuidance, outputAsset, rememberSaveChoice, summarizeNodes, waitForNodes } from "./canvas.mjs";
 import { shotNode } from "./codex-work.mjs";
 import { executorFor, projectState } from "./executor.mjs";
@@ -87,8 +86,9 @@ function runInputs(workflow, nodes, override, delivered = []) {
       return [binding_id, input_role, order, source, metadata, from?.revision, from?.output_asset_version_id];
     });
     const entry = [node_id, revision, output_asset_version_id, inputs.sort()];
-    // A switch to Codex or a failed paid attempt can leave the node revision unchanged.
-    if (override) entry.push("codex", workflow.workflow_id, latest_attempt?.execution_id);
+    // A cancellation or failed retry can leave the revision and output unchanged.
+    if (latest_attempt) entry.push(latest_attempt.execution_id, latest_attempt.member_id);
+    if (override) entry.push("codex", workflow.workflow_id);
     return entry;
   });
 }
@@ -537,7 +537,6 @@ function checkRevision(workflow, expected) {
  * `repeat` is the call that leads here again.
  */
 export function admission(ctx, project, input, prepared, repeat = { tool: "adcraft_run", arguments: input }) {
-  const idempotencyKey = newIdempotencyKey("run");
   let quoted;
   let required;
   return async ({ workflow, etag, cost }) => {
@@ -594,12 +593,22 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
       ...(state && { require_executor: required }),
       ...(override && { confirm_provider_billing: true }),
       scope: all ? "all_drafts" : "selected_nodes",
-      node_ids: all ? [] : nodeIds(nodes),
+      // Servers fingerprint array order. Keep a newly drawn row in creation order, and normalize existing selections.
+      node_ids: all ? [] : prepared ? nodeIds(nodes) : nodeIds(nodes).sort(),
       retry_failed: prepared ? nodes.some((node) => node.status === "failed") : input.retry_failed === true,
       source_action: "canvas_run",
       // Supplying node revisions disables the server's workflow-level check, including binding changes.
       expected_node_revisions: {},
     };
+    const inputs = runInputs(workflow, nodes);
+    const settings = Object.fromEntries(nodes.map((node, i) => {
+      const { model, parameters } = items[i] ?? {};
+      return [node.node_id, {
+        inputs: inputs[i], provider: model?.provider, model: model?.model_id ?? node.model_ref, native: model?.provider_model_id,
+        parameters: { ...model?.default_parameters, ...(parameters ?? nodeParameters(node, incoming(workflow, node.node_id))) },
+      }];
+    }));
+    const idempotencyKey = "skill-run-" + decisionHash([project.id, project.workflow_id, required, json, settings]);
     let data;
     try {
       ({ data } = await api.post(`${workflowPath(project)}/runs`, {
@@ -969,7 +978,7 @@ async function generateCodex(ctx, project, input, { prompt, paths, title, start,
   }, start);
 }
 
-export async function draw(ctx, input) {
+export const draw = oneEdit(async (ctx, input) => {
   const start = Date.now();
   const { prompt, paths } = generationInput(input);
   const title = input.title?.trim() || titleFrom(prompt);
@@ -990,9 +999,9 @@ export async function draw(ctx, input) {
   checked(model, parameters, refs);
   checkNewBindings(refs, []);
   return generate(ctx, input, project, { prompt, title, model, count, parameters, refs, warnings }, start);
-}
+});
 
-export async function redraw(ctx, input) {
+export const redraw = oneEdit(async (ctx, input) => {
   const start = Date.now();
   const { prompt, paths } = generationInput(input);
   const { project: current, lastNodeIds = [] } = ctx.session;
@@ -1088,4 +1097,4 @@ export async function redraw(ctx, input) {
   }, start);
   if (note) result.summary += " " + note;
   return result;
-}
+}, (ctx, input) => input.node_id || input.shot_number ? null : ctx.session.lastNodeIds);

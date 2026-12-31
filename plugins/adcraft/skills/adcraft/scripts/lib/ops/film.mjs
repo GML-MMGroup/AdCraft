@@ -7,7 +7,7 @@ import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { mutateWorkflow } from "../workflow.mjs";
 import { projectWork, readReport } from "../codex-folder.mjs";
 import { sanitizeTitle } from "../title.mjs";
-import { checkFilm, filmSummary, projectState } from "./executor.mjs";
+import { checkFilm, filmGuidance, filmSummary, projectState, usesCodex } from "./executor.mjs";
 import { resolveProject } from "./projects.mjs";
 
 function editingNode(workflow, id) {
@@ -74,10 +74,19 @@ function checkInputs(workflow, node, manifest) {
 
 const running = (item) => item?.status === "queued" || item?.status === "exporting";
 
-async function startExport(ctx, api, project, nodeId) {
+function edited(node) {
+  const timeline = node.parameters?.cutia_editor_v1;
+  return timeline != null && timeline.automatic !== true;
+}
+
+async function startExport(ctx, api, project, nodeId, checkCut) {
   const key = newIdempotencyKey("export");
   return mutateWorkflow(api, project.workflow_id, async ({ workflow }) => {
     const node = editingNode(workflow, nodeId);
+    if (checkCut) {
+      const film = await checkFilm(ctx, project, node.node_id);
+      if (film.hand_cut) return { node, film };
+    }
     const path = `/api/v2/workflows/${encodeURIComponent(project.workflow_id)}/nodes/${encodeURIComponent(node.node_id)}`;
     const { manifest, active_export: active } = node.structured_content;
     if (running(active)) return { node, path, job: active };
@@ -140,16 +149,38 @@ async function waitForExport(ctx, api, { node, job, path }, deadline) {
   }
 }
 
+async function saveVideo(ctx, api, project, node, assetId, versionId, outputDir) {
+  const file = await saveMedia(ctx, {
+    assetId, versionId, mediaType: "video", project, title: node.title, outputDir, overwrite: false,
+  });
+  const url = new URL(`/api/v2/assets/${encodeURIComponent(assetId)}/content`, api.origin);
+  if (versionId) url.searchParams.set("v", versionId);
+  Object.assign(node, { status: "ready", asset_id: assetId, saved_to: file.path, media_url: url.href });
+  if (versionId) node.asset_version_id = versionId;
+  return { bytes: file.bytes, mime_type: file.mime_type };
+}
+
+async function handCut(ctx, api, project, node, film, zh, outputDir) {
+  const { summary, data } = filmGuidance(project, film, zh);
+  const { export_asset_id, export_is_current } = film.hand_cut;
+  if (!export_is_current || !export_asset_id) return { summary, data };
+  const file = await saveVideo(ctx, api, project, node, export_asset_id, undefined, outputDir);
+  return {
+    summary: zh ? "已保存手动剪辑，AdCraft 未核对。" : "Saved the hand-made cut, not checked by AdCraft.",
+    data: { ...data, ...file, film_state: "preview", nodes: [node], next: [] },
+  };
+}
+
 export async function exportFilm(ctx, input) {
   const deadline = Date.now() + (input.wait_seconds ?? DEFAULT_WAIT_SECONDS) * 1000;
   const project = await resolveProject(ctx, input.project_id);
   const api = await ctx.getApi();
   const state = await projectState(ctx, project);
-  const codex = state?.generation_executor === "codex" || state?.nodes.some(n => n.executor === "codex");
+  const codex = usesCodex(state);
   const zh = codex && (await readReport(projectWork(ctx, api, project)))?.language === "zh";
   let started;
   try {
-    started = await startExport(ctx, api, project, input.node_id);
+    started = await startExport(ctx, api, project, input.node_id, codex && !input.automatic);
   } catch (error) {
     if (codex && ["editing_not_ready", "editing_manifest_invalid"].includes(error.code)) {
       const film = await checkFilm(ctx, project, input.node_id);
@@ -160,35 +191,30 @@ export async function exportFilm(ctx, input) {
     throw error;
   }
   const { node, job } = started;
+  const result = { id: node.node_id, type: "editing", role: node.creative_role, title: node.title, status: "working" };
+  if (started.film) return handCut(ctx, api, project, result, started.film, zh, input.output_dir);
   const finished = await waitForExport(ctx, api, started, deadline);
   const warnings = (finished?.last.skipped_inputs ?? job.skipped_inputs ?? []).map((item) =>
     `Skipped ${item.node_id || item.reference_id}. The source ${problems[item.reason] || "is unavailable"}.`);
-  const result = { id: node.node_id, type: "editing", role: node.creative_role, title: node.title, status: "working" };
   const data = { project, nodes: [result], export_id: job.export_id, ...(warnings.length && { warnings }) };
+  const excluded = zh ? "自动时间线不包含在编辑器中所做的修改。" : " The automatic timeline does not include changes made in the editor.";
   if (!finished) {
     const args = { project_id: project.id, node_id: node.node_id, wait_seconds: DEFAULT_WAIT_SECONDS };
     if (input.output_dir) args.output_dir = input.output_dir;
-    const next = [{ tool: "adcraft_export", arguments: args, why: "Finish waiting and save the film." }];
+    if (input.automatic) args.automatic = true;
+    const next = [{ tool: "adcraft_export", arguments: args, why: zh ? "等待导出完成并保存影片。" : "Wait for the export and save the film." }];
     const title = sanitizeTitle(node.title);
-    return { summary: zh ? `正在导出《${title}》。` : `Exporting “${title}”.`, data: { ...data, state: "working", next } };
+    const summary = zh ? `正在导出《${title}》。` : `Exporting “${title}”.`;
+    return { summary: summary + (edited(node) ? excluded : ""), data: { ...data, state: "working", next } };
   }
   const { current, last } = finished;
   const version = current.output_asset_id === last.output_asset_id ? current.output_asset_version_id : null;
-  const file = await saveMedia(ctx, {
-    assetId: last.output_asset_id, versionId: version, mediaType: "video", project,
-    title: node.title, outputDir: input.output_dir, overwrite: false,
-  });
-  result.status = "ready";
-  result.asset_id = last.output_asset_id;
-  if (version) result.asset_version_id = version;
-  result.saved_to = file.path;
-  const url = new URL(`/api/v2/assets/${encodeURIComponent(result.asset_id)}/content`, api.origin);
-  if (version) url.searchParams.set("v", version);
-  result.media_url = url.href;
+  const manual = edited(node) || edited(current);
+  const save = () => saveVideo(ctx, api, project, result, last.output_asset_id, version, input.output_dir);
   if (!codex) {
     return {
-      summary: `Saved the film “${sanitizeTitle(node.title)}”.` + (warnings.length ? " Some inputs were skipped." : ""),
-      data: { ...data, state: warnings.length ? "partial" : "ready", bytes: file.bytes, mime_type: file.mime_type },
+      summary: `Saved the film “${sanitizeTitle(node.title)}”.` + (warnings.length ? " Some inputs were skipped." : "") + (manual ? excluded : ""),
+      data: { ...data, state: warnings.length ? "partial" : "ready", ...await save() },
     };
   }
   try {
@@ -201,14 +227,17 @@ export async function exportFilm(ctx, input) {
     warnings.push(zh ? "尚未核实导出文件，请用 adcraft_film 检查。"
       : "The film could not be verified. Check it with adcraft_film before calling it final.");
   }
-  const final = data.film?.state === "final" && !data.film.exporting && !last.skipped_inputs?.length && !job.skipped_inputs?.length;
+  if (data.film?.hand_cut && !input.automatic) return handCut(ctx, api, project, result, data.film, zh, input.output_dir);
+  const file = await save();
+  const omitted = manual || data.film?.hand_cut;
+  const final = !omitted && data.film?.state === "final" && !data.film.exporting && !last.skipped_inputs?.length && !job.skipped_inputs?.length;
   data.film_state = final ? "final" : "preview";
   if (!final && !warnings.length) warnings.push(zh ? "尚未核实当前时间线的成片。" : "The timeline does not have a verified final export.");
   data.warnings = warnings;
   const title = sanitizeTitle(node.title);
   const summary = zh ? `已保存${final ? "成片" : "预览"}《${title}》。` : `Saved the ${final ? "final film" : "preview"} “${title}”.`;
   return {
-    summary: !final && data.film ? summary + (zh ? "" : " ") + filmSummary(data.film, zh) : summary,
-    data: { ...data, state: final ? "ready" : "partial", bytes: file.bytes, mime_type: file.mime_type },
+    summary: summary + (omitted ? excluded : !final && data.film ? (zh ? "" : " ") + filmSummary(data.film, zh) : ""),
+    data: { ...data, state: final ? "ready" : "partial", ...file },
   };
 }

@@ -272,5 +272,5 @@ scenario("a zero-second wait reads a slow server once and returns its real state
   assert.equal((await runtime(wid)).active_execution_id, null);
 });
 
-test("MCP through a fault-injecting HTTP proxy", { ...integration, concurrency: 3 }, t =>
+test("MCP through a fault-injecting HTTP proxy", { ...integration, concurrency: 2 }, t =>
   Promise.all(cases.map(([name, runCase]) => t.test(name, runCase))));
