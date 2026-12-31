@@ -25,7 +25,8 @@
       "claimed_at": "2026-12-30T10:02:10Z",
       "expires_at": "2026-12-30T10:32:10Z",
       "expired": false,
-      "count": 1
+      "count": 1,
+      "own_file": false
     },
     "input_version": "9a7100794fb76740bcf302148103fad9be10d18606fcad17f1976bfcba30d816",
     "result": {
@@ -54,6 +55,7 @@
         "frame_rate": null,
         "has_audio": null
       },
+      "contains_version_ids": [],
       "notices": [
         {
           "code": "image_size_differs",

@@ -1961,6 +1961,7 @@ export interface AgentExecutionSettingsV2 {
   workflow_id: string;
   media_execution_mode: AgentMediaExecutionModeV2;
   generation_executor: GenerationExecutorV1;
+  provider_node_ids: string[];
   revision: number;
   created_at: string;
   updated_at: string;

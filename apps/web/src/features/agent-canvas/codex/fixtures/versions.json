@@ -44,6 +44,7 @@
           "title": "产品主图"
         }
       ],
+      "contains_version_ids": [],
       "task_id": "cxt_32",
       "restored_from_version_id": null
     },
@@ -89,6 +90,7 @@
           "title": "产品主图"
         }
       ],
+      "contains_version_ids": [],
       "task_id": "cxt_31",
       "restored_from_version_id": null
     }

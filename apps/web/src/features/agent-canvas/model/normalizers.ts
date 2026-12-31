@@ -2066,7 +2066,8 @@ export function normalizeAgentExecutionSettingsV2(
   const record = expectRecord(value, path);
   forbidUnknownFields(
     record,
-    ["workflow_id", "media_execution_mode", "generation_executor", "revision", "created_at", "updated_at"],
+    ["workflow_id", "media_execution_mode", "generation_executor", "provider_node_ids",
+      "revision", "created_at", "updated_at"],
     path,
   );
   return {
@@ -2080,6 +2081,7 @@ export function normalizeAgentExecutionSettingsV2(
     generation_executor: record.generation_executor === undefined
       ? "provider"
       : expectLiteral(record.generation_executor, GENERATION_EXECUTORS, `${path}.generation_executor`),
+    provider_node_ids: optionalStringArray(record.provider_node_ids, `${path}.provider_node_ids`),
     revision: expectPositiveInteger(record.revision, `${path}.revision`),
     created_at: expectIsoDateTimeString(record.created_at, `${path}.created_at`),
     updated_at: expectIsoDateTimeString(record.updated_at, `${path}.updated_at`),

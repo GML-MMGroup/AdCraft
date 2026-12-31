@@ -2,6 +2,7 @@
   "workflow_id": "adwf_v2_example",
   "editing_node_id": "node_film",
   "state": "final",
+  "exporting": false,
   "target_seconds": 30.0,
   "planned_seconds": 30.0,
   "timeline_seconds": 30.0,

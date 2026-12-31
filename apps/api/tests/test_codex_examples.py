@@ -1,4 +1,4 @@
-"""The examples that the plugin's test service uses must match the API's models."""
+"""The examples in the tests of the plugin and the page must match the API's models."""
 
 import json
 import os
@@ -9,13 +9,17 @@ from pydantic.json_schema import models_json_schema
 import pytest
 
 from app.schemas import agent_canvas_codex as wire
+from app.schemas.agent_canvas_execution_settings import AgentExecutionSettingsV2
 
 
-EXAMPLES = Path(__file__).resolve().parents[3] / "plugins/adcraft-dev/fixtures/codex"
+ROOT = Path(__file__).resolve().parents[3]
+EXAMPLES = ROOT / "plugins/adcraft-dev/fixtures/codex"
+PAGE_EXAMPLES = ROOT / "apps/web/src/features/agent-canvas/codex/fixtures"
 MODELS = {
     "brief": wire.CodexProjectBriefV1,
     "claim": wire.CodexTaskClaimResultV1,
     "claim.request": wire.CodexTaskClaimRequestV1,
+    "execution-settings": AgentExecutionSettingsV2,
     "fail.request": wire.CodexTaskFailRequestV1,
     "film.final": wire.FilmCheckV1,
     "film.incomplete": wire.FilmCheckV1,
@@ -41,7 +45,20 @@ def test_every_example_has_a_model():
 
 @pytest.mark.parametrize("name", MODELS)
 def test_example_matches_its_model(name):
-    MODELS[name].model_validate_json((EXAMPLES / f"{name}.json").read_bytes())
+    example = json.loads((EXAMPLES / f"{name}.json").read_bytes())
+    parsed = MODELS[name].model_validate(example)
+    if not name.endswith(".request"):
+        # The page refuses unknown fields. Its tests can only see a new one in a full example.
+        assert parsed.model_dump(mode="json") == example
+
+
+def test_the_page_is_tested_with_the_same_examples():
+    copies = list(PAGE_EXAMPLES.glob("*.json"))
+    assert copies
+    for path in copies:
+        assert json.loads(path.read_bytes()) == json.loads((EXAMPLES / path.name).read_bytes()), (
+            path.name
+        )
 
 
 def test_schemas_follow_the_models():

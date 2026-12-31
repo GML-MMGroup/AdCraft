@@ -214,7 +214,7 @@ async function route(mock, req, res) {
       mock.executor = body.generation_executor;
     }
     return reply(res, { workflow_id, revision: 12, media_execution_mode: "manual",
-      ...(!mock.legacy && { generation_executor: mock.executor }) });
+      ...(!mock.legacy && { generation_executor: mock.executor, provider_node_ids: mock.state.provider_node_ids }) });
   }
   if (path === "") return reply(res, mock.workflow);
   if (path === "/runtime") return reply(res, { node_runtime: {}, active_execution_id: mock.execution ? "exec_1" : null });

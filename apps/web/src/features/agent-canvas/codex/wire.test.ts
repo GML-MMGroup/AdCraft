@@ -5,6 +5,7 @@ import { filmProblems } from "../editing/filmMessages.ts";
 import { normalizeAgentExecutionSettingsV2 } from "../model/normalizers.ts";
 import brief from "./fixtures/brief.json";
 import claim from "./fixtures/claim.json";
+import settings from "./fixtures/execution-settings.json";
 import finalFilm from "./fixtures/film.final.json";
 import incomplete from "./fixtures/film.incomplete.json";
 import executor from "./fixtures/node-executor.json";
@@ -50,10 +51,12 @@ describe("Codex canvas response contracts", () => {
       workflow_id: project.workflow_id, media_execution_mode: "manual", revision: 1,
       created_at: project.updated_at, updated_at: project.updated_at,
     };
-    expect(normalizeAgentExecutionSettingsV2(legacy).generation_executor).toBe("provider");
+    expect(normalizeAgentExecutionSettingsV2(legacy)).toEqual({
+      ...legacy, generation_executor: "provider", provider_node_ids: [],
+    });
     for (const generation_executor of ["provider", "codex"]) {
-      const settings = { ...legacy, generation_executor };
-      expect(normalizeAgentExecutionSettingsV2(settings)).toEqual(settings);
+      const current = { ...settings, generation_executor };
+      expect(normalizeAgentExecutionSettingsV2(current)).toEqual(current);
     }
     for (const generation_executor of ["inherit", "unknown", null]) {
       expect(() => normalizeAgentExecutionSettingsV2({ ...legacy, generation_executor }))

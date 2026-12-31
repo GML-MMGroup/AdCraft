@@ -26,7 +26,8 @@
       "claimed_at": "2026-12-30T10:02:10Z",
       "expires_at": "2026-12-30T10:32:10Z",
       "expired": false,
-      "count": 1
+      "count": 1,
+      "own_file": false
     },
     "input_version": "9c62b3af222a209715636ea3d1b21b97e337469315773a62f8538aee71ab74f8",
     "result": null,

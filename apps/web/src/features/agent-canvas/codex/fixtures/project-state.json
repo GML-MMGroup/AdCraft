@@ -3,10 +3,12 @@
   "workflow_id": "adwf_v2_example",
   "project_name": "宜宾燃面",
   "generation_executor": "codex",
+  "provider_node_ids": [],
   "connection": {
     "connected": true,
     "session": {
       "session_id": "cxs_example0001",
+      "workflow_id": null,
       "label": "宜宾燃面 · 主代理",
       "client_version": "codex 0.180.0",
       "abilities": {
@@ -105,7 +107,8 @@
           "claimed_at": "2026-12-30T10:02:10Z",
           "expires_at": "2026-12-30T10:32:10Z",
           "expired": false,
-          "count": 1
+          "count": 1,
+          "own_file": false
         },
         "input_version": "9a7100794fb76740bcf302148103fad9be10d18606fcad17f1976bfcba30d816",
         "result": {
@@ -134,6 +137,7 @@
             "frame_rate": null,
             "has_audio": null
           },
+          "contains_version_ids": [],
           "notices": [
             {
               "code": "image_size_differs",
@@ -185,7 +189,8 @@
           "claimed_at": "2026-12-30T10:02:10Z",
           "expires_at": "2026-12-30T10:32:10Z",
           "expired": false,
-          "count": 1
+          "count": 1,
+          "own_file": false
         },
         "input_version": "9c62b3af222a209715636ea3d1b21b97e337469315773a62f8538aee71ab74f8",
         "result": null,
@@ -311,7 +316,8 @@
           "claimed_at": "2026-12-30T10:02:10Z",
           "expires_at": "2026-12-30T10:32:10Z",
           "expired": false,
-          "count": 1
+          "count": 1,
+          "own_file": false
         },
         "input_version": "5f9ab0c1093070ffe1c8a725847cf3bc219991ef40cdf769214c3dd4474b8ddd",
         "result": null,

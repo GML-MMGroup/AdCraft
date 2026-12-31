@@ -40,7 +40,7 @@ describe("Codex canvas API", () => {
   it("uses the settings revision and sends only the requested fields", async () => {
     const settings = {
       workflow_id: "w f", revision: 8, created_at: project.updated_at, updated_at: project.updated_at,
-      generation_executor: "codex", media_execution_mode: "manual",
+      generation_executor: "codex", provider_node_ids: [], media_execution_mode: "manual",
     };
     for (const request of [
       { generation_executor: "codex" },
