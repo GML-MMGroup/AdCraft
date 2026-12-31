@@ -216,10 +216,12 @@ for (const language of languages) {
 
 for (const language of languages) {
   test("shots without a reference are named before the product changes from shot to shot, in " + language, async t => {
-    const { call, takeover } = await connect(t, language);
+    const { mock, call, takeover } = await connect(t, language);
     success("takeover", await takeover());
-    const [key, clip] = shot(1, 15), [key2, clip2] = shot(2, 15);
-    const items = [picture, key, clip, { ...key2, inputs: undefined }, clip2].map(item => JSON.parse(JSON.stringify(item)));
+    // Someone connected the first keyframe on the canvas.
+    mock.drawn.set("node_key_1", ["node_bowl"]);
+    const items = [picture, ...shot(1, 15), ...shot(2, 15)].map(({ inputs, ...item }) =>
+      item.purpose === "clip" ? { ...item, inputs } : item);
     const { summary, next } = success("plan", await call("plan", { items }));
     assert.match(summary, language === "zh" ? /第 2 镜没有参考图/ : /No reference for Shot 2,/);
     assert.deepEqual(next.map(step => step.tool), ["adcraft_plan", "adcraft_canvas"]);

@@ -254,10 +254,9 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
   const { shot_count, planned_seconds } = data;
-  const having = (...actions) => body.items.filter((_, index) => actions.includes(data.items[index].action))
-    .map(item => ({ ...item, shot_number: item.shot?.number }));
-  const saved = having("created", "updated");
-  const kept = having("kept_finished");
+  const items = body.items.map((item, index) => ({ ...item, ...data.items[index], shot_number: item.shot?.number }));
+  const saved = items.filter(item => ["created", "updated"].includes(item.action));
+  const kept = items.filter(item => item.action === "kept_finished");
   let summary = !saved.length ? (zh ? "画布没有变化，" : "The canvas did not change. ")
     : shot_count ? (zh ? "已保存分镜，" : "Storyboard saved. ") : zh ? "已保存到画布，" : "Saved to the canvas. ";
   summary += !shot_count ? (zh ? "还没有排镜头。" : "No shots are planned yet. ")
@@ -267,14 +266,17 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
   const steps = next(project, "adcraft_canvas", zh ? "先核对各节点的执行方式，再用 adcraft_run 运行选定的草稿。"
     : "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
   const fixes = [];
-  const target = shot_count && (data.target_seconds ?? (await get(work, "/brief")).target_seconds);
-  const rest = target && Math.round((target - planned_seconds) * 100) / 100;
+  const brief = shot_count ? await get(work, "/brief") : { nodes: [] };
+  const target = data.target_seconds ?? brief.target_seconds;
+  const rest = shot_count && target && Math.round((target - planned_seconds) * 100) / 100;
   if (rest) {
     summary += zh ? `成片目标 ${target} 秒，${rest > 0 ? "还差" : "多出"} ${Math.abs(rest)} 秒。`
       : `The film should last ${target}s, so ${rest > 0 ? rest + "s are missing" : "this is " + -rest + "s too long"}. `;
     fixes.push(zh ? "补齐其余镜头，或调整各镜秒数。" : "Add the other shots or change the shot lengths.");
   }
-  const loose = saved.filter(item => ["keyframe", "clip"].includes(item.purpose) && !item.inputs?.length);
+  // Connections drawn on the canvas stay without being repeated in the plan.
+  const connected = new Set(brief.nodes.filter(node => node.input_node_ids.length).map(node => node.node_id));
+  const loose = saved.filter(item => ["keyframe", "clip"].includes(item.purpose) && !item.inputs?.length && !connected.has(item.node_id));
   if (loose.length) {
     summary += zh ? `${taskTitles(loose, zh)}没有参考图，产品外观可能前后不一致。`
       : `No reference for ${taskTitles(loose, zh)}, so the product may look different there. `;
