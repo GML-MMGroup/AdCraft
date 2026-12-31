@@ -68,6 +68,7 @@
       "version_id": "version_upload_1",
       "origin": "user_upload",
       "input_node_ids": [],
+      "input_asset_ids": [],
       "excerpt": null
     },
     {
@@ -86,6 +87,9 @@
       "origin": null,
       "input_node_ids": [
         "node_product_main"
+      ],
+      "input_asset_ids": [
+        "asset_table"
       ],
       "excerpt": "整碗燃面推近，热气里浮起温暖颗粒。"
     }

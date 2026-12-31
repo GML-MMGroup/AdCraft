@@ -531,6 +531,8 @@ class BriefNodeV1(_CodexModel):
     version_id: str | None = Field(default=None, max_length=160)
     origin: ResultOriginV1 | None = None
     input_node_ids: tuple[Identifier, ...] = ()
+    # Library pictures and uploads connected without a node of their own.
+    input_asset_ids: tuple[Identifier, ...] = ()
     # At most the first 1200 characters of the request or text.
     excerpt: str | None = Field(default=None, max_length=1200)
 

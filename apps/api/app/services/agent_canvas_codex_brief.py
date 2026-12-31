@@ -285,9 +285,12 @@ def _nodes(
         [node.node_id for node in workflow.nodes if node.node_type in ("script", "text")],
     )
     inputs: dict[str, list[str]] = defaultdict(list)
+    assets: dict[str, list[str]] = defaultdict(list)
     for binding in workflow.bindings:
         if binding.enabled and binding.source.kind == "node_output":
             inputs[binding.target_node_id].append(binding.source.source_node_id)
+        elif binding.enabled:
+            assets[binding.target_node_id].append(binding.source.source_asset_id)
     nodes = []
     for node in workflow.nodes:
         plan = items.get(node.node_id)
@@ -316,6 +319,7 @@ def _nodes(
                 version_id=version_id,
                 origin=origin,
                 input_node_ids=tuple(inputs[node.node_id]),
+                input_asset_ids=tuple(assets[node.node_id]),
                 excerpt=excerpt[:1200] if excerpt else None,
             )
         )

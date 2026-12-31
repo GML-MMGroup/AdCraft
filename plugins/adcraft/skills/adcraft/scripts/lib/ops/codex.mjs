@@ -284,7 +284,8 @@ export const plan = oneEdit(async (ctx, { project_id, writer, ...body }) => {
     fixes.push(zh ? "补齐其余镜头，或调整各镜秒数。" : "Add the other shots or change the shot lengths.");
   }
   // Connections drawn on the canvas stay without being repeated in the plan.
-  const connected = new Set(brief.nodes.filter(node => node.input_node_ids.length).map(node => node.node_id));
+  const connected = new Set(brief.nodes.filter(node => node.input_node_ids.length || node.input_asset_ids.length)
+    .map(node => node.node_id));
   const bare = saved.filter(item => !item.inputs?.length && !connected.has(item.node_id));
   const given = brief.materials.filter(mayShowProduct);
   const invented = given.length ? bare.filter(productPicture) : [];

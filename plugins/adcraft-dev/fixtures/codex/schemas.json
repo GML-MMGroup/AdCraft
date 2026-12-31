@@ -235,6 +235,16 @@
      "title": "Has Result",
      "type": "boolean"
     },
+    "input_asset_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Input Asset Ids",
+     "type": "array"
+    },
     "input_node_ids": {
      "default": [],
      "items": {

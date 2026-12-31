@@ -55,6 +55,7 @@ const node = record("briefNode", {
   version_id: optionalId,
   origin: nullable(origin),
   input_node_ids: list(identifier),
+  input_asset_ids: list(identifier),
   excerpt: nullable(text(1_200)),
 });
 

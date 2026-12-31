@@ -349,6 +349,7 @@ def test_brief_reflects_existing_plan_pinned_reference_and_node_choices(project)
     assert nodes["note"]["has_result"] and nodes["note"]["version_id"]
     assert nodes["note"]["excerpt"] == "Warm light"
     assert nodes["frame"]["input_node_ids"] == [ids["note"]]
+    assert nodes["frame"]["input_asset_ids"] == [asset["asset_id"]]
     assert nodes["frame"]["executor"] == "provider"
     assert not nodes["frame"]["has_result"]
     assert nodes["frame"]["shot_number"] == 1 and nodes["frame"]["shot_seconds"] == 4

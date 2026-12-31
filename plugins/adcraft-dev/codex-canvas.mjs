@@ -38,6 +38,7 @@ export class Canvas {
   items = new Map();
   /** Inputs a user connected on the canvas, by node. A plan never removes them. */
   drawn = new Map();
+  linked = new Map();
   skipped = new Map();
   bytes = new Map([[upload.version_id, media.image]]);
   execution = 0;
@@ -116,7 +117,9 @@ export class Canvas {
       const node = {
         node_id, item_key, node_type, creative_role, title, status: text ? "ready" : "draft", executor: this.executor,
         shot_number: shot?.number ?? null, shot_seconds: shot?.seconds ?? null, has_result: Boolean(text),
-        asset_id: null, version_id: null, origin: null, input_node_ids: [...this.drawn.get(node_id) ?? [],
+        asset_id: null, version_id: null, origin: null,
+        input_asset_ids: [...this.linked.get(node_id) ?? [], ...inputs.filter(i => i.asset_id).map(i => i.asset_id)],
+        input_node_ids: [...this.drawn.get(node_id) ?? [],
           ...inputs.filter(i => i.node_id || i.item_key).map(i => i.node_id ?? nodeId(i.item_key))],
         excerpt: (text ?? prompt ?? "").slice(0, 1200),
       };
