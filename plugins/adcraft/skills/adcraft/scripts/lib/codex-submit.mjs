@@ -45,7 +45,7 @@ async function checkedFile(work, record, file, expected, method) {
       hash.update(chunk);
     }
     const digest = hash.digest("hex");
-    if (digest !== expected.toLowerCase()) throw changed();
+    if (expected && digest !== expected.toLowerCase()) throw changed();
     return { file_sha256: digest, blob: blob.slice(0, blob.size, mime) };
   } catch (error) {
     if (error instanceof AdcraftError || work.signal.aborted) throw error;
@@ -54,15 +54,18 @@ async function checkedFile(work, record, file, expected, method) {
   }
 }
 
-// The reviewed script becomes the result without being typed again.
-async function scriptIn(blob) {
+// The reviewed script becomes the result without being typed again. Conversations also send both.
+async function scriptIn(blob, given) {
+  let text = "";
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(await blob.arrayBuffer());
-    if (text.trim()) return text;
+    text = new TextDecoder("utf-8", { fatal: true }).decode(await blob.arrayBuffer());
   } catch (error) {
     if (error.name === "NotReadableError") throw changed();
   }
-  return invalid("The file has no readable UTF-8 text. Save the script as UTF-8 or supply its text.");
+  if (!text.trim()) invalid("The file has no readable UTF-8 text. Save the script as UTF-8 or supply its text.");
+  const words = value => value.replace(/\r\n?/g, "\n").trim();
+  if (given && words(given) !== words(text)) invalid("The file and the text differ. Supply only the one that was reviewed.");
+  return given ?? text;
 }
 
 function explain(problem) {
@@ -131,14 +134,14 @@ export async function returnResult(ctx, work, input) {
   const submission = { claim_id, input_version, execution, review_note, text, structured_content, contains_version_ids };
   const form = new FormData();
   const pending = { execution: JSON.parse(JSON.stringify(execution, publicField)) };
-  if (script && text) {
+  if (!file) {
     pending.text_sha256 = sha(text);
   } else {
     const expected = input.file_sha256 ?? record.pending?.file_sha256;
-    if (!expected) invalid("Supply file_sha256 for the reviewed file, or reuse the recovered pending submission.");
+    if (!expected && !text) invalid("Supply file_sha256 for the reviewed file, or reuse the recovered pending submission.");
     const { file_sha256, blob } = await checkedFile(work, record, file, expected, method);
     Object.assign(pending, { file, file_sha256, contains_version_ids });
-    if (script) submission.text = await scriptIn(blob);
+    if (script) submission.text = await scriptIn(blob, text);
     else {
       submission.file_sha256 = file_sha256;
       form.set("file", blob, basename(file));

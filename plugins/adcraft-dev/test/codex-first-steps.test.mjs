@@ -301,7 +301,7 @@ test("a script is saved from its reviewed file or from its text", async t => {
   };
   const words = "第 1 镜，热气升起。";
   for (const [key, bytes, more] of [
-    ["file", words], ["marked", "\uFEFF" + words], ["both", "An older draft.", { text: words }], ["blank", words, { text: "" }],
+    ["file", words], ["marked", "\uFEFF" + words], ["both", words + "\r\n", { text: words, file_sha256: undefined }], ["blank", words, { text: "" }],
   ]) {
     success("submit", await handInScript(key, bytes, more));
     const { text, file_sha256 } = mock.submissions.at(-1);
@@ -311,6 +311,8 @@ test("a script is saved from its reviewed file or from its text", async t => {
   for (const [key, bytes, more, expected] of [
     ["wide", Buffer.from("\uFEFF" + words, "utf16le"), {}, /UTF-8/], ["hollow", " \n", {}, /UTF-8/],
     ["other", words, { file_sha256: "0".repeat(64) }, /changed after review/],
+    ["newer", "A newer draft.", { text: words }, /file and the text differ/],
+    ["replaced", words, { text: words, file_sha256: "0".repeat(64) }, /changed after review/],
   ]) {
     assert.match((await handInScript(key, bytes, more)).error.message, expected, key);
   }
