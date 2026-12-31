@@ -173,6 +173,56 @@ def test_connect_uploaded_footage_to_a_fixed_cut(cut, project, tmp_path):
     assert current["video_entries"][-1]["timeline_start_seconds"] == 3
 
 
+def test_only_undo_returns_a_clip_to_its_place_in_an_unarranged_sequence(project):
+    client, runtime, wf, _ = project
+    url = f"/api/v2/workflows/{wf}"
+
+    def add(path, body):
+        return ok(client.post(url + path, headers=_headers(client, url), json=body))
+
+    def node(kind, role, title):
+        body = {"node_type": kind, "creative_role": role, "title": title}
+        return add("/nodes", {**body, "position": {"x": 0, "y": 0}})["node"]["node_id"]
+
+    editor = node("editing", "editing", "Edit")
+    clips = [node("video", "general_video", title) for title in "ABC"]
+
+    def connect(clip):
+        source = {"kind": "node_output", "source_node_id": clip}
+        body = {"source": source, "target_node_id": editor, "input_role": "video_reference"}
+        return add("/bindings", body)["binding"]
+
+    def order():
+        nodes = {
+            b["binding_id"]: b["source"]["source_node_id"]
+            for b in client.get(url).json()["bindings"]
+        }
+        entries = _stored(runtime, wf, editor)["video_entries"]
+        return "".join("ABC"[clips.index(nodes[e["binding_id"]])] for e in entries)
+
+    def remove(*edges):
+        for edge in edges:
+            path = f"{url}/bindings/{edge['binding_id']}"
+            ok(client.delete(path, headers=_headers(client, url)))
+
+    def undo(edge):
+        skipped = ("workflow_id", "created_at", "updated_at")
+        add("/bindings/restore", {k: v for k, v in edge.items() if k not in skipped})
+
+    a, b, _ = map(connect, clips)
+    remove(a)
+    undo(a)
+    assert order() == "ABC"
+    remove(a, b)
+    a = connect(clips[0])
+    assert order() == "CA"
+    undo(b)
+    assert order() == "BCA"
+    remove(a)
+    undo(a)
+    assert order() == "BCA"
+
+
 def test_replanning_an_editors_inputs_keeps_the_cut_for_reconnection(cut):
     client, runtime, wf, ids, url = cut
     before = _stored(runtime, wf, ids["film"])

@@ -29,6 +29,13 @@ def playable_duration(entry: EditingVideoEntryV2, duration: float) -> float:
     return duration
 
 
+def is_arranged(manifest: EditingManifestV2) -> bool:
+    """An implicit sequence follows its connections and footage until an explicit edit."""
+    return manifest.timeline_duration_seconds is not None or any(
+        e.timeline_start_seconds is not None for e in manifest.video_entries
+    )
+
+
 def fit_manifest(
     manifest: EditingManifestV2,
     source_durations: Mapping[SourceKey, float],
@@ -39,10 +46,7 @@ def fit_manifest(
     """Fit a cut after a media change. Missing durations belong to pending inputs."""
     previous = previous_durations or {}
     extent = manifest.timeline_duration_seconds
-    # A provider's implicit sequence follows its footage until an explicit edit.
-    placed = extent is not None or any(
-        e.timeline_start_seconds is not None for e in manifest.video_entries
-    )
+    placed = is_arranged(manifest)
 
     def slot_end(entry, start, old, duration):
         """A longer take keeps its open end where it fits. Otherwise it stops at the next clip."""
@@ -222,10 +226,20 @@ def reconcile_editing_sources(
     )
     selected = {e.source_key for e in (*videos, *sounds)}
     # Restore hidden slots before counting positions, including nonadjacent group deletions.
+    # In an implicit sequence a connection drawn again joins at the end, like every new one.
+    implicit = not is_arranged(manifest)
+    joining = []
     for index, raw in detached.get("videos", ()):
-        hidden = recover(EditingVideoEntryV2.model_validate(raw))
-        if hidden.source_key not in selected:
-            videos.insert(index, hidden)
+        saved = EditingVideoEntryV2.model_validate(raw)
+        hidden = recover(saved)
+        if hidden.source_key in selected:
+            continue
+        redrawn = hidden.binding_id != saved.binding_id
+        if implicit and redrawn and saved.timeline_start_seconds is None:
+            joining.append(hidden)
+        else:
+            videos.insert(index - len(joining), hidden)
+    videos.extend(joining)
     for raw in detached.get("sounds", ()):
         hidden = recover(EditingBgmEntryV2.model_validate(raw))
         if hidden.source_key not in selected:
