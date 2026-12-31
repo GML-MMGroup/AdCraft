@@ -41,7 +41,7 @@ async function setup(t, items, { language = "zh", reported = abilities } = {}) {
   return { mock, call, ok, task, finish, fail };
 }
 
-const steps = result => result.next.map(({ tool, arguments: { project_id, ...args } }) => [tool, args]);
+const steps = result => (result.next ?? []).map(({ tool, arguments: { project_id, ...args } }) => [tool, args]);
 const shown = (result, id) => result.nodes.find(node => node.id === "node_" + id);
 
 for (const language of ["zh", "en"]) {
@@ -100,8 +100,14 @@ test("work the user cancelled is not offered again", async t => {
   const { ok, task } = await setup(t, [keyframe(1), clip(1)]);
   await ok("run", { all_drafts: true });
   await ok("cancel", { task_id: task("key_1").task_id });
-  assert.deepEqual(steps(await ok("tasks")).filter(([tool]) => tool === "adcraft_run"), []);
+  const runs = async tool => steps(await ok(tool)).filter(([name]) => name === "adcraft_run");
+  assert.deepEqual(await runs("tasks"), []);
+  assert.deepEqual(await runs("canvas"), []);
   assert.equal(shown(await ok("canvas"), "clip_1").status, "blocked");
+  await ok("plan", { items: [keyframe(1), clip(1), keyframe(2)] });
+  for (const tool of ["tasks", "canvas"]) {
+    assert.deepEqual(await runs(tool), [["adcraft_run", { node_ids: ["node_key_2"] }]], tool);
+  }
 });
 
 test("a failure that cannot be retried is left to the user", async t => {

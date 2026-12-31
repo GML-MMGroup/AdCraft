@@ -321,9 +321,11 @@ function editingReady(workflow, node) {
 async function suggestActions(ctx, data, workflow, nodeIds, local, zh, summary) {
   const project_id = data.project.id;
   const shown = new Map(data.nodes.map((n) => [n.id, n]));
-  const drafts = workflow.nodes.filter((n) => (!nodeIds || nodeIds.includes(n.node_id)) && canRunDraft(n, shown.get(n.node_id)));
+  const all = workflow.nodes.filter((n) => (!nodeIds || nodeIds.includes(n.node_id)) && canRunDraft(n, shown.get(n.node_id)));
+  // Nobody has to approve Codex work, so do not suggest restarting what the user cancelled.
+  const drafts = all.filter((n) => shown.get(n.node_id)?.executor !== "codex" || n.latest_attempt?.status !== "cancelled" || rewritten(n));
   if (drafts.length) {
-    const args = nodeIds ? { node_ids: drafts.map((n) => n.node_id) } : { all_drafts: true };
+    const args = nodeIds || drafts.length < all.length ? { node_ids: drafts.slice(0, 32).map((n) => n.node_id) } : { all_drafts: true };
     addNext(data, { tool: "adcraft_run", arguments: { project_id, ...args },
       why: zh ? "运行已就绪的草稿。" : "Generate the drafts that are ready to run." });
   }
