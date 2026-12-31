@@ -14,7 +14,8 @@ const { abilities, agent_model } = example("session-report.request");
 const agent = example("claim.request").agent;
 const model = "GPT 6.3 Astra";
 const languages = ["zh", "en"];
-const picture = { item_key: "bowl", purpose: "product_main", title: "Bowl", prompt: "One bowl." };
+const picture = { item_key: "bowl", purpose: "product_main", title: "Bowl", prompt: "One bowl.",
+  inputs: [{ node_id: "node_upload" }] };
 const shot = (number, seconds) => [
   { item_key: "key-" + number, purpose: "keyframe", title: "Frame " + number, prompt: "Frame", shot: { number, seconds },
     inputs: [{ item_key: "bowl" }] },
@@ -132,11 +133,11 @@ test("a finished script credits the worker who wrote it, with the agreed model",
   success("takeover", await takeover());
   const script = { item_key: "script", purpose: "script", title: "Script", text: "Shot 1. Steam rises." };
   const planner = { role: "planning", label: "Planner" };
-  const refused = await call("plan", { items: [script], agent: { ...planner, model: "someone-else" } });
+  const refused = await call("plan", { items: [script], writer: { ...planner, model: "someone-else" } });
   assert.equal(refused.error.code, "codex_model_changed");
   const sent = () => mock.requests.filter(r => r.path === "/codex/plan").map(r => r.body.agent);
   assert.deepEqual(sent(), []);
-  const result = success("plan", await call("plan", { items: [script], agent: planner }));
+  const result = success("plan", await call("plan", { items: [script], writer: planner }));
   assert.deepEqual(sent(), [{ ...planner, model: agent_model.used }]);
   assert.match(result.summary, /《Script》.*成稿.*Planner/);
 });
@@ -221,13 +222,50 @@ for (const language of languages) {
     // Someone connected the first keyframe on the canvas.
     mock.drawn.set("node_key_1", ["node_bowl"]);
     const items = [picture, ...shot(1, 15), ...shot(2, 15)].map(({ inputs, ...item }) =>
-      item.purpose === "clip" ? { ...item, inputs } : item);
+      item.purpose === "keyframe" ? item : { ...item, inputs });
     const { summary, next } = success("plan", await call("plan", { items }));
     assert.match(summary, language === "zh" ? /第 2 镜没有参考图/ : /No reference for Shot 2,/);
     assert.deepEqual(next.map(step => step.tool), ["adcraft_plan", "adcraft_canvas"]);
     assert.match(next[0].why, /inputs/);
   });
 }
+
+for (const language of languages) {
+  test("a product picture without the user's own pictures is named before it is drawn, in " + language, async t => {
+    const { mock, call, takeover } = await connect(t, language);
+    const [first] = success("takeover", await takeover()).next;
+    assert.match(first.why, language === "zh" ? /产品图用 inputs 接上用户的图片/ : /product picture to the user's pictures with inputs/);
+    const named = language === "zh" ? /《Bowl》没有接上用户的图片《Uploaded Product Main》，画出来不会是用户的产品/
+      : /“Bowl” is not connected to the user's “Uploaded Product Main” and would show an invented product/;
+    const { inputs, ...bare } = picture;
+    const { summary, next } = success("plan", await call("plan", { items: [bare] }));
+    assert.match(summary, named);
+    assert.equal(next[0].tool, "adcraft_plan");
+    assert.match(next[0].why, /inputs/);
+    // Connected in the plan or by hand, there is nothing left to say.
+    assert.equal(success("plan", await call("plan", { items: [picture] })).next[0].tool, "adcraft_canvas");
+    const [material] = mock.brief.materials;
+    assert.equal(material.node_id, inputs[0].node_id);
+    mock.drawn.set("node_side", [material.node_id]);
+    const side = { ...bare, item_key: "side", purpose: "product_view", title: "Side" };
+    assert.doesNotMatch(success("plan", await call("plan", { items: [side] })).summary, /用户的图片|invented/);
+    // A portrait or a set is no picture of the product, and neither is a result of this project.
+    for (const other of [{ creative_role: "character" }, { origin: "codex" }, { media_type: "video" }]) {
+      mock.brief.materials = [{ ...material, ...other }];
+      const again = { ...bare, item_key: "bowl-" + Object.values(other)[0], title: "Another" };
+      assert.doesNotMatch(success("plan", await call("plan", { items: [again] })).summary, /用户的图片|invented/);
+    }
+  });
+}
+
+test("an unavailable tool may say that it runs nowhere", async t => {
+  const { mock, takeover } = await connect(t);
+  const video = { state: "unavailable", reason: "No tool generates video.", runs_in: "none" };
+  success("takeover", await takeover({ abilities: { ...abilities, video } }));
+  const { body } = mock.requests.findLast(r => r.method === "POST" && r.path.endsWith("/codex/sessions"));
+  assert.deepEqual(body.abilities.video, { state: "unavailable", reason: "No tool generates video." });
+});
+
 test("the worker's language model is not recorded as the picture's generator", async t => {
   const { mock, call, takeover } = await connect(t);
   success("takeover", await takeover());

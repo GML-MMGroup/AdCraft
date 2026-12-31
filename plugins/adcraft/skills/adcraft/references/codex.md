@@ -14,7 +14,8 @@ Requesting Codex workers selects Codex. Ask once for a new project if unclear.
 Inspect this session's tools and parameters without generating samples.
 For each entry in `abilities`, give `state`
 (`available`, `unavailable` or `unknown`), actual `tool`, `model`, `runs_in`
-(`main`, `subagent` or `both`) when known, and a `reason` for any gap.
+(`main`, `subagent` or `both`) when known. Give a `reason` for any gap in the
+user's language.
 For connectors with separate accounts or credits, report the real `tool`
 only if requested here.
 
@@ -61,12 +62,13 @@ and a `request_key` unique to this content. A 30-second plan might use
 ]
 ```
 
-Use real node IDs or pin both `asset_id` and `version_id`. Completed `text`
-credits the main agent, or the worker named in `agent`. To delegate a script,
-give a `prompt`, run the node, then plan shots from the result. Link the clips
-and planned sound to one `film`. Planning runs nothing, so describe the
-finished picture, motion or sound in every prompt, even for shots that wait.
-Replacing accepted work with `replace_finished` needs consent.
+Use real node IDs or pin both `asset_id` and `version_id`. Connect every
+product picture to the user's uploads, or it shows an invented product.
+Name the author of completed `text` in `writer` if a worker wrote it. To
+delegate a script, give a `prompt`, run the node, then plan shots from the
+result. Link the clips and planned sound to one `film`. Planning runs nothing,
+so describe the finished picture, motion or sound in every prompt, even for
+shots that wait. Replacing accepted work with `replace_finished` needs consent.
 
 Use `adcraft_run` for selected drafts or `adcraft_draw` for one picture or
 clip. In a Codex project, `all_drafts` skips `provider_node_ids`. Run each

@@ -59,14 +59,21 @@ function next(project, tool, why, args = {}) {
 
 const guide = fileURLToPath(new URL("../../../references/codex.md", import.meta.url)).replaceAll("\\", "/");
 
+// Pictures the user gave that may show the product. Without them a worker invents one.
+const mayShowProduct = ({ media_type, origin, creative_role: role }) => media_type === "image" &&
+  ["user_upload", "library"].includes(origin) && (!role || ["product", "general_image"].includes(role));
+
 // Some conversations plan without reading the guide. Say what they would otherwise get wrong.
-function planFilm(project, { language, target_seconds: length }) {
+function planFilm(project, { language, target_seconds: length, materials }) {
+  const given = materials.some(mayShowProduct);
   return next(project, "adcraft_plan", language === "zh"
     ? "先读 guide 文件。做整支影片时一次排好每一镜" + (length ? `，各镜合计 ${length} 秒` : "") + "，每镜都有关键帧和视频，再加声音和成片。" +
-      "排片不会开始生成，每个 prompt 都写真正的画面。交给子代理写的脚本填 prompt，text 只放成稿，子代理写的成稿用 agent 署名。"
+      "排片不会开始生成，每个 prompt 都写真正的画面。" + (given ? "产品图用 inputs 接上用户的图片。" : "") +
+      "交给子代理写的脚本填 prompt，text 只放成稿，在 writer 里写明是谁写的。"
     : "Read the guide file first. For a film, plan every shot at once" + (length ? `, adding up to ${length} seconds` : "") +
       ", each with a keyframe and a clip, plus sound and the film. Planning generates nothing, so describe the real picture in every prompt. " +
-      "Give a script for a worker a prompt. Use text only for finished writing, and name a worker who wrote it in agent.");
+      (given ? "Connect the product picture to the user's pictures with inputs. " : "") +
+      "Give a script for a worker a prompt. Use text only for finished writing and name its author in writer.");
 }
 
 const checkFilm = (project, zh) => next(project, "adcraft_film",
@@ -237,7 +244,9 @@ function checkedItem({ prompt, text, ...item }) {
   return item;
 }
 
-export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...body }) => {
+const productPicture = item => ["product_main", "product_view"].includes(item.purpose);
+
+export const plan = oneEdit(async (ctx, { project_id, request_key, writer, ...body }) => {
   body.items = body.items.map(checkedItem);
   const work = await open(ctx, project_id);
   const { project, api, path, signal } = work;
@@ -249,7 +258,7 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
   const hasText = body.items.some(item => item.text);
   const report = hasText ? await checkedSession(work) : await readReport(work);
   const zh = report?.language === "zh";
-  if (hasText) body.agent = writerOf(report, agent, zh);
+  if (hasText) body.agent = writerOf(report, writer, zh);
   const json = { request_key: request_key ?? "plan-" + sha(JSON.stringify(body)), ...body };
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
@@ -266,7 +275,7 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
   const steps = next(project, "adcraft_canvas", zh ? "先核对各节点的执行方式，再用 adcraft_run 运行选定的草稿。"
     : "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
   const fixes = [];
-  const brief = shot_count ? await get(work, "/brief") : { nodes: [] };
+  const brief = shot_count || saved.some(productPicture) ? await get(work, "/brief") : { nodes: [], materials: [] };
   const target = data.target_seconds ?? brief.target_seconds;
   const rest = shot_count && target && Math.round((target - planned_seconds) * 100) / 100;
   if (rest) {
@@ -276,7 +285,16 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
   }
   // Connections drawn on the canvas stay without being repeated in the plan.
   const connected = new Set(brief.nodes.filter(node => node.input_node_ids.length).map(node => node.node_id));
-  const loose = saved.filter(item => ["keyframe", "clip"].includes(item.purpose) && !item.inputs?.length && !connected.has(item.node_id));
+  const bare = saved.filter(item => !item.inputs?.length && !connected.has(item.node_id));
+  const given = brief.materials.filter(mayShowProduct);
+  const invented = given.length ? bare.filter(productPicture) : [];
+  if (invented.length) {
+    const names = taskTitles(given.slice(0, 3), zh);
+    summary += zh ? `${taskTitles(invented, zh)}没有接上用户的图片${names}，画出来不会是用户的产品。`
+      : `${taskTitles(invented, zh)} is not connected to the user's ${names} and would show an invented product. `;
+    fixes.push(zh ? "用 inputs 给产品图接上用户的图片。" : "Connect the product picture to the user's pictures with inputs.");
+  }
+  const loose = bare.filter(item => ["keyframe", "clip"].includes(item.purpose));
   if (loose.length) {
     summary += zh ? `${taskTitles(loose, zh)}没有参考图，产品外观可能前后不一致。`
       : `No reference for ${taskTitles(loose, zh)}, so the product may look different there. `;
@@ -285,8 +303,8 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
   }
   if (fixes.length) steps.unshift(...next(project, "adcraft_plan", fixes.join(zh ? "" : " ")));
   const scripts = saved.filter(item => item.purpose === "script" && item.text);
-  if (scripts.length) summary += zh ? `${taskTitles(scripts, zh)}按成稿保存（${body.agent.label}），不会再分派。`
-    : `${taskTitles(scripts, zh)} was saved as finished text (${body.agent.label}) and will not be delegated. `;
+  if (scripts.length) summary += zh ? `${taskTitles(scripts, zh)}按成稿保存（${body.agent.label}执笔），不会再分派。`
+    : `${taskTitles(scripts, zh)} was saved as finished text by ${body.agent.label} and will not be delegated. `;
   return {
     summary: summary + (zh ? "尚未开始生成。" : "No generation started."),
     data: { state: "ready", project, nodes, plan: data, pending: null, warnings: [], next: steps },

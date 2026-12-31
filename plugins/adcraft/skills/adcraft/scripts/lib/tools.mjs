@@ -65,7 +65,7 @@ const AGENT = object({
 }, ["role", "label"]);
 const ABILITY = object({
   state: oneOf("available", "unavailable", "unknown"), tool: string(), model: string(),
-  runs_in: oneOf("main", "subagent", "both"), reason: string(400),
+  runs_in: oneOf("main", "subagent", "both", "none"), reason: string(400),
 }, ["state"]);
 const KINDS = ["text", "reference_input", "image", "video", "audio", "file_return"];
 const SECONDS = { type: "number", minimum: 0, maximum: 600 };
@@ -433,10 +433,10 @@ export const TOOLS = [
   tool({
     name: "adcraft_plan",
     title: "Write the storyboard to the canvas",
-    description: "Plan without running. Reuse item_key. Scripts and notes take a worker prompt or finished text (agent names its writer). Media need prompts. Keyframes and clips need shot number and seconds. Inputs name item_key, node_id or asset_id with version_id. Ask before replace_finished.",
+    description: "Plan without running. Reuse item_key. Scripts and notes take a worker prompt or finished text (writer is its author). Media need prompts. Keyframes and clips need shot number and seconds. Inputs name item_key, node_id or asset_id with version_id. Ask before replace_finished.",
     properties: {
       project_id: PROJECT_ID, request_key: ID, target_seconds: SECONDS, aspect_ratio: string(9),
-      items: list(PLAN_ITEM, 80, 1), agent: AGENT, replace_finished: { type: "boolean", default: false },
+      items: list(PLAN_ITEM, 80, 1), writer: AGENT, replace_finished: { type: "boolean", default: false },
     },
     required: ["items"], annotations: LOCAL_CHANGE,
     run: operation("codex", "plan"),

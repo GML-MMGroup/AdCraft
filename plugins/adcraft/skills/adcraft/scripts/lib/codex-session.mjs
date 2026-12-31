@@ -92,6 +92,7 @@ export async function register({ api, signal, root, mcp, codexIdentity }, report
     throw new AdcraftError("invalid_arguments", "Video understanding only inspects footage. Check for a tool that generates video.");
   }
   for (const [kind, ability] of Object.entries(abilities)) {
+    if (ability.runs_in === "none") delete ability.runs_in;
     if (ability.state === "unavailable" && !ability.reason?.trim()) {
       throw new AdcraftError("invalid_arguments", `Explain why ${kind} is unavailable in this session.`);
     }
