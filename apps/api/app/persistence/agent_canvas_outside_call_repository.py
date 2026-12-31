@@ -11,6 +11,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.persistence.agent_canvas_executor_repository import live_node
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
@@ -115,15 +116,13 @@ class AgentCanvasOutsideCallRepository:
             raise _unavailable() from error
 
     @staticmethod
-    def known_node(connection: Connection, workflow_id: str, node_id: str) -> bool:
-        return (
-            connection.scalar(
-                select(AgentCanvasNodeRow.node_id).where(
-                    AgentCanvasNodeRow.workflow_id == workflow_id,
-                    AgentCanvasNodeRow.node_id == node_id,
-                )
+    def live_revision(connection: Connection, workflow_id: str, node_id: str) -> int | None:
+        return connection.scalar(
+            select(AgentCanvasNodeRow.revision).where(
+                AgentCanvasNodeRow.workflow_id == workflow_id,
+                AgentCanvasNodeRow.node_id == node_id,
+                live_node(),
             )
-            is not None
         )
 
     @staticmethod

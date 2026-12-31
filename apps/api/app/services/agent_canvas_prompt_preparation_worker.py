@@ -98,13 +98,13 @@ class AgentCanvasPromptPreparationWorker:
                 lease_duration=self._lease_duration,
             )
             for dispatch in terminalized:
-                exhausted = V2PersistenceError(
-                    "prompt_preparation_retry_exhausted",
-                    "Prompt preparation retry budget was exhausted.",
+                error = V2PersistenceError(
+                    dispatch.last_error_code or "prompt_preparation_failed",
+                    dispatch.last_error_message or "Prompt preparation failed.",
                     stage="prompt_preparation_worker",
                 )
                 try:
-                    self._notify_terminal(dispatch, exhausted)
+                    self._notify_terminal(dispatch, error)
                 except Exception:  # noqa: BLE001 - barrier wake must not halt recovery.
                     logger.exception(
                         "Prompt-preparation terminal barrier notification failed dispatch_id=%s",

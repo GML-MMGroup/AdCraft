@@ -5,7 +5,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from app.schemas.agent_canvas import (
     CanvasCreativeRoleV2,
@@ -208,6 +216,7 @@ class CanvasRunRequestV2(_RuntimeModel):
     source_action: str = Field(min_length=1, max_length=128)
     expected_node_revisions: dict[str, int] = Field(default_factory=dict)
     require_executor: GenerationExecutorV1 | None = None
+    confirm_provider_billing: StrictBool = False
 
     @model_validator(mode="after")
     def validate_scope(self) -> "CanvasRunRequestV2":

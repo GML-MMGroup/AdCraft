@@ -18,7 +18,7 @@ from app.schemas.agent_canvas_runtime import (
 )
 from app.schemas.agent_canvas_video_parameters import VideoParameterCompilationSnapshotV2
 from app.services.agent_canvas_codex_task_brief import codex_capability
-from app.services.agent_canvas_codex_dispatch import codex_dependencies
+from app.services.agent_canvas_codex_dispatch import codex_dependencies, codex_prompt
 from app.services.agent_canvas_execution_parameters import AgentCanvasExecutionParameterResolver
 from app.services.agent_canvas_parameter_policy import provider_node_parameters
 from app.services.agent_canvas_run_snapshots import AgentCanvasRunIntentSnapshotService
@@ -113,7 +113,7 @@ def refresh_brief(
         raise V2PersistenceError(
             "codex_task_closed", "This task is no longer active.", details={"status": task.status}
         )
-    if not (node.generation_prompt or "").strip():
+    if not codex_prompt(node):
         raise V2PersistenceError("node_prompt_empty", "A generation prompt is required.")
     waiting, _ = codex_dependencies(workflow, {}, {node.node_id})
     if waiting:

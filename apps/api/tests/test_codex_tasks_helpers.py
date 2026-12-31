@@ -163,7 +163,7 @@ class Canvas:
                 )
         return node_id
 
-    def run(self, *node_ids):
+    def run(self, *node_ids, confirm_provider_billing=False):
         revision = self.runtime.workflows.get_workflow(self.workflow_id).revision
         response = self.client.post(
             f"{self.url}/runs",
@@ -176,6 +176,7 @@ class Canvas:
                 "node_ids": node_ids,
                 "retry_failed": True,
                 "source_action": "run",
+                **({"confirm_provider_billing": True} if confirm_provider_billing else {}),
             },
         )
         assert response.status_code == 202, response.text

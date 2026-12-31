@@ -219,7 +219,6 @@ class AgentCanvasAutomaticRunRepository:
                         connection.execute(
                             select(AgentCanvasAutomaticRunCommandRow)
                             .where(
-                                provider_workflow(AgentCanvasAutomaticRunCommandRow.workflow_id),
                                 provider_workflow(
                                     AgentCanvasAutomaticRunCommandRow.workflow_id,
                                     AgentCanvasAutomaticRunCommandRow.node_id,

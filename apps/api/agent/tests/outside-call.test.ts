@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import OpenAI from "openai";
+import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { PiModelAdapter } from "../src/pi-model-adapter.js";
 import { PiStructuredTransportRouter } from "../src/pi-structured-transport.js";
@@ -157,24 +158,89 @@ it.each([
   expect(admission).toHaveBeenCalledOnce();
 });
 
+const networkModule = /^(?:(?:node:)?(?:https?|net|tls)|undici|openai|@earendil-works\/pi-ai\/api)(?:\/|$)/;
+const guardedImport = "@earendil-works/pi-ai";
+
+function networkSites(code: string): string[] {
+  const sites: string[] = [];
+  const source = ts.createSourceFile("agent.ts", code, ts.ScriptTarget.Latest, true);
+  function visit(node: ts.Node): void {
+    const parent = node.parent;
+    if (ts.isStringLiteralLike(node) && (networkModule.test(node.text) || node.text === guardedImport)) {
+      if (ts.isImportDeclaration(parent)) {
+        if (parent.importClause?.isTypeOnly) return;
+        const bindings = parent.importClause?.namedBindings;
+        if (parent.importClause?.name || !bindings || ts.isNamespaceImport(bindings)) {
+          sites.push(node.text);
+        }
+        if (bindings && ts.isNamedImports(bindings)) {
+          for (const spec of bindings.elements) {
+            const name = (spec.propertyName ?? spec.name).text;
+            if (node.text !== guardedImport || /^(?:stream|complete)(?:Simple)?$/.test(name)) {
+              if (!spec.isTypeOnly) sites.push(node.text + "." + name);
+            }
+          }
+        }
+      } else if (ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent) ||
+          (ts.isCallExpression(parent) && /^(?:require|import)$/.test(parent.expression.getText()))) {
+        sites.push(node.text);
+      }
+    }
+    if (ts.isIdentifier(node) && /^(?:fetch|WebSocket|EventSource)$/.test(node.text) &&
+        !ts.isTypeQueryNode(parent) &&
+        !((ts.isPropertyDeclaration(parent) || ts.isPropertyAssignment(parent)) && parent.name === node)) {
+      sites.push(node.text);
+    }
+    if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) &&
+        /^(?:fetch|WebSocket|EventSource)$/.test(node.argumentExpression.text)) {
+      sites.push(node.argumentExpression.text);
+    }
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
+      if (node.expression.text === "OpenAI") sites.push("new OpenAI");
+      if (node.expression.text === "Agent") {
+        sites.push(node.getText().includes("streamFn:") ? "Agent with streamFn" : "unguarded Agent");
+      }
+    }
+    if (ts.isPropertyAccessExpression(node) && node.name.text === "withOptions") sites.push("withOptions");
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return sites.sort();
+}
+
+it.each([
+  'const opts = { fetch: fetch };',
+  'import { request as post } from "undici";',
+  'const tls = require("node:tls");',
+  'await import("node:https");',
+  'import * as net from "node:net";',
+  'import { get } from "node:http";',
+  'new WebSocket("wss://blocked.invalid");',
+  'new EventSource("https://blocked.invalid");',
+])("detects new agent network access in %s", code => {
+  expect(networkSites(code)).not.toHaveLength(0);
+});
+
 it("keeps all SDK construction and Pi streaming in the guarded model client", () => {
   const src = fileURLToPath(new URL("../src", import.meta.url));
-  const sdkImport = /(?:from\s*|import\s*\(|require\s*\()["'](?:openai(?:\/[^"']*)?|@earendil-works\/pi-ai\/api\/[^"']*)["']/;
-  const unguardedPiImport = /import\s*(?:\*\s+as\s+\w+|\{[^}]*\b(?:stream|streamSimple|complete|completeSimple)\b[^}]*\})\s*from\s*["']@earendil-works\/pi-ai["']/;
-  const sites = readdirSync(src, { recursive: true, encoding: "utf8" })
-    .filter(path => path.endsWith(".ts"))
-    .filter(path => {
-      const code = readFileSync(join(src, path), "utf8");
-      if (path !== "provider-conformance.ts") {
-        expect(code.match(/admission\s*:\s*["']conformance["']/g), path).toBeNull();
-      }
-      if (/\bnew Agent\(/.test(code)) {
-        expect(path).toBe("pi-model-adapter.ts");
-        expect(code).toContain("streamFn:");
-      }
-      return sdkImport.test(code) || unguardedPiImport.test(code)
-        || /\bnew\s+OpenAI\b|\.withOptions\(|(?<!#)\bfetch\s*\(/.test(code);
-    });
-  expect(sites).toEqual(["model-client.ts"]);
-  expect(readFileSync(join(src, "model-client.ts"), "utf8").match(/\bnew\s+OpenAI\b/g)).toHaveLength(1);
+  const reviewed: Record<string, string[]> = {
+    "model-client.ts": [
+      "@earendil-works/pi-ai/api/openai-completions.withClient",
+      "openai", "new OpenAI", "undici.getGlobalDispatcher", "fetch", "fetch", "fetch",
+    ],
+    "pi-model-adapter.ts": ["Agent with streamFn"],
+    "python-internal-client.ts": ["fetch"],
+    "server.ts": ["node:http.createServer"],
+    "provider-conformance.ts": ["node:http.request", "node:https.request"],
+  };
+  for (const path of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+    if (!/\.[cm]?[jt]sx?$/.test(path)) continue;
+    const code = readFileSync(join(src, path), "utf8");
+    const reason = path + " changed network access. Route model sends through ModelAdmission in model-client.ts. " +
+      "For other transports, document the guard and add a boundary test before updating the inventory.";
+    if (path !== "provider-conformance.ts") {
+      expect(code.match(/admission\s*:\s*["']conformance["']/g), reason).toBeNull();
+    }
+    expect(networkSites(code), reason).toEqual((reviewed[path] ?? []).sort());
+  }
 });

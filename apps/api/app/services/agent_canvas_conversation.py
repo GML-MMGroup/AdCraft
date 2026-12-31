@@ -1866,8 +1866,24 @@ class AgentConversationService:
             if turn.turn_kind == "command_action":
                 return self._process_command_action(turn_id, turn)
             return self._process_guided_action(turn_id, turn)
-        except PiAgentRuntimeError as error:
-            if error.code == "agent_run_in_progress":
+        except (PiAgentRuntimeError, V2PersistenceError) as error:
+            if error.code == "codex_executor_active":
+                locale = turn.request.get("response_locale")
+                if not locale:
+                    session = self._conversations.get_guidance_session_or_none(turn.workflow_id)
+                    locale = session.response_locale if session else "und"
+                message = (
+                    "项目已切换到 Codex，导演已停止回复。切回模型提供商后，可手动重试这条消息。"
+                    if str(locale).lower().startswith("zh")
+                    else "The director stopped because this project switched to Codex. "
+                    "Switch back to the provider and retry this message."
+                )
+                error = PiAgentRuntimeError(
+                    error.code, message, retryable=True, details=error.details
+                )
+            elif isinstance(error, V2PersistenceError):
+                return self._conversations.fail_turn(turn_id, code=error.code, message=str(error))
+            elif error.code == "agent_run_in_progress":
                 return self._conversations.get_turn(turn_id)
             return self._conversations.fail_turn(
                 turn_id,
@@ -1876,12 +1892,6 @@ class AgentConversationService:
                 retryable=error.retryable,
                 operation_stage="failed",
                 operation_failure=_agent_operation_failure(error, turn),
-            )
-        except V2PersistenceError as error:
-            return self._conversations.fail_turn(
-                turn_id,
-                code=error.code,
-                message=str(error),
             )
         except Exception:
             logger.exception(

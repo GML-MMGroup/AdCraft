@@ -37,7 +37,9 @@ from test_codex_boundary_media import create_node, run
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 
-@pytest.mark.parametrize("kind", ["chat", "text", "script", "prompt", "compiler", "brand"])
+@pytest.mark.parametrize(
+    "kind", ["chat", "text", "script", "prompt", "pinned_prompt", "compiler", "brand"]
+)
 def test_internal_agent_rechecks_each_physical_attempt(settings, monkeypatch, kind):
     observed = []
     paths = []
@@ -57,7 +59,7 @@ def test_internal_agent_rechecks_each_physical_attempt(settings, monkeypatch, ki
         observed.append(client.post(path).status_code)
         for _ in range(2):
             observed.append(client.post(path, headers=headers).status_code)
-        if kind in ("chat", "brand"):
+        if kind in ("chat", "brand", "pinned_prompt"):
             set_executor(client, wf)
         else:
             client.put(
@@ -103,10 +105,15 @@ def test_internal_agent_rechecks_each_physical_attempt(settings, monkeypatch, ki
             gateway = PiVideoParameterIntentGateway(StructuredGenerationRuntime(settings=settings))
             with pytest.raises(CodexExecutorActive):
                 gateway.extract(video_intent(wf), node_id=node)
-        elif kind == "prompt":
+        elif kind in ("prompt", "pinned_prompt"):
             runtime = create_agent_canvas_runtime(settings, bootstrap_model_policy=False)
             try:
                 node = queue_prompt(runtime, wf)
+                if kind == "pinned_prompt":
+                    client.put(
+                        f"/api/v2/workflows/{wf}/nodes/{node}/executor",
+                        json={"executor": "provider"},
+                    ).raise_for_status()
                 with patch.object(PiAgentRuntimeClient, "health"):
                     cycle = runtime.prompt_preparation_worker.run_once()
                 assert cycle.failed == 1 and cycle.retried == 0
@@ -135,6 +142,7 @@ def test_internal_agent_rechecks_each_physical_attempt(settings, monkeypatch, ki
         if kind == "chat":
             assert turn["error_code"] == "codex_executor_active"
             assert turn["status"] == "failed"
+            assert "retry" in turn["error_message"].lower() and turn["retryable"]
         elif kind in ("text", "script"):
             assert turn["status"] == "working", turn
 
@@ -230,7 +238,8 @@ def test_counter_uses_executor_history_not_the_guards_own_label(settings):
         target = f"/api/v2/workflows/{wf}/nodes/{node}/executor"
 
         def record(call_id):
-            with sqlite3.connect(resolve_v2_database_path(settings.media_data_dir)) as db:
+            path = resolve_v2_database_path(settings.media_data_dir)
+            with sqlite3.connect(path, timeout=60) as db:
                 db.execute(
                     "INSERT INTO agent_canvas_outside_calls(call_id, workflow_id, node_id, kind, operation, decision, executor, created_at) VALUES (?, ?, ?, 'image','generate','sent','provider',?)",
                     (call_id, wf, node, datetime.now(timezone.utc).isoformat()),

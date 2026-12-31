@@ -11,14 +11,17 @@ from sqlalchemy.engine import Connection
 
 from app.persistence.agent_canvas_codex_sessions import project_session
 from app.persistence.agent_canvas_codex_tasks import task_query, task_view, transaction
-from app.persistence.agent_canvas_executor_repository import executor_in_transaction
+from app.persistence.agent_canvas_executor_repository import (
+    executor_in_transaction,
+    live_node_choices,
+    provider_node_ids,
+)
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
 from app.persistence.models import (
     AgentCanvasCodexPlanItemRow as Plan,
     AgentCanvasCodexTaskRow as Task,
     AgentCanvasExecutionMemberRow as Member,
     AgentCanvasExecutionRow as Execution,
-    AgentCanvasNodeExecutorRow as Choice,
     AgentCanvasWorkflowRow as Workflow,
     ProjectRow,
 )
@@ -115,11 +118,7 @@ def project_state(
             .where(Workflow.workflow_id == workflow_id)
         ).one()
         executor = executor_in_transaction(conn, workflow_id)
-        overrides = dict(
-            conn.execute(
-                select(Choice.node_id, Choice.executor).where(Choice.workflow_id == workflow_id)
-            ).all()
-        )
+        overrides = live_node_choices(conn, workflow_id)
         newest = (
             select(Task.node_id, func.max(Task.attempt_no).label("attempt"))
             .where(Task.workflow_id == workflow_id)
@@ -148,9 +147,7 @@ def project_state(
         workflow_id=workflow_id,
         project_name=project.name,
         generation_executor=executor,
-        provider_node_ids=tuple(
-            sorted(n.node_id for n in nodes if overrides.get(n.node_id) == "provider")
-        ),
+        provider_node_ids=provider_node_ids(overrides),
         nodes=nodes,
         queued_count=len(queue),
         connection=CodexConnectionV1(

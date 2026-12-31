@@ -7,7 +7,11 @@ import re
 from typing import Literal
 from uuid import uuid4
 
-from app.persistence.agent_canvas_executor_repository import AgentCanvasExecutorRepository
+from app.persistence.agent_canvas_executor_repository import (
+    AgentCanvasExecutorRepository,
+    executor_in_transaction,
+    has_open_codex_task,
+)
 from app.persistence.agent_canvas_outside_call_repository import AgentCanvasOutsideCallRepository
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
@@ -15,6 +19,8 @@ from app.persistence.event_repository import EventRepository
 from app.schemas.agent_canvas_codex import OutsideCallV1
 
 OutsideCallKind = Literal["text", "image", "video", "audio", "analysis"]
+# These operations are outside the scope of a confirmed generation run.
+_REQUIRE_PROJECT_PROVIDER = {"author_role_brief", "remake_vision", "retry_prompt_preparation"}
 _CODEX = "This work is carried out by Codex."
 _UNDECIDED = "Permission to use a model provider could not be verified."
 
@@ -58,6 +64,7 @@ class OutsideCallGuard:
         operation: str,
         kind: OutsideCallKind = "text",
         node_id: str | None = None,
+        node_revision: int | None = None,
         provider: str | None = None,
         model_id: str | None = None,
         preflight: bool = False,
@@ -71,12 +78,23 @@ class OutsideCallGuard:
                 try:
                     executor = self._executors.resolve(workflow_id, node_id)
                     reason = None if executor == "provider" else _CODEX
+                    if (
+                        operation in _REQUIRE_PROJECT_PROVIDER
+                        and executor_in_transaction(connection, workflow_id) == "codex"
+                    ):
+                        reason = _CODEX
                 except V2PersistenceError:
                     executor, reason = "codex", _UNDECIDED
-                if node_id is not None and not self._calls.known_node(
-                    connection, workflow_id, node_id
-                ):
-                    node_id, reason = None, _UNDECIDED
+                if node_id is not None:
+                    revision = self._calls.live_revision(connection, workflow_id, node_id)
+                    if revision is None:
+                        node_id, reason = None, _UNDECIDED
+                    elif operation == "author_role_brief" and (
+                        node_revision != revision
+                        or has_open_codex_task(connection, workflow_id, node_id)
+                    ):
+                        # Returning to providers cannot revive a replaced prompt worker.
+                        reason = "This prompt preparation is no longer current."
                 if require_node and not node_id:
                     reason = _UNDECIDED
                 if preflight and reason is None:

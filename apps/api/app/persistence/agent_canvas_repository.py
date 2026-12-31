@@ -17,7 +17,10 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.persistence.database import V2Database
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks
-from app.persistence.agent_canvas_executor_repository import executor_in_transaction
+from app.persistence.agent_canvas_executor_repository import (
+    RUN_BILLING_REQUIRED,
+    executor_in_transaction,
+)
 from app.persistence.agent_canvas_node_media import pin_initial_media
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
@@ -1743,6 +1746,9 @@ class AgentCanvasWorkflowRepository:
                 if _row_is_deleted(current):
                     return _node_from_row(current)
                 if str(current["status"]) == "ready" and status not in {"ready", "working"}:
+                    return _node_from_row(current)
+                if current["status"] == "working" and error and error.code == RUN_BILLING_REQUIRED:
+                    # The rejected command does not own the active run.
                     return _node_from_row(current)
                 changed = connection.execute(
                     update(AgentCanvasNodeRow)

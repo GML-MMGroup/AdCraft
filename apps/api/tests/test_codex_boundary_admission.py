@@ -25,7 +25,7 @@ def project(media):
     return client, workflow_id, f"/api/v2/workflows/{workflow_id}"
 
 
-def run(client, path, nodes, required, key="run"):
+def run(client, path, nodes, required, key="run", **options):
     return client.post(
         f"{path}/runs",
         headers={"If-Match": client.get(path).headers["etag"], "Idempotency-Key": key},
@@ -34,6 +34,7 @@ def run(client, path, nodes, required, key="run"):
             "node_ids": nodes,
             "source_action": "run",
             **({"require_executor": required} if required else {}),
+            **options,
         },
     )
 
@@ -173,7 +174,7 @@ def test_stale_choice_is_reported_before_model_validation(settings):
         assert outside_calls(client, wf)["calls"] == []
 
 
-def test_omitting_demand_preserves_mixed_runs(media):
+def test_omitting_demand_preserves_confirmed_mixed_runs(media):
     client, wf, path = project(media)
     provider = create_node(client, wf, "image")
     codex = create_node(client, wf, "image")
@@ -181,6 +182,11 @@ def test_omitting_demand_preserves_mixed_runs(media):
     assert response.is_success
     set_executor(client, wf)
     response = run(client, path, [], None)
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "provider_billing_confirmation_required"
+    assert response.json()["detail"]["details"] == {"node_ids": [provider]}
+    assert not media[2] and not client.get(f"{path}/codex/tasks").json()["tasks"]
+    response = run(client, path, [], None, confirm_provider_billing=True)
     assert response.status_code == 202, response.text
     assert set(response.json()["accepted_node_ids"]) == {provider, codex}
     assert media[2] == ["submit"]

@@ -22,7 +22,11 @@ from app.persistence.provider_model_repository import ProviderModelRepository
 from app.schemas.agent_canvas import AgentCanvasWorkflowV2, CanvasNodeV2, ProjectAssetSummaryV2
 from app.schemas.agent_canvas_errors import ActionableFailureV1, CanvasNodeErrorV2
 from app.schemas.agent_canvas_progressive_authoring import StageAuthoringContextV1
-from app.schemas.agent_canvas_prompt_preparation import NodePromptPreparationV1
+from app.schemas.agent_canvas_prompt_preparation import (
+    INTERRUPTED_PREPARATION_CODES,
+    NodePromptPreparationV1,
+    interrupted_prompt_error,
+)
 from app.schemas.agent_canvas_prompt_preparation_dispatch import canonical_context_bytes
 from app.schemas.agent_canvas_prompt_assertion import (
     PromptAssertionEvidenceV1,
@@ -128,6 +132,16 @@ class NodePromptPreparationService:
         started_monotonic = monotonic()
         current = self._workflows.get_node(workflow_id, node_id)
         require_node_runnable(current)
+        preparation = current.prompt_preparation
+        if (
+            preparation.operation_id == operation_id
+            and preparation.error
+            and preparation.error.code in INTERRUPTED_PREPARATION_CODES
+        ):
+            # A stale worker or guided resume cannot stand in for an explicit retry.
+            raise V2PersistenceError(
+                preparation.error.code, preparation.error.message, stage="node_prompt_preparation"
+            )
         if current.prompt_preparation.status == "ready" and is_user_edited_prompt(
             current.prompt_presentation
         ):
@@ -551,7 +565,8 @@ class NodePromptPreparationService:
                 if role_context is not None
                 else None
             )
-            if error_code == "codex_executor_active":
+            interrupted = error_code in INTERRUPTED_PREPARATION_CODES
+            if interrupted:
                 authored_presentation = None
             failed = working.model_copy(
                 update={
@@ -575,7 +590,7 @@ class NodePromptPreparationService:
                         ),
                         attempt_no=(
                             current.prompt_preparation.attempt_no
-                            if error_code == "codex_executor_active"
+                            if interrupted
                             else working.prompt_preparation.attempt_no
                         ),
                         context_snapshot_id=snapshot_digest,
@@ -609,7 +624,9 @@ class NodePromptPreparationService:
                             if failed_recipe is not None
                             else None
                         ),
-                        error=CanvasNodeErrorV2(
+                        error=interrupted_prompt_error(error_code)
+                        if interrupted
+                        else CanvasNodeErrorV2(
                             code=error_code,
                             message="Node prompt preparation failed.",
                             retryable=(

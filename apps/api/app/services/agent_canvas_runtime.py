@@ -78,7 +78,7 @@ from app.services.agent_canvas_codex_task_brief import (
     build_brief,
     codex_resolution,
 )
-from app.services.agent_canvas_codex_dispatch import codex_dependencies
+from app.services.agent_canvas_codex_dispatch import codex_dependencies, codex_prompt
 from app.services.agent_canvas_codex_refresh import codex_parameters
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
@@ -242,18 +242,20 @@ class AgentCanvasRunService:
         for node in requested:
             codex = self._runtime.uses_codex(workflow_id, node.node_id)
             reason = _skip_reason(node, request, codex=codex)
-            if codex and reason is None and not (node.generation_prompt or "").strip():
-                reason = "node_prompt_empty"
             candidates.append((node, codex, reason))
-        if request.require_executor is not None:
-            check_required_executor(
-                request.require_executor,
-                {
-                    node.node_id: "codex" if codex else "provider"
-                    for node, codex, reason in candidates
-                    if reason is None or (not codex and reason == "node_prompt_empty")
-                },
-            )
+        check_required_executor(
+            request.require_executor,
+            {
+                node.node_id: "codex" if codex else "provider"
+                for node, codex, reason in candidates
+                # Automatic commands would otherwise retry while waiting for a paid prompt.
+                if reason is None
+                or (not codex and reason == "node_prompt_empty")
+                or request.source_action == "agent_auto_generate"
+            },
+            project_uses_codex=self._runtime.uses_codex(workflow_id),
+            confirm_provider_billing=request.confirm_provider_billing,
+        )
         for node, codex, reason in candidates:
             if (
                 not codex
@@ -320,6 +322,7 @@ class AgentCanvasRunService:
                 idempotency_key=idempotency_key,
                 request_digest=_fingerprint(request),
                 require_executor=request.require_executor,
+                confirm_provider_billing=request.confirm_provider_billing,
                 member_intents=snapshot_service.prepare_member_intents(
                     workflow,
                     accepted_nodes,
@@ -702,9 +705,8 @@ class DynamicCanvasScheduler:
                             },
                         )
                     continue
-                if not _prompt_preparation_pending(nodes.get(member.node_id)):
-                    candidates.append(member)
-                    continue
+                candidates.append(member)
+                continue
             required_waiting = tuple(
                 dict.fromkeys(_same_wave_dependency_sources(member, members_by_node))
             )
@@ -862,16 +864,9 @@ class DynamicCanvasScheduler:
                         continue
                     try:
                         node = nodes[node_id]
-                        if not (node.generation_prompt or "").strip():
+                        if not codex_prompt(node):
                             raise _run_error(
                                 "node_prompt_empty", "A generation prompt is required."
-                            )
-                        preparation_error = _prompt_preparation_failure(node)
-                        if preparation_error:
-                            raise V2PersistenceError(
-                                preparation_error.code,
-                                preparation_error.message,
-                                stage="agent_canvas_scheduler",
                             )
                         (intent,) = snapshots.prepare_member_intents(workflow, (node,))
                         self._runtime.park_codex_task(
@@ -929,6 +924,7 @@ class DynamicCanvasScheduler:
             locked_workflow=workflow,
         )
         node = CanvasNodeV2.model_validate(intent.frozen_node)
+        node = node.model_copy(update={"generation_prompt": codex_prompt(node)})
         if documents.snapshot:
             node = node.model_copy(
                 update={"prompt_context_snapshot_id": documents.snapshot.snapshot_id}
@@ -980,8 +976,18 @@ class DynamicCanvasScheduler:
                 metadata["parameter_compilation_snapshot_id"] = video.snapshot_id
             prepare = self._media_context_preparer
             if prepare:
+                # Incomplete provider recipe evidence cannot validate a local draft.
+                draft = node
+                if node.prompt_preparation.status != "ready":
+                    draft = node.model_copy(
+                        update={
+                            "prompt_preparation": node.prompt_preparation.waiting_user(
+                                updated_at=node.updated_at
+                            )
+                        }
+                    )
                 compiled, bundle = prepare(
-                    node, world, inputs, manifest.omitted_optional_inputs, codex=True
+                    draft, world, inputs, manifest.omitted_optional_inputs, codex=True
                 )
             if compiled:
                 metadata["compiled_provider_prompt"] = compiled.model_dump(mode="json")
@@ -1008,7 +1014,12 @@ class DynamicCanvasScheduler:
         )
         if member.state in {"queued", "waiting"}:
             self._assert_current_dependency_fence(
-                member.workflow_id, member.execution_id, member.node_id, context, workflow=workflow
+                member.workflow_id,
+                member.execution_id,
+                member.node_id,
+                context,
+                workflow=workflow,
+                codex=True,
             )
         brief = build_brief(connection, context)
         freeze_assignment(
@@ -1770,6 +1781,7 @@ class DynamicCanvasScheduler:
         context: NodeExecutionContext,
         *,
         workflow: AgentCanvasWorkflowV2 | None = None,
+        codex: bool = False,
     ) -> None:
         """Validate immutable admission inputs against the latest workflow.
 
@@ -1791,7 +1803,8 @@ class DynamicCanvasScheduler:
         if current_node is None:
             reasons.append("target_node_missing")
         elif (
-            current_node.prompt_preparation.status != "ready"
+            not codex
+            and current_node.prompt_preparation.status != "ready"
             and (
                 current_node.prompt_preparation.operation_id is not None
                 or current_node.generation_prompt is None
@@ -1886,10 +1899,14 @@ class DynamicCanvasScheduler:
                         ):
                             reasons.append("source_asset_version_changed")
 
-        if current_node is not None and (
-            current_node.prompt_preparation.role_variant
-            or current_node.prompt_preparation.recipe_id
-            or current_node.metadata.get("prompt_recipe_id")
+        if (
+            not codex
+            and current_node is not None
+            and (
+                current_node.prompt_preparation.role_variant
+                or current_node.prompt_preparation.recipe_id
+                or current_node.metadata.get("prompt_recipe_id")
+            )
         ):
             evidence = current_node.prompt_preparation.assertion_evidence
             if evidence is None:
@@ -2588,6 +2605,8 @@ def _skip_reason(
         and not (codex and request.scope == "selected_nodes")
     ):
         return "failed_node_retry_required"
+    if codex:
+        return None if codex_prompt(node) else "node_prompt_empty"
     if (
         node.prompt_preparation.status == "waiting_user"
         and not (node.generation_prompt or "").strip()
@@ -2832,10 +2851,12 @@ def _parameter_snapshot_prompt_authority(
 
 
 def _fingerprint(request: CanvasRunRequestV2) -> str:
-    # Preserve replay identities accepted before Node-scoped admission existed.
+    # Preserve the replay identities of older requests that omitted these fields.
     exclude = {"expected_node_revisions"} if not request.expected_node_revisions else set()
     if request.require_executor is None:
         exclude.add("require_executor")
+    if not request.confirm_provider_billing:
+        exclude.add("confirm_provider_billing")
     return hashlib.sha256(request.model_dump_json(exclude=exclude).encode()).hexdigest()
 
 

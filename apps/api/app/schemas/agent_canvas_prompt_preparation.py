@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.agent_canvas_errors import CanvasNodeErrorV2
+from app.schemas.agent_canvas_errors import ActionableFailureV1, CanvasNodeErrorV2
 from app.schemas.agent_canvas_prompt_assertion import (
     PromptAssertionEvidenceV1,
     PromptAssertionSourceSnapshotV1,
@@ -19,12 +19,35 @@ from app.schemas.agent_canvas_role_prompt_preparation import RolePromptCompactio
 from app.schemas.agent_canvas_requirements import CharacterAuthoringPhaseV1
 
 __all__ = (
+    "INTERRUPTED_PREPARATION_CODES",
+    "interrupted_prompt_error",
     "NodePromptPreparationV1",
     "PromptAssertionEvidenceV1",
     "PromptAssertionSourceSnapshotV1",
     "ProviderPromptAssertionEvidenceV1",
     "prompt_assertion_evidence_digest",
 )
+
+
+INTERRUPTED_PREPARATION_CODES = frozenset(
+    {"codex_executor_active", "provider_billing_confirmation_required"}
+)
+
+
+def interrupted_prompt_error(code: str) -> CanvasNodeErrorV2:
+    reason = (
+        "This project uses Codex and provider charges were not confirmed."
+        if code == "provider_billing_confirmation_required"
+        else "Prompt preparation stopped because Codex took over."
+    )
+    return CanvasNodeErrorV2(
+        code=code,
+        message=f"{reason} Switch back to the provider to retry prompt preparation.",
+        retryable=True,
+        actionable_failure=ActionableFailureV1(
+            failure_class="external", retry_scope="prompt_preparation", user_action="retry"
+        ),
+    )
 
 
 class NodePromptPreparationV1(BaseModel):

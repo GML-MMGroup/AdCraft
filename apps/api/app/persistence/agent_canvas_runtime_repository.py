@@ -22,6 +22,9 @@ from app.persistence.agent_canvas_executor_repository import (
     executor_in_transaction,
 )
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks, open_task
+from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
+    AgentCanvasPromptPreparationDispatchRepository,
+)
 from app.persistence.agent_canvas_generation_capacity import (
     dispatches_to_codex,
     has_generation_capacity,
@@ -82,7 +85,7 @@ class AgentCanvasRuntimeRepository:
     def event_cursor(self, workflow_id: str) -> int:
         return self._events.max_seq(workflow_id)
 
-    def uses_codex(self, workflow_id: str, node_id: str) -> bool:
+    def uses_codex(self, workflow_id: str, node_id: str | None = None) -> bool:
         with self._database.engine.connect() as connection:
             return executor_in_transaction(connection, workflow_id, node_id) == "codex"
 
@@ -1324,6 +1327,9 @@ class AgentCanvasRuntimeRepository:
                 if member_id is None:
                     return
                 brief = build_brief(connection)
+                AgentCanvasPromptPreparationDispatchRepository(
+                    self._database, self._events
+                ).interrupt_for_codex(connection, execution.workflow_id, lease.node_id, now)
                 task_id = open_task(
                     connection,
                     self._events,
@@ -2039,7 +2045,12 @@ class AgentCanvasRuntimeRepository:
             intent.node_id: executor_in_transaction(connection, command.workflow_id, intent.node_id)
             for intent in command.member_intents
         }
-        check_required_executor(command.require_executor, executors)
+        check_required_executor(
+            command.require_executor,
+            executors,
+            project_uses_codex=executor_in_transaction(connection, command.workflow_id) == "codex",
+            confirm_provider_billing=command.confirm_provider_billing,
+        )
         for intent in command.member_intents:
             node_revision = connection.execute(
                 select(AgentCanvasNodeRow.revision).where(

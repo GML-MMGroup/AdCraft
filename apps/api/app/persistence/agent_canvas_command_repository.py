@@ -12,6 +12,10 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.persistence.agent_canvas_executor_repository import (
+    RUN_BILLING_MESSAGE,
+    RUN_BILLING_REQUIRED,
+)
 from app.persistence.agent_canvas_node_revision_write import node_revision_values
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
@@ -1131,6 +1135,21 @@ class AgentCanvasCommandRepository:
                 "run_queue_errors": run_errors,
             }
         )
+        if RUN_BILLING_REQUIRED in run_errors:
+            updated = updated.model_copy(
+                update={
+                    "error_code": RUN_BILLING_REQUIRED,
+                    "error_message": RUN_BILLING_MESSAGE,
+                    "operation_results": tuple(
+                        item.model_copy(
+                            update={"status": "failed", "error_code": RUN_BILLING_REQUIRED}
+                        )
+                        if item.status == "queued"
+                        else item
+                        for item in updated.operation_results
+                    ),
+                }
+            )
         try:
             with self._database.engine.begin() as connection:
                 changed = connection.execute(
@@ -1142,6 +1161,25 @@ class AgentCanvasCommandRepository:
                     raise _error(
                         "agent_action_receipt_not_found",
                         "Agent action receipt was not found.",
+                    )
+                if updated.error_code == RUN_BILLING_REQUIRED:
+                    # The timeline was published before admission, when the run looked queued.
+                    entry = AgentCanvasChatEntryRow
+                    connection.execute(
+                        update(entry)
+                        .where(
+                            entry.workflow_id == updated.workflow_id,
+                            entry.entry_type == "action_receipt",
+                            func.json_extract(entry.metadata_json, "$.action_receipt.receipt_id")
+                            == updated.receipt_id,
+                        )
+                        .values(
+                            metadata_json=func.json_set(
+                                entry.metadata_json,
+                                "$.action_receipt",
+                                func.json(updated.model_dump_json()),
+                            )
+                        )
                     )
         except V2PersistenceError:
             raise

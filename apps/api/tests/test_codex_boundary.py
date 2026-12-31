@@ -225,7 +225,10 @@ def test_director_preflight_and_reusable_key(settings, recorder):
         assert client.get("/api/v2/workflows/unknown/outside-calls").status_code == 404
 
 
-def test_change_during_turn_stops_the_second_dispatch(settings, recorder, monkeypatch):
+@pytest.mark.parametrize("locale, retry_text", [("en-US", "retry"), ("zh-CN", "重试")])
+def test_change_during_turn_stops_the_second_dispatch(
+    settings, recorder, monkeypatch, locale, retry_text
+):
     with TestClient(create_app(settings)) as client:
         wf = new_project(client)
         base = f"/api/v2/workflows/{wf}"
@@ -238,11 +241,21 @@ def test_change_during_turn_stops_the_second_dispatch(settings, recorder, monkey
 
         with monkeypatch.context() as context:
             context.setattr(PiAgentRuntimeClient, "run", switch)
-            accepted = message(client, wf)
+            accepted = client.post(
+                f"{base}/chat/messages",
+                json={"text": "private prompt", "response_locale": locale},
+                headers={"Idempotency-Key": "same-key"},
+            )
         assert accepted.status_code == 202, accepted.text
         url = f"{base}/chat/turns/{accepted.json()['turn_id']}"
         turn = client.get(url).json()
         assert turn["status"] == "failed" and turn["error_code"] == "codex_executor_active", turn
+        assert (
+            turn["retryable"]
+            and turn["operation_failure"]["actionable_failure"]["retry_scope"] == "turn"
+        )
+        assert turn["operation_failure"]["message"] == turn["error_message"]
+        assert "Codex" in turn["error_message"] and retry_text in turn["error_message"].lower()
         assert recorder == ["decide_turn_intent"]
         report = outside_calls(client, wf)
         assert [(c["operation"], c["decision"]) for c in report["calls"]] == [
@@ -259,6 +272,9 @@ def test_change_during_turn_stops_the_second_dispatch(settings, recorder, monkey
         }
         assert client.post(f"{url}/retry", **retry_args).status_code == 409
         set_executor(client, wf, "provider")
+        _recover_agent_canvas_chat_turns(settings)
+        assert client.get(url).json()["status"] == "failed"
+        assert recorder == ["decide_turn_intent"]
         retry = client.post(f"{url}/retry", **retry_args)
         assert retry.status_code == 202, retry.text
         retried = client.get(f"{base}/chat/turns/{retry.json()['turn_id']}")
@@ -540,7 +556,7 @@ def test_parameter_intent_has_node_scope_and_guards_the_pi_send(settings, record
         assert outside_calls(client, wf)["calls"] == calls
 
 
-def queue_prompt(runtime, wf):
+def queue_prompt(runtime, wf, *, summary="private direction", prompt=None):
     from app.schemas.agent_canvas import CanvasNodeV2
     from app.schemas.agent_canvas_progressive_authoring import StageAuthoringContextV1
 
@@ -552,7 +568,8 @@ def queue_prompt(runtime, wf):
         creative_role="general_image",
         title="Product",
         status="draft",
-        summary_prompt="private direction",
+        summary_prompt=summary,
+        generation_prompt=prompt,
         position={"x": 0, "y": 0},
         revision=1,
         created_at=now,

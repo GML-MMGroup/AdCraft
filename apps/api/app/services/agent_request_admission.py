@@ -53,6 +53,7 @@ def check_agent_request(database: V2Database, run: AgentRunRecord, *, preflight:
         operation=run.operation,
         kind="analysis" if run.operation in _REMAKE else "text",
         node_id=node_id if isinstance(node_id, str) else None,
+        node_revision=scope.get("node_revision") if isinstance(scope, dict) else None,
         require_node=run.operation in _NODE_OPERATIONS,
         provider=provider,
         model_id=model,

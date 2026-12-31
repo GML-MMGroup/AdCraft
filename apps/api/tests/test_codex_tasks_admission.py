@@ -50,7 +50,7 @@ def test_admission_only_opens_ready_codex_nodes_when_joining_provider_work(canva
         patch.object(BackgroundTasks, "add_task") as deferred,
         patch.object(AgentCanvasRunPreflight, "validate"),
     ):
-        execution = canvas.run(provider)["execution_id"]
+        execution = canvas.run(provider, confirm_provider_billing=True)["execution_id"]
         deferred.assert_called_once()
         assert canvas.run(first, following)["execution_id"] == execution
         (task,) = canvas.tasks()

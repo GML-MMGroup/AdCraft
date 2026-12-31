@@ -181,7 +181,10 @@ def test_brand_director_rejects_before_admission_then_accepts_same_request(setti
         assert outside_calls(client, workflow_id)["sent_count"] == 1
 
 
-def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monkeypatch, tmp_path):
+@pytest.mark.parametrize("retained_pin", [False, True])
+def test_remake_rechecks_at_both_senders_after_local_preparation(
+    settings, monkeypatch, tmp_path, retained_pin
+):
     sent = []
 
     switch_at_agent = False
@@ -284,6 +287,12 @@ def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monke
         assert bound.status_code == 201, bound.text
         script_path = f"{path}/remake-script"
         vision_path = f"{path}/nodes/{node}/remake"
+        if retained_pin:
+            set_executor(client, workflow_id, "provider")
+            client.put(
+                f"{path}/nodes/{node}/executor", json={"executor": "provider"}
+            ).raise_for_status()
+            set_executor(client, workflow_id)
         denied(client.post(script_path, json=script))
         denied(client.post(vision_path, json={}))
         assert outside_calls(client, workflow_id)["refused_count"] == 2
@@ -318,7 +327,10 @@ def test_remake_rechecks_at_both_senders_after_local_preparation(settings, monke
 
         changed = client.put(
             f"{path}/nodes/{node}/executor",
-            json={"executor": "inherit", "confirm_provider_billing": True},
+            json={
+                "executor": "provider" if retained_pin else "inherit",
+                "confirm_provider_billing": True,
+            },
         )
         assert changed.status_code == 200
         monkeypatch.setattr(remake_script, "_read_clip", lambda *args: (0, 5, "16:9", "clip"))

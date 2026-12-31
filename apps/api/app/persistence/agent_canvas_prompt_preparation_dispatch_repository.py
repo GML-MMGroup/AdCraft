@@ -19,6 +19,11 @@ from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 
+from app.persistence.agent_canvas_executor_repository import (
+    RUN_BILLING_REQUIRED,
+    executor_in_transaction,
+    has_open_codex_task,
+)
 from app.persistence.agent_canvas_node_revision_write import node_revision_values
 from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
@@ -37,7 +42,11 @@ from app.persistence.models import (
 )
 from app.schemas.agent_canvas import CanvasNodeV2
 from app.schemas.agent_canvas_errors import ActionableFailureV1, CanvasNodeErrorV2
-from app.schemas.agent_canvas_prompt_preparation import NodePromptPreparationV1
+from app.schemas.agent_canvas_prompt_preparation import (
+    INTERRUPTED_PREPARATION_CODES,
+    NodePromptPreparationV1,
+    interrupted_prompt_error,
+)
 from app.schemas.agent_canvas_prompt_preparation_dispatch import (
     PromptPreparationDispatchV1,
     detached_context_payload,
@@ -681,6 +690,80 @@ class AgentCanvasPromptPreparationDispatchRepository:
             raise _persistence_error() from error
         return tuple(_dispatch_from_row(row) for row in rows)
 
+    def interrupt_for_codex(
+        self, connection: Connection, workflow_id: str, node_id: str, now: datetime
+    ) -> None:
+        """Retire the replaced work in the same write as its Codex assignment."""
+        outbox = AgentCanvasPromptPreparationOutboxRow
+        pending = (
+            connection.execute(
+                select(outbox).where(
+                    outbox.workflow_id == workflow_id,
+                    outbox.node_id == node_id,
+                    outbox.status.in_(("queued", "leased")),
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in pending:
+            error = interrupted_prompt_error("codex_executor_active")
+            self._fail_pending(
+                connection, row, error_code=error.code, error_message=error.message, now=now
+            )
+
+    def _fail_pending(
+        self,
+        connection: Connection,
+        row: Mapping[str, Any],
+        *,
+        error_code: str,
+        error_message: str,
+        now: datetime,
+    ) -> PromptPreparationDispatchV1:
+        outbox = AgentCanvasPromptPreparationOutboxRow
+        exhausted = error_code == "prompt_preparation_retry_exhausted"
+        values = {
+            "status": "failed",
+            "lease_owner": None,
+            "lease_expires_at": None,
+            "last_error_code": error_code,
+            "last_error_message": error_message,
+            "updated_at": _iso(now),
+            "terminal_at": _iso(now),
+        }
+        if row["status"] == "leased" and not exhausted:
+            values["attempt_count"] = max(0, int(row["attempt_count"]) - 1)
+        changed = connection.execute(
+            update(outbox)
+            .where(
+                outbox.dispatch_id == row["dispatch_id"],
+                outbox.status == row["status"],
+                outbox.lease_generation == row["lease_generation"],
+            )
+            .values(**values)
+        )
+        if changed.rowcount != 1:
+            raise _stale_dispatch()
+        failed = {**row, **values}
+        projected = self._project_dispatch_state_in_transaction(
+            connection, failed, error_code=error_code, error_message=error_message, now=now
+        )
+        dispatch = _dispatch_from_row(failed)
+        transition = "retry-exhausted" if exhausted else f"{error_code}:{dispatch.lease_generation}"
+        self._append_event(
+            connection,
+            dispatch,
+            event_type=(
+                "node_prompt_preparation_dispatch_reconciled"
+                if projected
+                else "node_prompt_preparation_failed"
+            ),
+            transition_key=f"prompt-dispatch:{dispatch.dispatch_id}:{transition}",
+            created_at=now,
+        )
+        return dispatch
+
     def claim_due(
         self,
         *,
@@ -713,109 +796,49 @@ class AgentCanvasPromptPreparationDispatchRepository:
                             AgentCanvasPromptPreparationOutboxRow.lease_expires_at <= now_value,
                         ),
                     )
-                    due = and_(
-                        due,
-                        provider_workflow(AgentCanvasPromptPreparationOutboxRow.workflow_id),
-                        provider_workflow(
-                            AgentCanvasPromptPreparationOutboxRow.workflow_id,
-                            AgentCanvasPromptPreparationOutboxRow.node_id,
-                        ),
+                    outbox = AgentCanvasPromptPreparationOutboxRow
+                    project_provider = provider_workflow(outbox.workflow_id)
+                    pending = (
+                        select(outbox)
+                        .where(due, provider_workflow(outbox.workflow_id, outbox.node_id))
+                        .order_by(outbox.available_at, outbox.created_at, outbox.dispatch_id)
                     )
-                    # Select runnable and exhausted rows independently.  An
-                    # exhausted row is still terminalized in this transaction,
-                    # but it must not consume the bounded claim capacity for a
-                    # later runnable row.
-                    runnable_rows = list(
+                    runnable = and_(project_provider, outbox.attempt_count < outbox.max_attempts)
+                    # A stopped pin or exhausted job must not consume a runnable slot.
+                    stopped = (
                         connection.execute(
-                            select(AgentCanvasPromptPreparationOutboxRow)
-                            .where(
-                                due,
-                                AgentCanvasPromptPreparationOutboxRow.attempt_count
-                                < AgentCanvasPromptPreparationOutboxRow.max_attempts,
-                            )
-                            .order_by(
-                                AgentCanvasPromptPreparationOutboxRow.available_at.asc(),
-                                AgentCanvasPromptPreparationOutboxRow.created_at.asc(),
-                                AgentCanvasPromptPreparationOutboxRow.dispatch_id.asc(),
-                            )
-                            .limit(max(batch_limit * 8, 64))
-                        ).mappings()
-                    )
-                    exhausted_rows = list(
-                        connection.execute(
-                            select(AgentCanvasPromptPreparationOutboxRow)
-                            .where(
-                                due,
-                                AgentCanvasPromptPreparationOutboxRow.attempt_count
-                                >= AgentCanvasPromptPreparationOutboxRow.max_attempts,
-                            )
-                            .order_by(
-                                AgentCanvasPromptPreparationOutboxRow.available_at.asc(),
-                                AgentCanvasPromptPreparationOutboxRow.created_at.asc(),
-                                AgentCanvasPromptPreparationOutboxRow.dispatch_id.asc(),
-                            )
+                            pending.add_columns(project_provider.label("project_provider"))
+                            .where(~runnable)
                             .limit(batch_limit)
-                        ).mappings()
+                        )
+                        .mappings()
+                        .all()
                     )
-                    rows = [*exhausted_rows, *runnable_rows]
+                    for row in stopped:
+                        if row["project_provider"]:
+                            code = "prompt_preparation_retry_exhausted"
+                            message = "Prompt preparation retry budget was exhausted."
+                        else:
+                            code = RUN_BILLING_REQUIRED
+                            message = interrupted_prompt_error(code).message
+                        terminalized.append(
+                            self._fail_pending(
+                                connection,
+                                row,
+                                error_code=code,
+                                error_message=message,
+                                now=timestamp,
+                            )
+                        )
+                    rows = (
+                        connection.execute(pending.where(runnable).limit(max(batch_limit * 8, 64)))
+                        .mappings()
+                        .all()
+                    )
                     claimed: list[PromptPreparationDispatchV1] = []
-                    leased_row = aliased(AgentCanvasPromptPreparationOutboxRow)
+                    leased_row = aliased(outbox)
                     for row in rows:
                         current_attempt = int(row["attempt_count"])
-                        if current_attempt >= int(row["max_attempts"]):
-                            failed_at = _iso(timestamp)
-                            changed = connection.execute(
-                                update(AgentCanvasPromptPreparationOutboxRow)
-                                .where(
-                                    AgentCanvasPromptPreparationOutboxRow.dispatch_id
-                                    == row["dispatch_id"],
-                                    AgentCanvasPromptPreparationOutboxRow.status == row["status"],
-                                    AgentCanvasPromptPreparationOutboxRow.lease_generation
-                                    == row["lease_generation"],
-                                )
-                                .values(
-                                    status="failed",
-                                    lease_owner=None,
-                                    lease_expires_at=None,
-                                    last_error_code="prompt_preparation_retry_exhausted",
-                                    last_error_message="Prompt preparation retry budget was exhausted.",
-                                    updated_at=failed_at,
-                                    terminal_at=failed_at,
-                                )
-                            )
-                            if changed.rowcount == 1:
-                                failed_row = {
-                                    **row,
-                                    "status": "failed",
-                                    "lease_owner": None,
-                                    "lease_expires_at": None,
-                                    "last_error_code": "prompt_preparation_retry_exhausted",
-                                    "last_error_message": "Prompt preparation retry budget was exhausted.",
-                                    "updated_at": failed_at,
-                                    "terminal_at": failed_at,
-                                }
-                                projected = self._project_terminal_failure_in_transaction(
-                                    connection,
-                                    failed_row,
-                                    error_code="prompt_preparation_retry_exhausted",
-                                    error_message="Prompt preparation retry budget was exhausted.",
-                                    now=timestamp,
-                                )
-                                self._append_event(
-                                    connection,
-                                    _dispatch_from_row(failed_row),
-                                    event_type=(
-                                        "node_prompt_preparation_dispatch_reconciled"
-                                        if projected
-                                        else "node_prompt_preparation_failed"
-                                    ),
-                                    transition_key=(
-                                        f"prompt-dispatch:{row['dispatch_id']}:retry-exhausted"
-                                    ),
-                                    created_at=timestamp,
-                                )
-                                terminalized.append(_dispatch_from_row(failed_row))
-                            continue
                         leased_conflict = connection.execute(
                             select(
                                 exists(
@@ -1340,6 +1363,13 @@ class AgentCanvasPromptPreparationDispatchRepository:
                     .where(
                         AgentCanvasPromptPreparationOutboxRow.dispatch_id == dispatch_id,
                         AgentCanvasPromptPreparationOutboxRow.status == "failed",
+                        # A late timeout must not revive work replaced by a Codex task.
+                        or_(
+                            AgentCanvasPromptPreparationOutboxRow.last_error_code.is_(None),
+                            AgentCanvasPromptPreparationOutboxRow.last_error_code.not_in(
+                                INTERRUPTED_PREPARATION_CODES
+                            ),
+                        ),
                     )
                     .values(**values)
                 )
@@ -1372,13 +1402,12 @@ class AgentCanvasPromptPreparationDispatchRepository:
         operation_id: str | None = None,
         context_digest: str | None = None,
         source_snapshot: Mapping[str, object] | None = None,
+        interrupted_only: bool = False,
     ) -> PromptPreparationDispatchV1:
-        """Reopen one exhausted transient dispatch after an explicit recovery.
+        """Reopen one interrupted or exhausted dispatch after an explicit recovery.
 
-        The normal worker retry budget remains strict.  This separate recovery
-        seam is used only after a user-visible post-commit failure, and resets
-        the per-recovery attempt counter while preserving the dispatch identity
-        and current-node snapshot fence.
+        Explicit recovery preserves the current operation and inputs. Only
+        exhausted transient failures receive a fresh worker retry budget.
         """
 
         timestamp = _utc(now)
@@ -1390,6 +1419,7 @@ class AgentCanvasPromptPreparationDispatchRepository:
             )
         try:
             with self._database.engine.begin() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
                 row = _select_one(connection, dispatch_id)
                 if row is None:
                     raise _not_found()
@@ -1407,6 +1437,12 @@ class AgentCanvasPromptPreparationDispatchRepository:
                         context_digest=context_digest,
                         source_snapshot=source_snapshot,
                     )
+                if interrupted_only:
+                    _require_interrupted_retry(connection, row)
+                    if not self._project_dispatch_state_in_transaction(
+                        connection, row, now=timestamp
+                    ):
+                        raise _stale_dispatch()
                 if row["status"] == "queued":
                     return _dispatch_from_row(row)
                 if row["status"] != "failed":
@@ -1414,7 +1450,7 @@ class AgentCanvasPromptPreparationDispatchRepository:
                         "prompt_preparation_dispatch_state_conflict",
                         "Only a failed prompt-preparation dispatch can be recovered.",
                     )
-                if str(row["last_error_code"] or "") not in {
+                if not interrupted_only and str(row["last_error_code"] or "") not in {
                     "agent_runtime_unavailable",
                     "agent_provider_transport_failed",
                     "agent_provider_timeout",
@@ -1426,7 +1462,8 @@ class AgentCanvasPromptPreparationDispatchRepository:
                     )
                 values = {
                     "status": "queued",
-                    "attempt_count": 0,
+                    "attempt_count": row["attempt_count"] if interrupted_only else 0,
+                    "lease_generation": int(row["lease_generation"]) + int(interrupted_only),
                     "runtime_wait_started_at": None,
                     "runtime_wait_count": 0,
                     "available_at": _iso(available),
@@ -1529,7 +1566,7 @@ class AgentCanvasPromptPreparationDispatchRepository:
             "updated_at": _iso(timestamp),
             "terminal_at": _iso(timestamp),
         }
-        if error_code == "codex_executor_active" and row["status"] == "leased":
+        if error_code in INTERRUPTED_PREPARATION_CODES and row["status"] == "leased":
             values["attempt_count"] = max(0, int(row["attempt_count"]) - 1)
         changed = connection.execute(
             update(AgentCanvasPromptPreparationOutboxRow)
@@ -1951,6 +1988,8 @@ class AgentCanvasPromptPreparationDispatchRepository:
                         runtime_wait_count=int(row["runtime_wait_count"]) + 1,
                         attempt_count=max(0, int(row["attempt_count"]) - 1),
                     )
+                elif status == "failed" and error_code in INTERRUPTED_PREPARATION_CODES:
+                    values["attempt_count"] = max(0, int(row["attempt_count"]) - 1)
                 changed = connection.execute(
                     update(AgentCanvasPromptPreparationOutboxRow)
                     .where(
@@ -1967,7 +2006,7 @@ class AgentCanvasPromptPreparationDispatchRepository:
                 dispatch = _dispatch_from_row(updated)
                 projected = False
                 if status == "failed":
-                    projected = self._project_terminal_failure_in_transaction(
+                    projected = self._project_dispatch_state_in_transaction(
                         connection,
                         updated,
                         error_code=error_code or "prompt_preparation_failed",
@@ -2048,16 +2087,16 @@ class AgentCanvasPromptPreparationDispatchRepository:
             created_at=created_at,
         )
 
-    def _project_terminal_failure_in_transaction(
+    def _project_dispatch_state_in_transaction(
         self,
         connection: Connection,
         dispatch_row: Mapping[str, Any],
         *,
-        error_code: str,
-        error_message: str,
+        error_code: str | None = None,
+        error_message: str = "",
         now: datetime,
     ) -> bool:
-        """Project a dispatch terminal failure onto its managed Node atomically."""
+        """Publish the failure or explicit retry with the dispatch in one write."""
 
         node_row = (
             connection.execute(
@@ -2088,15 +2127,27 @@ class AgentCanvasPromptPreparationDispatchRepository:
         if preparation.operation_id != str(dispatch_row["operation_id"]):
             # A newer operation owns the Node.  Never overwrite its projection.
             return False
-        if preparation.status in {"failed", "ready", "superseded", "not_applicable"}:
-            return False
-        if preparation.status not in {"queued", "working"}:
-            return False
         timestamp = _iso(_utc(now))
-        failed_preparation = preparation.model_copy(
-            update={
-                "status": "failed",
-                "error": CanvasNodeErrorV2(
+        if error_code is None:
+            if (
+                preparation.status != "failed"
+                or not preparation.error
+                or preparation.error.code not in INTERRUPTED_PREPARATION_CODES
+            ):
+                return False
+            successor = preparation.model_copy(
+                update={"status": "queued", "attempt_stage": None, "error": None, "updated_at": now}
+            )
+        else:
+            if preparation.status not in {"queued", "working"}:
+                return False
+            attempt = preparation.attempt_no
+            if error_code in INTERRUPTED_PREPARATION_CODES:
+                failure = interrupted_prompt_error(error_code)
+                if preparation.status == "working":
+                    attempt = max(0, attempt - 1)
+            else:
+                failure = CanvasNodeErrorV2(
                     code=error_code,
                     message=_bounded(error_message, 1_024) or "Prompt preparation failed.",
                     retryable=False,
@@ -2105,11 +2156,16 @@ class AgentCanvasPromptPreparationDispatchRepository:
                         retry_scope="none",
                         user_action="revise",
                     ),
-                ),
-                "attempt_stage": "failed",
-                "updated_at": _utc(now),
-            }
-        )
+                )
+            successor = preparation.model_copy(
+                update={
+                    "status": "failed",
+                    "attempt_no": attempt,
+                    "error": failure,
+                    "attempt_stage": "failed",
+                    "updated_at": _utc(now),
+                }
+            )
         changed = connection.execute(
             update(AgentCanvasNodeRow)
             .where(
@@ -2121,7 +2177,7 @@ class AgentCanvasPromptPreparationDispatchRepository:
                 **node_revision_values(
                     node_row,
                     {
-                        "prompt_preparation_json": failed_preparation.model_dump_json(),
+                        "prompt_preparation_json": successor.model_dump_json(),
                         "revision": int(node_row["revision"]) + 1,
                         "updated_at": timestamp,
                     },
@@ -2151,6 +2207,9 @@ class AgentCanvasPromptPreparationDispatchRepository:
         )
         if workflow_changed.rowcount != 1:
             raise _stale_dispatch()
+        if error_code is None:
+            # The outbox emits the queued event for an explicit retry.
+            return True
         self._events.append_in_transaction(
             connection,
             V2EventInsert(
@@ -2159,7 +2218,7 @@ class AgentCanvasPromptPreparationDispatchRepository:
                 event_type="node_prompt_preparation_failed",
                 transition_key=(
                     f"prompt-node:{dispatch_row['node_id']}:{dispatch_row['operation_id']}:"
-                    f"failed:{failed_preparation.attempt_no}"
+                    f"failed:{successor.attempt_no}:revision:{node_row['revision']}"
                 ),
                 created_at=timestamp,
                 payload={
@@ -2177,6 +2236,19 @@ class AgentCanvasPromptPreparationDispatchRepository:
 # Short aliases used by callers and tests; they intentionally share one class.
 PromptPreparationDispatchRepository = AgentCanvasPromptPreparationDispatchRepository
 AgentCanvasPromptPreparationOutboxRepository = AgentCanvasPromptPreparationDispatchRepository
+
+
+def _require_interrupted_retry(connection: Connection, row: Mapping[str, Any]) -> None:
+    workflow_id, node_id = row["workflow_id"], row["node_id"]
+    if (
+        executor_in_transaction(connection, workflow_id) != "provider"
+        or executor_in_transaction(connection, workflow_id, node_id) != "provider"
+    ):
+        raise _error("codex_executor_active", "Switch back to the provider to retry this prompt.")
+    if has_open_codex_task(connection, workflow_id, node_id):
+        raise _error("node_already_working", "The node still has an open Codex task.")
+    if row["status"] != "failed" or row["last_error_code"] not in INTERRUPTED_PREPARATION_CODES:
+        raise _error("prompt_preparation_revision_conflict", "This prompt is no longer paused.")
 
 
 def _is_applicable_node(node: CanvasNodeV2) -> bool:

@@ -9,19 +9,31 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
+    AgentCanvasCodexTaskRow,
     AgentCanvasExecutionSettingsRow,
     AgentCanvasNodeExecutorRow,
     AgentCanvasNodeRow,
     WorkflowEventRow,
 )
-from app.schemas.agent_canvas_codex import NodeExecutorChoiceV1, NodeExecutorV1
+from app.schemas.agent_canvas_codex import (
+    CODEX_OPEN_TASK_STATUSES,
+    NodeExecutorChoiceV1,
+    NodeExecutorV1,
+)
 from app.schemas.agent_canvas_execution_settings import GenerationExecutorV1
 from app.schemas.v2_persistence import V2EventInsert
+
+
+RUN_BILLING_REQUIRED = "provider_billing_confirmation_required"
+RUN_BILLING_MESSAGE = (
+    "This project uses Codex. Confirm provider charges before running these nodes."
+)
 
 
 def executor_in_transaction(
@@ -47,12 +59,15 @@ def executor_in_transaction(
 
 
 def check_required_executor(
-    required: GenerationExecutorV1 | None, executors: Mapping[str, GenerationExecutorV1]
+    required: GenerationExecutorV1 | None,
+    executors: Mapping[str, GenerationExecutorV1],
+    *,
+    project_uses_codex: bool,
+    confirm_provider_billing: bool,
 ) -> None:
-    if required is None:
-        return
-    mismatched = [node_id for node_id, executor in executors.items() if executor != required]
-    if mismatched:
+    if required is not None and (
+        mismatched := [node_id for node_id, executor in executors.items() if executor != required]
+    ):
         raise V2PersistenceError(
             "node_executor_changed",
             "The selected nodes no longer match the requested executor.",
@@ -63,6 +78,52 @@ def check_required_executor(
                 "executor": executors[mismatched[0]],
             },
         )
+    if project_uses_codex and not confirm_provider_billing:
+        paid = provider_node_ids(executors)
+        if paid:
+            raise V2PersistenceError(
+                RUN_BILLING_REQUIRED,
+                RUN_BILLING_MESSAGE,
+                stage="agent_canvas_executor",
+                details={"node_ids": list(paid)},
+            )
+
+
+def has_open_codex_task(connection: Connection, workflow_id: str, node_id: str) -> bool:
+    task = AgentCanvasCodexTaskRow
+    return (
+        connection.scalar(
+            select(task.task_id).where(
+                task.workflow_id == workflow_id,
+                task.node_id == node_id,
+                task.status.in_(CODEX_OPEN_TASK_STATUSES),
+            )
+        )
+        is not None
+    )
+
+
+def live_node() -> ColumnElement[bool]:
+    # Undo restores the node and its saved choice together.
+    return func.json_type(AgentCanvasNodeRow.metadata_json, "$._deleted_at").is_distinct_from(
+        "text"
+    )
+
+
+def live_node_choices(connection: Connection, workflow_id: str) -> dict[str, GenerationExecutorV1]:
+    choice = AgentCanvasNodeExecutorRow
+    node = AgentCanvasNodeRow
+    rows = connection.execute(
+        select(choice.node_id, choice.executor)
+        .join(node, (node.node_id == choice.node_id) & (node.workflow_id == choice.workflow_id))
+        .where(choice.workflow_id == workflow_id, live_node())
+        .order_by(choice.node_id)
+    )
+    return {row.node_id: _executor(row.executor) for row in rows}
+
+
+def provider_node_ids(choices: Mapping[str, GenerationExecutorV1]) -> tuple[str, ...]:
+    return tuple(node_id for node_id, executor in choices.items() if executor == "provider")
 
 
 def _confirmed_in_codex(connection: Connection, workflow_id: str, node_id: str) -> bool:
@@ -105,14 +166,9 @@ class AgentCanvasExecutorRepository:
 
         try:
             with self._database.engine.connect() as connection:
-                rows = connection.execute(
-                    select(
-                        AgentCanvasNodeExecutorRow.node_id, AgentCanvasNodeExecutorRow.executor
-                    ).where(AgentCanvasNodeExecutorRow.workflow_id == workflow_id)
-                ).all()
+                return live_node_choices(connection, workflow_id)
         except SQLAlchemyError as error:
             raise _unavailable() from error
-        return {str(row.node_id): _executor(row.executor) for row in rows}
 
     def set_node_choice(
         self,
@@ -136,6 +192,7 @@ class AgentCanvasExecutorRepository:
                         select(AgentCanvasNodeRow.node_id).where(
                             AgentCanvasNodeRow.workflow_id == workflow_id,
                             AgentCanvasNodeRow.node_id == node_id,
+                            live_node(),
                         )
                     ).scalar_one_or_none()
                     if known is None:

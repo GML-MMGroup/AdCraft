@@ -5014,6 +5014,7 @@ def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
         "node_prompt_preparation_incomplete": 409,
         "prompt_revision_conflict": 409,
         "prompt_preparation_revision_conflict": 409,
+        "prompt_preparation_dispatch_stale": 409,
         "prompt_preparation_failed": 503,
         "stage_content_mismatch": 422,
         "storyboard_sequence_invalid": 422,

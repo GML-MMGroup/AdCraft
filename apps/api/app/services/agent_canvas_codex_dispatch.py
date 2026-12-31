@@ -12,6 +12,14 @@ _UNFINISHED = {"queued", "waiting", "running"}
 _FAILED = {"blocked", "skipped_dependency", "failed", "cancelled"}
 
 
+def codex_prompt(node: CanvasNodeV2) -> str:
+    """A draft can have a direction before the provider has authored its prompt."""
+    for text in (node.generation_prompt, node.summary_prompt):
+        if text and text.strip():
+            return text
+    return ""
+
+
 def codex_dependencies(
     workflow: AgentCanvasWorkflowV2,
     members: dict[str, CanvasExecutionMembershipV2],

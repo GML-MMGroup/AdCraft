@@ -9,13 +9,12 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.persistence.agent_canvas_executor_repository import live_node_choices, provider_node_ids
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
     AgentCanvasExecutionSettingsRow,
-    AgentCanvasNodeExecutorRow,
-    AgentCanvasNodeRow,
     WorkflowRow,
 )
 from app.schemas.agent_canvas_execution_settings import (
@@ -200,16 +199,10 @@ class AgentCanvasExecutionSettingsRepository:
 
 
 def _settings(connection: Connection, row: RowMapping) -> AgentExecutionSettingsV2:
-    choice = AgentCanvasNodeExecutorRow
-    node = AgentCanvasNodeRow
-    # A deleted node keeps its override for restore but cannot dispatch while absent.
-    pinned = connection.scalars(
-        select(choice.node_id)
-        .join(node, (node.node_id == choice.node_id) & (node.workflow_id == choice.workflow_id))
-        .where(choice.workflow_id == row["workflow_id"], choice.executor == "provider")
-        .order_by(choice.node_id)
+    choices = live_node_choices(connection, row["workflow_id"])
+    return AgentExecutionSettingsV2.model_validate(
+        {**row, "provider_node_ids": provider_node_ids(choices)}
     )
-    return AgentExecutionSettingsV2.model_validate({**row, "provider_node_ids": tuple(pinned)})
 
 
 def _utc(value: datetime) -> datetime:
