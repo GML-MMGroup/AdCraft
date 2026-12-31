@@ -316,14 +316,13 @@ class AgentCanvasWorkflowRepository:
                     connection,
                     node_rows,
                 )
+                # Within the caller's read transaction, a second connection would wait for a
+                # committing writer that itself waits for this transaction.
+                model_summaries = _load_model_summaries(self._database, node_rows, connection)
         except V2PersistenceError:
             raise
         except SQLAlchemyError as error:
             raise _unavailable_error() from error
-        model_summaries = _load_model_summaries(
-            self._database,
-            node_rows,
-        )
         return AgentCanvasWorkflowV2(
             workflow_id=str(workflow["workflow_id"]),
             project_id=str(workflow["project_id"]),
@@ -377,18 +376,16 @@ class AgentCanvasWorkflowRepository:
                     .mappings()
                     .one_or_none()
                 )
-                output_versions, latest_attempts = _load_node_runtime_projections(
-                    connection,
-                    [row] if row is not None else [],
-                )
+                rows = [row] if row is not None else []
+                output_versions, latest_attempts = _load_node_runtime_projections(connection, rows)
+                model_summaries = _load_model_summaries(self._database, rows, connection)
         except SQLAlchemyError as error:
             raise _unavailable_error() from error
         if row is None or _row_is_deleted(row):
             raise _node_not_found_error()
-        model_summary = _load_model_summaries(self._database, (row,)).get(str(row["model_ref"]))
         return _node_from_row(
             row,
-            model_summary=model_summary,
+            model_summary=model_summaries.get(str(row["model_ref"])),
             output_asset_version_id=output_versions.get(node_id),
             latest_attempt=latest_attempts.get(node_id),
         )
@@ -4373,12 +4370,13 @@ def _prompt_preparation_replays(current: CanvasNodeV2, requested: CanvasNodeV2) 
 def _load_model_summaries(
     database: V2Database,
     node_rows: tuple[RowMapping, ...] | list[RowMapping],
+    connection: Connection,
 ) -> dict[str, CanvasModelSummaryV2]:
     refs = {str(row["model_ref"]) for row in node_rows if row["model_ref"] is not None}
     if not refs:
         return {}
     repository = ProviderModelRepository(database)
-    records = {record.model_ref: record for record in repository.list_models()}
+    records = {record.model_ref: record for record in repository.list_models(connection=connection)}
     return {
         model_ref: CanvasModelSummaryV2(
             model_ref=record.model_ref,
