@@ -11,7 +11,15 @@ from datetime import datetime
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    model_validator,
+)
 
 from app.schemas.agent_canvas import CanvasCreativeRoleV2, CanvasNodeStatusV2, CanvasNodeTypeV2
 from app.schemas.agent_canvas_execution_settings import (
@@ -66,6 +74,10 @@ ResultOriginV1 = Literal[
 
 Identifier = Annotated[str, Field(min_length=1, max_length=160)]
 ShortText = Annotated[str, Field(min_length=1, max_length=160)]
+# A node may have a longer title. No task may fail over a name that is only shown.
+ShownTitle = Annotated[
+    str, Field(min_length=1, max_length=400), BeforeValidator(lambda title: title[:400])
+]
 Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 SessionId = Annotated[str, Field(pattern=r"^cxs_[A-Za-z0-9_-]{8,80}$")]
 ItemKey = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,59}$")]
@@ -156,7 +168,7 @@ class CodexTaskInputV1(_CodexModel):
     label: ShortText
     media_type: CodexTaskKindV1
     input_role: Literal["text_context", "image_reference", "video_reference", "audio_reference"]
-    title: str = Field(min_length=1, max_length=400)
+    title: ShownTitle
     creative_role: str | None = Field(default=None, max_length=160)
     source_node_id: str | None = Field(default=None, max_length=160)
     asset_id: str | None = Field(default=None, max_length=160)
@@ -309,7 +321,7 @@ class CodexTaskV1(_CodexModel):
     kind: CodexTaskKindV1
     node_type: CanvasNodeTypeV2
     creative_role: CanvasCreativeRoleV2
-    title: str = Field(min_length=1, max_length=400)
+    title: ShownTitle
     shot_number: int | None = Field(default=None, ge=1)
     status: CodexTaskStatusV1
     stage: CodexTaskStageV1 | None = None
@@ -331,7 +343,7 @@ class CodexQueuedNodeV1(_CodexModel):
     """A node of the active run that has no task yet."""
 
     node_id: Identifier
-    title: str = Field(min_length=1, max_length=400)
+    title: ShownTitle
     kind: CodexTaskKindV1
     shot_number: int | None = Field(default=None, ge=1)
     waiting_for_node_ids: tuple[Identifier, ...] = ()
@@ -493,7 +505,7 @@ class BriefMaterialV1(_CodexModel):
     asset_id: Identifier
     version_id: Identifier
     version_no: int = Field(ge=1)
-    title: str = Field(min_length=1, max_length=400)
+    title: ShownTitle
     media_type: Literal["image", "video", "audio"]
     origin: ResultOriginV1
     node_id: str | None = Field(default=None, max_length=160)
@@ -509,7 +521,7 @@ class BriefNodeV1(_CodexModel):
     item_key: str | None = Field(default=None, max_length=60)
     node_type: CanvasNodeTypeV2
     creative_role: CanvasCreativeRoleV2
-    title: str = Field(min_length=1, max_length=400)
+    title: ShownTitle
     status: CanvasNodeStatusV2
     executor: GenerationExecutorV1
     shot_number: int | None = Field(default=None, ge=1)
@@ -667,7 +679,7 @@ class CodexPlanResultV1(_CodexModel):
 class NodeVersionInputV1(_CodexModel):
     asset_id: str | None = Field(default=None, max_length=160)
     version_id: str | None = Field(default=None, max_length=160)
-    title: str = Field(min_length=1, max_length=400)
+    title: ShownTitle
 
 
 class NodeVersionV1(_CodexModel):
@@ -752,7 +764,7 @@ class FilmProblemV1(_CodexModel):
 
 class FilmShotV1(_CodexModel):
     number: int = Field(ge=1)
-    title: str = Field(min_length=1, max_length=400)
+    title: ShownTitle
     planned_seconds: float | None = Field(default=None, gt=0)
     keyframe_node_id: str | None = Field(default=None, max_length=160)
     keyframe_version_id: str | None = Field(default=None, max_length=160)

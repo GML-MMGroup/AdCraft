@@ -481,6 +481,27 @@ def test_managed_video_prompt_overflow_names_the_prompt(canvas):
     assert "prompt" in response.json()["detail"]["message"].lower()
 
 
+def test_a_long_title_never_stops_the_work(canvas):
+    source = canvas.add("text", content={"content": "One bowl of noodles"})
+    node = canvas.add("text", inputs=(source,))
+    title = "宜宾燃面" * 120
+    for name in (source, node):
+        _edit(canvas, name, title=title)
+    canvas.run(node)
+    for text in ("First", "Second"):
+        (task,) = canvas.tasks()
+        claim = canvas.claim(task)
+        assert claim["task"]["title"] == title[:400]
+        inputs = claim["task"]["brief"]["inputs"]
+        assert [item["title"] for item in inputs] == [title[:400]] * len(inputs)
+        assert canvas.submit(claim, text=text).status_code == 200
+        for path in ("codex", "codex/brief", "film", f"nodes/{node}/versions"):
+            response = canvas.client.get(f"{canvas.url}/{path}")
+            assert response.status_code == 200, (path, response.text)
+        canvas.run(node)
+    assert canvas.runtime.workflows.get_node(canvas.workflow_id, node).title == title
+
+
 def test_text_versions_preserve_initial_text_and_feed_updated_document_to_downstream(canvas):
     source = canvas.add("text", content={"content": "Original editable text"})
     target = canvas.add("text", inputs=(source,))
