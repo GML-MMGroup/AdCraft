@@ -43,8 +43,9 @@ the [Codex workflow](codex.md). Check node overrides before starting work.
    `cost.items` (counts, models, durations and resolutions when supplied) and
    `cost.billed_by`. Paid video and batches of more than four paid items need
    explicit approval. Never guess prices, split batches to avoid consent or
-   enable automatic generation. Pause. Repeat the exact `next` call with
-   `confirm_cost: true` only after approval in this conversation.
+   enable automatic generation. A suggested call never grants consent.
+   Only after approval in this conversation, add `confirm_cost: true` to
+   the suggested arguments and keep the quoted `cost_id`.
    If the scope changes, get a fresh cost check. Use `adcraft_wait` on the
    selected nodes. Unless the user declined saving, use `adcraft_save` for
    any unsaved ready results and report their full paths.

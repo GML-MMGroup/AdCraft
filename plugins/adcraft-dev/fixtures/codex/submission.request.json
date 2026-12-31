@@ -1,5 +1,6 @@
 {
   "claim_id": "cxc_1",
+  "contains_version_ids": [],
   "input_version": "9a7100794fb76740bcf302148103fad9be10d18606fcad17f1976bfcba30d816",
   "execution": {
     "agent": {

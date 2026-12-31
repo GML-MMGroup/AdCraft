@@ -1,5 +1,6 @@
 {
   "session_id": "cxs_example0001",
+  "own_file": false,
   "agent": {
     "role": "image",
     "label": "图片子代理 1",

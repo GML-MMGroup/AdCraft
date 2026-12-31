@@ -78,6 +78,9 @@ function setup(nodes = []) {
         return { data: { binding: json, workflow } };
       }
       assert.equal(url, path + "/runs");
+      // Without Codex routes this is an earlier AdCraft, which refuses unknown fields.
+      assert.deepEqual(Object.keys(json).sort(),
+        ["expected_node_revisions", "node_ids", "retry_failed", "scope", "source_action"]);
       assert.ok(options.idempotencyKey);
       const ids = json.scope === "all_drafts" ? nodes.filter((node) => node.status === "draft").map((node) => node.node_id) : json.node_ids;
       for (const node of nodes) if (ids.includes(node.node_id)) node.status = "working";
@@ -119,10 +122,11 @@ function userConsent({ summary, data }) {
   assert.match(data.next[0].why, /agree|approv|consent|confirm/i);
   assert.doesNotMatch(summary + " " + data.next[0].why, /\byou(?:r)?\b/i);
   const args = data.next[0].arguments;
-  assert.equal(args.confirm_cost, true);
+  assert.notEqual(args.confirm_cost, true);
+  assert.match(data.next[0].why, /confirm_cost/);
   assert.match(args.cost_id, /^[a-f0-9]{12}$/);
   if (data.project) assert.equal(args.project_id, data.project.id);
-  return args;
+  return { ...args, confirm_cost: true };
 }
 
 test("an unconfirmed video checks local media but creates no project, upload or run", async (t) => {
@@ -140,7 +144,7 @@ test("an unconfirmed video checks local media but creates no project, upload or 
   userConsent(result);
   const { data } = result;
   assert.deepEqual(data.cost.items, [{ media: "video", model: "fake:video", count: 2, duration_seconds: 5, resolution: "720p" }]);
-  assert.deepEqual(data.next[0].arguments, { ...input, confirm_cost: true, cost_id: data.next[0].arguments.cost_id });
+  assert.deepEqual(data.next[0].arguments, { ...input, cost_id: data.next[0].arguments.cost_id });
   assert.deepEqual([workflow.revision, workflow.nodes.length, posts.length], [1, 0, 0]);
 });
 
@@ -470,7 +474,7 @@ test("a replacement counts every missing picture up the reference chain before o
   const { data } = await redraw(ctx, agreed);
   assert.deepEqual(data.next[0].arguments.node_ids, ["node_4"]);
   assert.equal(data.next[1].tool, "adcraft_redraw");
-  assert.equal(data.next[1].arguments.confirm_cost, true);
+  assert.notEqual(data.next[1].arguments.confirm_cost, true);
   assert.equal(posts.length, 0);
 });
 
@@ -520,7 +524,7 @@ test("a model default changed during authoring leaves one draft and re-quotes th
   assert.equal(posts.length, 1);
   const next = data.next[0];
   assert.equal(next.tool, "adcraft_run");
-  const input = validate(findTool(next.tool).inputSchema, next.arguments);
+  const input = validate(findTool(next.tool).inputSchema, { ...next.arguments, confirm_cost: true });
   assert.deepEqual(input.node_ids, [data.nodes[0].id]);
   assert.equal((await run(ctx, input)).data.state, "working");
   assert.equal(workflow.nodes.length, 1);

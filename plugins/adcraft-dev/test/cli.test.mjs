@@ -302,7 +302,7 @@ test("terminal model failures and cost decisions offer CLI actions without repla
     assert.doesNotMatch(decision.stdout, /private prompt|adcraft_|arguments:|why:/);
     const { next } = json(...args);
     assert.equal(next[0].arguments.prompt, "private prompt");
-    assert.equal(next[0].arguments.confirm_cost, true);
+    assert.notEqual(next[0].arguments.confirm_cost, true);
   });
 
 test("CLI reads the live mock without launching a browser", { skip: !process.env.ADCRAFT_TEST_URL }, async (t) => {

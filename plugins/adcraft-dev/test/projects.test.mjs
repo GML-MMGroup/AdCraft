@@ -52,6 +52,14 @@ function missing(status = 404) {
   return Response.json({ detail: { code: "project_not_found" } }, { status });
 }
 
+test("project summaries limit titles to one safe line without renaming the project", async () => {
+  const name = "Cloud\n\u001b" + "茶".repeat(130);
+  const ctx = fake(() => record("1", name));
+  const { summary, data } = await newProject(ctx, { name, open: false });
+  assert.equal(data.project.name, name);
+  assert.equal(summary, "Created project “Cloud " + "茶".repeat(114) + "”.");
+});
+
 test("a damaged history does not hide the project that was just created", async () => {
   const ctx = fake(() => record("1", "Lemonade"));
   ctx.state.remember = async () => { throw new Error("damaged"); };

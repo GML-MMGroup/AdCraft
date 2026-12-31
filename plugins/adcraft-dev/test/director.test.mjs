@@ -499,9 +499,10 @@ test("explicit video runs and media review retries require confirmation even in 
       billed_by: ["paid"], items: [{ media: "video", count: 1, model: "model_video", duration_seconds: 6, resolution: "720p" }],
     });
     assert.equal(result.next[0].tool, "adcraft_answer");
-    assert.equal(result.next[0].arguments.confirm_cost, true);
+    assert.notEqual(result.next[0].arguments.confirm_cost, true);
+    assert.match(result.next[0].why, /confirm_cost/);
     assert.match(result.next[0].arguments.cost_id, /^[a-f0-9]{12}$/);
-    await answer(f.ctx, result.next[0].arguments);
+    await answer(f.ctx, { ...result.next[0].arguments, confirm_cost: true });
     assert.equal(f.posts.length, 1);
     if (action === "replace") assert.equal(f.posts[0].json.instruction, ownWords);
   }
@@ -514,14 +515,14 @@ test("a changed video estimate requires fresh agreement, including when run hand
     const approval = await f.respond(pending, { action: kind === "media_review" ? "retry" : "run" });
     const first = approval.next[0].arguments;
     f.workflow.nodes[0].parameters.duration_seconds = 9;
-    const { summary, data } = await answer(f.ctx, first);
+    const { summary, data } = await answer(f.ctx, { ...first, confirm_cost: true });
     assert.equal(data.state, "needs_confirmation");
     assert.match(summary, /changed.*agreed/i);
     assert.equal(data.cost.items[0].duration_seconds, 9);
     const second = data.next[0].arguments;
     assert.notEqual(first.cost_id, second.cost_id);
     assert.equal(f.posts.length, 0);
-    await answer(f.ctx, second);
+    await answer(f.ctx, { ...second, confirm_cost: true });
     assert.equal(f.posts.length, 1);
   }
 });
@@ -533,7 +534,7 @@ test("approval for a grid and its follow-up video passes through the smaller run
   const input = approval.next[0].arguments;
   assert.ok(input.cost_id);
   assert.deepEqual(approval.cost.items.map(i => i.media), ["image", "video"]);
-  await answer(f.ctx, input);
+  await answer(f.ctx, { ...input, confirm_cost: true });
   assert.deepEqual(f.posts.map(p => p.path), [root + "/runs"]);
 });
 
@@ -936,7 +937,7 @@ test("a message resuming stalled automatic storyboards needs consent before post
       assert.equal(data.state, "needs_confirmation");
       assert.equal(f.posts.length, 0);
       assert.equal(data.next[0].tool, "adcraft_answer");
-      await answer(f.ctx, data.next[0].arguments);
+      await answer(f.ctx, { ...data.next[0].arguments, confirm_cost: true });
     }
     assert.equal(f.posts.length, 1);
     assert.equal(f.posts[0].json.text, ownWords);
@@ -962,7 +963,7 @@ test("an edited waiting draft invalidates old generation consent", async () => {
   const { pending } = await f.read();
   const result = await f.respond(pending, { action: "run" });
   f.workflow.nodes[0].revision++;
-  const { data } = await answer(f.ctx, result.next[0].arguments);
+  const { data } = await answer(f.ctx, { ...result.next[0].arguments, confirm_cost: true });
   assert.notEqual(data.pending.id, pending.id);
   assert.equal(data.state, "needs_input");
   assert.equal(f.posts.length, 0);

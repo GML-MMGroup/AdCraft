@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { createSession, emptySession, failure, success, VERSION } from "./context.mjs";
-import { endSessions } from "./codex-session.mjs";
+import { createIdentity, endIdentity, endSessions } from "./codex-session.mjs";
 import { findTool, invokeTool, TOOLS } from "./tools.mjs";
 import { validate } from "./validate.mjs";
 
@@ -28,7 +28,7 @@ const INSTRUCTIONS = [
   "For provider work call adcraft_wait while working. Relay questions in the user's language and send choices with adcraft_answer.",
   "Ask before installing or paying for generation. Set confirm_cost only with the user's explicit agreement.",
   "Show a picture as a Markdown image from its saved_to path, never as image data. Add saved file paths and the canvas link.",
-  "Direct users to the models page to enter their own keys.",
+  "Providers need keys. Codex can make content without provider keys when the tools are available.",
 ].join(" ");
 const LIST = TOOLS.map(({ name, title, description, inputSchema, annotations }) => ({
   name, title, description, inputSchema, annotations,
@@ -95,6 +95,7 @@ export function serve(write) {
   let session;
   let directory;
   const threads = new Map();
+  const connectionIdentity = createIdentity();
   let arrivals = 0;
   let nextRootId = 0;
   let pendingRoots;
@@ -128,12 +129,21 @@ export function serve(write) {
   }
 
   function threadFor(id) {
-    if (typeof id !== "string" || !id || id.length > 256 || /[\\\s\p{Cc}]/u.test(id)) return { memory: emptySession() };
-    const thread = threads.get(id) ?? { memory: emptySession() };
+    // Without a usable id the host cannot identify a conversation. Keep the
+    // old isolated memory behaviour while sharing one connection identity.
+    if (typeof id !== "string" || !id || id.length > 256 || /[\\\s\p{Cc}]/u.test(id)) {
+      return { memory: emptySession(), codexIdentity: connectionIdentity };
+    }
+    const thread = threads.get(id) ?? { memory: emptySession(), codexIdentity: createIdentity() };
     // A map keeps insertion order, so the first key is the conversation that was quiet for longest.
     threads.delete(id);
     threads.set(id, thread);
-    if (threads.size > MAX_THREADS) threads.delete(threads.keys().next().value);
+    if (threads.size > MAX_THREADS) {
+      const oldest = threads.keys().next().value;
+      const evicted = threads.get(oldest);
+      threads.delete(oldest);
+      endIdentity(evicted.codexIdentity).catch(() => {});
+    }
     return thread;
   }
 
@@ -167,7 +177,8 @@ export function serve(write) {
         if (!Array.isArray(response.roots)) return error(id, -32602, "Invalid roots response.");
         list = response.roots;
       }
-      thread = modern ? threadFor(params._meta.threadId) : legacy;
+      const threadId = params._meta?.threadId;
+      thread = modern || threadId != null ? threadFor(threadId) : legacy;
       before = thread.memory;
       memory = copyOf(before);
       progress(tool.title);
@@ -183,7 +194,7 @@ export function serve(write) {
         });
       }
       const result = await invokeTool(tool, args, (await session).context, {
-        signal, progress, memory, isolated: args.project_id !== "last",
+        signal, progress, memory, isolated: args.project_id !== "last", codexIdentity: thread.codexIdentity,
       });
       finished = !signal.aborted;
       if (finished) respond(toolResult(success(result), result.images));
@@ -228,7 +239,10 @@ export function serve(write) {
       }
       if (legacy) return error(id, -32600, "Already initialized.");
       const version = LEGACY.includes(protocolVersion) ? protocolVersion : LEGACY[0];
-      legacy = { version, memory: emptySession(), roots: object(capabilities.roots), watchRoots: capabilities.roots?.listChanged === true };
+      legacy = {
+        version, memory: emptySession(), codexIdentity: connectionIdentity,
+        roots: object(capabilities.roots), watchRoots: capabilities.roots?.listChanged === true,
+      };
       const result = { protocolVersion: version, capabilities: CAPABILITIES, serverInfo: SERVER, instructions: INSTRUCTIONS };
       return reply({ id, result });
     }

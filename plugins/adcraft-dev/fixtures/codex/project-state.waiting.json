@@ -3,6 +3,7 @@
   "workflow_id": "adwf_v2_example",
   "project_name": "宜宾燃面",
   "generation_executor": "codex",
+  "provider_node_ids": [],
   "connection": {
     "connected": false,
     "session": null

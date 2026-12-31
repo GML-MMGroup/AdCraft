@@ -59,9 +59,16 @@ test("the workbench accepts wire examples and requires all six abilities and exp
   const { readFile } = await import("node:fs/promises");
   const example = async name => JSON.parse(await readFile(
     new URL("../fixtures/codex/" + name + ".request.json", import.meta.url)));
-  const { session_id, ...report } = await example("session-report");
-  const plan = await example("plan");
+  const { session_id, workflow_id, ...report } = await example("session-report");
+  const { agent, ...plan } = await example("plan");
+  assert.equal(workflow_id, "adwf_v2_example");
+  assert.equal(agent.role, "main");
+  assert.equal(agent.model, report.abilities.text.model);
+  assert.equal((await example("claim")).own_file, false);
+  assert.deepEqual((await example("submission")).contains_version_ids, []);
   assert.equal(input("plan", plan).items.length, 16);
+  rejects("plan", { ...plan, agent }, /agent/);
+  rejects("takeover", { ...report, workflow_id }, /workflow_id/);
   assert.equal(input("takeover", report).use_codex, false);
   rejects("takeover", { ...report, session_id }, /session_id/);
   rejects("takeover", { ...report, use_codex: "true" }, /use_codex/);

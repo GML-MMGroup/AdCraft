@@ -67,6 +67,8 @@ export class Canvas {
     });
     return {
       project_id, workflow_id, project_name, generation_executor, nodes, counts, updated_at: now(),
+      provider_node_ids: generation_executor === "codex"
+        ? nodes.filter(n => n.executor === "provider").map(n => n.node_id) : [],
       connection: { connected: Boolean(session), session }, queued_count: this.queued.length,
     };
   }
@@ -121,13 +123,18 @@ export class Canvas {
     this.execution++;
     const selected = this.brief.nodes.filter(n => n.node_type !== "editing" &&
       (scope === "all_drafts" ? n.status === "draft" : node_ids.includes(n.node_id)));
+    const providers = [];
     for (const node of selected) {
       node.status = "working";
       const { node_id, title, shot_number, node_type } = node;
+      if (node.executor === "provider") {
+        providers.push(node_id);
+        continue;
+      }
       const kind = node_type === "script" ? "text" : node_type;
       this.queued.push({ node_id, title, shot_number, kind, waiting_for_node_ids: node.input_node_ids });
     }
-    const accepted_node_ids = this.releaseReady();
+    const accepted_node_ids = [...providers, ...this.releaseReady()];
     return {
       execution_id: "exec_" + this.execution, accepted_node_ids, joined_node_ids: [], skipped: [],
       waiting_node_ids: this.queued.map(item => item.node_id),
@@ -176,7 +183,7 @@ export class Canvas {
     const version_no = versions.length + 1;
     const version_id = "version_" + node_id.slice(5) + "_" + version_no;
     const asset_id = bytes ? "asset_" + node_id.slice(5) : null;
-    const entry = { ...version, version_no, version_id, is_current: true, asset_id, origin: "codex", created_at: now() };
+    const entry = { ...version, version_no, version_id, is_current: true, asset_id, origin: version.origin ?? "codex", created_at: now() };
     if (bytes) {
       this.bytes.set(version_id, bytes);
       entry.content_url = "/api/v2/assets/" + asset_id + "/content?v=" + version_id;
@@ -190,14 +197,15 @@ export class Canvas {
 
   publish(task, body, bytes) {
     const { task_id, kind, node_id, brief } = task;
-    const { execution, review_note, text } = body;
+    const { execution, review_note, text, contains_version_ids = [] } = body;
     const facts = bytes && { mime_type: mime[kind], size_bytes: bytes.length, sha256: sha(bytes) };
     const { asset_id, version_id, version_no } = this.store(node_id, {
       task_id, kind, execution, review_note, text, media: facts, provider: "codex", model_id: execution.model ?? execution.tool,
       inputs: brief.inputs.map(({ asset_id, version_id, title }) => ({ asset_id, version_id, title })),
+      contains_version_ids, origin: execution.method === "user_file" ? "user_upload" : "codex",
     }, bytes);
     task.result = {
-      execution, review_note, asset_id, version_no, media: facts, submitted_at: now(),
+      execution, review_note, asset_id, version_no, media: facts, contains_version_ids, submitted_at: now(),
       ...(bytes ? { version_id } : { text_version_id: version_id }),
     };
     Object.assign(task, { status: "succeeded", stage: null, error: null, finished_at: now() });

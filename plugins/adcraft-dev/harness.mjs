@@ -170,7 +170,7 @@ export async function connectMcp(options) {
   const { tools } = await rpc("tools/list", {});
   assert.deepEqual(tools.map(tool => tool.name).sort(), TOOLS.map(tool => tool.name).sort());
   for (const tool of tools) assert.deepEqual(tool.inputSchema, findTool(tool.name).inputSchema);
-  return async (verb, input = {}) => unpack(await rpc("tools/call", { name: "adcraft_" + verb, arguments: input }));
+  return async (verb, input = {}, _meta) => unpack(await rpc("tools/call", { name: "adcraft_" + verb, arguments: input, _meta }));
 }
 
 export function cli(options) {

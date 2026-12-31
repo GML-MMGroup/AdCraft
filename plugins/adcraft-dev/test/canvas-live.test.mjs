@@ -16,7 +16,8 @@ test("a separate CLI wait offers the finished video and saves the actual file", 
     prompt: "A blue sail in the wind", media: "video", duration_seconds: 2, wait_seconds: 0, open: false,
   }));
   assert.equal(quote.state, "needs_confirmation");
-  const clip = success("draw", await call("draw", quote.next[0].arguments));
+  assert.equal(quote.next[0].arguments.confirm_cost, undefined);
+  const clip = success("draw", await call("draw", { ...quote.next[0].arguments, confirm_cost: true }));
   const project_id = clip.project.id;
   const node_ids = [clip.nodes[0].id];
   const done = success("wait", await call("wait", { project_id, node_ids }));

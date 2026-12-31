@@ -7,7 +7,7 @@ import { answerCost } from "../interactions/cost.mjs";
 import { brandRequest } from "../interactions/brand.mjs";
 import { safeCode } from "../interactions/failures.mjs";
 import { directorSnapshot, workflowPath } from "../interactions/timeline.mjs";
-import { agreed } from "../models.mjs";
+import { agreed, quoteStep } from "../models.mjs";
 import { titleFrom } from "../title.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
@@ -92,10 +92,7 @@ function confirmation(project, input, pending, { cost, costId, estimate }) {
     data: {
       state: "needs_confirmation", project, pending, cost,
       ...(estimate && { warnings: ["AdCraft has not finished planning the media. The final number and length of clips may change."] }),
-      next: [{ tool: "adcraft_answer",
-        arguments: { ...input, project_id: project.id, pending_id: pending.id, confirm_cost: true, cost_id: costId },
-        why: cost.billed_by.length ? "Repeat this answer only after the user approves generation and any provider charges."
-          : "Confirm with the user that a free placeholder test is wanted." }],
+      next: [quoteStep("adcraft_answer", { ...input, project_id: project.id, pending_id: pending.id }, costId, cost)],
     },
   };
 }

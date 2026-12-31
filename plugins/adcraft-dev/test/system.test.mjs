@@ -86,11 +86,13 @@ for (const op of [status, start]) {
     assert.equal(data.state, "ready");
     assert.match(summary, /running/i);
     const warning = data.warnings.join(" ");
-    for (const word of ["pictures", "clips", "sound", "placeholders", "director", "provider key", "api space"]) {
+    for (const word of ["pictures", "clips", "sound", "placeholders", "director"]) {
       assert.ok(warning.toLowerCase().includes(word), warning);
     }
+    assert.match(summary, /providers.*keys.*Codex.*without/i);
+    assert.doesNotMatch(warning, /enter a provider key/i);
     assert.equal(data.next[0].tool, "adcraft_open");
-    assert.deepEqual(data.next[0].arguments, { page: "models" });
+    assert.deepEqual(data.next[0].arguments, { page: "projects" });
     const paths = ["GET /", "GET /api/v2/health", "GET /api/v1/model-defaults"];
     if (op === start) {
       paths.push("GET /api/v2/provider-models/capabilities");
@@ -111,7 +113,7 @@ for (const op of [status, start]) {
     const { data } = await op(ctx);
     assert.match(data.warnings[0], /clips/i);
     assert.doesNotMatch(data.warnings[0], /pictures|sound|director|placeholders/i);
-    assert.equal(data.next[0].arguments.page, "models");
+    assert.equal(data.next[0].arguments.page, "projects");
   });
 
   test(op.name + " distinguishes a test director from a configured one in real mode", async (t) => {
@@ -119,7 +121,7 @@ for (const op of [status, start]) {
     const { data } = await op(ctx);
     assert.match(data.warnings[0], /director/i);
     assert.doesNotMatch(data.warnings[0], /pictures|clips|sound/i);
-    assert.equal(data.next[0].arguments.page, "models");
+    assert.equal(data.next[0].arguments.page, "projects");
   });
 
   test(op.name + " keeps the usual project link when real defaults are ready", async (t) => {

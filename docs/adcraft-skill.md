@@ -15,8 +15,12 @@ versions. Choose who makes the material.
 Existing projects keep their setting. A node can have a different setting
 from its project. For a new project, the assistant asks once if you haven't
 specified a choice. Opening the plugin alone never switches a project.
-If you choose Codex for just one node, the assistant can resume it with
-`adcraft_takeover` and that `node_id` while the project stays on `provider`.
+
+**One node in a provider project.** After you agree, the assistant first calls
+`adcraft_executor` with `project_id`, `node_id` and `executor: "codex"`.
+It then calls `adcraft_takeover` with those same IDs, the session's abilities,
+its worker model report and `use_codex: true`. It runs only that node.
+The project stays on `provider`. Takeover alone cannot change the node.
 
 ## Before you install
 
@@ -125,20 +129,24 @@ Include the project name or ID if you have several. The main agent opens the
 canvas and calls `adcraft_takeover` to read your decisions, creative direction,
 open question, uploaded versions and unfinished tasks. It checks the tools
 and model list without generating a test image. If the requested subagent
-model is unavailable, it asks before using an alternative.
+model is unavailable, it asks before using an alternative. Each conversation
+reports its own capabilities and model choice. Only the main agent can invoke
+a tool marked `runs_in: "main"`.
 
 ### What depends on this Codex session?
 
-These are examples from one profile. A different profile, including a company
-gateway, may have no media tools. Check the current connection and reported
-abilities with `adcraft_status`.
+AdCraft keeps the plan, accepted versions and task history on this computer.
+Those records survive a conversation ending. The ability to generate or
+mix a particular file depends on the tools, permissions and quota in that
+conversation. A company gateway may have no media tools. Check the reported
+abilities with `adcraft_status`. The examples below come from one profile.
 
 | Work | What the session needs | Example or limit |
 | --- | --- | --- |
 | Script and shot list (`text`) | A model that writes text | The main agent can put timed shots on the canvas. |
 | Uploaded references (`reference_input`) | A tool that accepts the assigned media files | A tool may accept pictures but lack video input. |
 | Product pictures and keyframes (`image`) | An image generator | One 16:9 result was 1672 × 941. Exact dimensions vary. |
-| Moving shots (`video`) | A video generator | None was available in the example session. Video analysis cannot make a clip. |
+| Moving shots (`video`) | A video generator | None was available in the example session. Video analysis cannot make a clip. A video plugin with its own account or credits is an outside service, used only if you ask for it. |
 | Music and voices (`audio`) | Sound generation and access to its result | In this profile, Sound returns WAV, up to 180 seconds per request. |
 | Returning files (`file_return`) | The main agent can read local files and use `adcraft_submit` | AdCraft validates the actual file before storing a version. |
 | Delegation | Subagent support, free slots and the requested model | With four slots, the main agent can direct up to three workers at once. |
@@ -147,33 +155,44 @@ abilities with `adcraft_status`.
 ### Follow the canvas
 
 1. The main agent puts a storyboard on the canvas with `adcraft_plan`.
+   AdCraft credits text supplied in that plan to the main agent's reported
+   text model. A delegated script has its own task and maker.
    A 30-second cut could use six shots of 4, 4, 5, 6, 6 and 5 seconds.
    Once you authorise the full job, it makes routine choices like lighting
    and framing without asking again about settled details.
-2. The main agent starts the selected nodes, then claims ready tasks.
-   Workers receive a brief and just the verified files for their task.
-   Only the main agent talks to AdCraft. It checks every result, for example
-   that a three-photo screenshot became one clean product image, and returns
-   the file with the actual maker, tool and review note. You can see why a
-   later shot is waiting.
-3. A missing ability blocks the relevant work. If there's no video generator,
+2. In a Codex project, `all_drafts` skips the provider overrides named in
+   `provider_node_ids`. Each needs a separate run by ID and your explicit
+   approval of the cost each time. After consent the assistant can instead
+   switch a node to `inherit` to use Codex. A change during admission stops
+   that request. Check the current settings before retrying.
+3. Workers receive a brief and verified inputs. Only the main agent talks
+   to AdCraft. It checks the actual file in the assignment's `out` folder,
+   then submits its `file_sha256`, actual maker, tool and review note.
+   `adcraft_tasks` shows what is ready, in progress or waiting for inputs.
+4. A missing ability blocks the relevant work. If there's no video generator,
    you keep the script, pictures and other finished material. Codex never
    silently switches to a provider. You can resume in a session with the
-   right tool, supply a file (upload a clip to the canvas and say “Use my
-   uploaded clip for shot 3”) or explicitly change one node with
-   `adcraft_executor`. Returning to a provider requires your agreement to
-   possible charges. Existing jobs keep their original assignments.
-4. Say “Redo only shot 3. Make the noodles thinner.” The earlier version
+   right tool or say “Use my uploaded clip for shot 3”. The assistant claims
+   with `own_file: true` and submits only the file you named using
+   `method: "user_file"` and its reviewed digest. The file can be outside
+   `out`. No video generator is needed. Existing jobs keep their assignments
+   if you later change executors.
+5. Say “Redo only shot 3. Make the noodles thinner.” The earlier version
    stays available and the other shots stay put. Ask to compare or restore
    a result with `adcraft_versions`. Replacing accepted work needs your
    permission.
-5. The main agent checks shots, planned sound and duration with `adcraft_film`,
-   assembles the timeline, exports and checks again. A **final** film uses the
-   current clips and matches the target length within one frame. Missing
-   sound or shots, stale footage or the wrong length keep an export a
-   **preview**. The timeline has one sound track, so the main agent mixes a
-   voice and music into one file first. A clip built from stills by code (`local_composition`) needs
-   your explicit request and always counts as a preview.
+6. The timeline has one sound track. For voice and music, finish both,
+   mix them and listen to the result. Submit the mix to `music` with
+   `method: "local_composition"` and both current version IDs in
+   `contains_version_ids`. Remix after either source changes. Audio mixing
+   needs no special preview consent. A video composed from stills needs
+   your explicit request and is always a **preview**. Pictures cannot use
+   this method.
+7. The assistant uses `adcraft_film` to check shots, sound and duration,
+   assemble the timeline and check the result. While exporting, it waits
+   with `adcraft_export`. Before calling a film **final**, check the actual
+   playback, current clips, audible mix and length within one frame of the
+   target. A recorded list of track versions cannot prove what you hear.
 
 For details, see the [Codex workflow](../plugins/adcraft/skills/adcraft/references/codex.md).
 

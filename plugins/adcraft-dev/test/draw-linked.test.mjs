@@ -67,6 +67,12 @@ function priceAsPaid(t, ctx) {
   });
 }
 
+function approved(step) {
+  assert.notEqual(step.arguments.confirm_cost, true);
+  assert.ok(step.arguments.cost_id);
+  return { ...step, arguments: { ...step.arguments, confirm_cost: true } };
+}
+
 async function follow(t, call, name, args) {
   const pending = [{ tool: "adcraft_" + name, arguments: args }];
   let questions = 0;
@@ -76,10 +82,10 @@ async function follow(t, call, name, args) {
     const { data, summary } = await call(step.tool.slice(8), step.arguments);
     if (data.state === "needs_confirmation") {
       questions++;
-      pending.unshift(data.next[0]);
+      pending.unshift(approved(data.next[0]));
     } else if (data.state === "needs_input") {
       steps.push(summary);
-      pending.unshift(...data.next);
+      pending.unshift(...data.next.map(approved));
     } else if (pending.length) {
       assert.equal(data.state, "ready", summary);
     } else {
@@ -134,7 +140,7 @@ describe("paid runs with references", { ...integration, concurrency: 3 }, () => 
     const end = await node("Toast", "video", 1000);
     await link(clip, end, "video");
     const quote = await call("run", { node_ids: [end] });
-    const retry = await invoke("run", quote.next[0].arguments);
+    const retry = await invoke("run", approved(quote.next[0]).arguments);
     assert.match(retry.summary, /ask the user whether to retry/i);
     const args = retry.data.next[0].arguments;
     assert.equal(args.retry_failed, true);
@@ -159,15 +165,15 @@ describe("paid runs with references", { ...integration, concurrency: 3 }, () => 
       const quote = await call("run", { node_ids: [clip] });
       assert.equal(quote.state, "needs_confirmation");
       assert.deepEqual(quote.cost.billed_by, ["studio"]);
-      steps.push((await call("run", quote.next[0].arguments)).next);
+      steps.push((await call("run", approved(quote.next[0]).arguments)).next);
     }
     const [first] = steps[0];
-    assert.equal((await call("run", first.arguments)).state, "ready");
+    assert.equal((await call("run", approved(first).arguments)).state, "ready");
     await edit("patch", "/nodes/" + pour, { generation_prompt: "Truck" });
     await link(other, toast);
     await edit("patch", "/nodes/" + other, { generation_prompt: "Crushed ice" });
     await call("run", { node_ids: [other] });
-    for (const [, repeat] of steps) assert.equal((await call("run", repeat.arguments)).state, "needs_confirmation");
+    for (const [, repeat] of steps) assert.equal((await call("run", approved(repeat).arguments)).state, "needs_confirmation");
     assert.ok((await read()).nodes.filter(n => n.node_type === "video").every(n => !n.latest_attempt));
   });
 });
@@ -194,17 +200,17 @@ describe("linked generation", { ...integration, concurrency: 3 }, () => {
     assert.equal(quote.state, "needs_confirmation");
     assert.equal((await call("run", { node_ids: [first], confirm_cost: true })).state, "ready");
     const second = await node("Blue car", "video", 500);
-    const changed = await call("run", quote.next[0].arguments);
+    const changed = await call("run", approved(quote.next[0]).arguments);
     assert.equal((await read()).nodes.find((n) => n.node_id === second).latest_attempt, null);
     assert.equal(changed.state, "needs_confirmation");
     assert.deepEqual(changed.cost, quote.cost);
     assert.notEqual(changed.next[0].arguments.cost_id, quote.next[0].arguments.cost_id);
     await edit("patch", "/nodes/" + second, { generation_prompt: "White car" });
-    const edited = await call("run", changed.next[0].arguments);
+    const edited = await call("run", approved(changed.next[0]).arguments);
     assert.equal(edited.state, "needs_confirmation");
     assert.deepEqual(edited.cost, changed.cost);
     assert.equal((await read()).nodes.find((n) => n.node_id === second).latest_attempt, null);
-    const result = await call("run", edited.next[0].arguments);
+    const result = await call("run", approved(edited.next[0]).arguments);
     assert.equal(result.state, "ready");
     assert.deepEqual(result.nodes.map((n) => n.id), [second]);
   });
@@ -218,18 +224,18 @@ describe("linked generation", { ...integration, concurrency: 3 }, () => {
     await edit("post", "/bindings", {
       source: { kind: "node_output", source_node_id: source }, target_node_id: clip, input_role: "image_reference",
     });
-    const connected = await call("run", quote.next[0].arguments);
+    const connected = await call("run", approved(quote.next[0]).arguments);
     assert.equal(connected.state, "needs_confirmation");
     const original = (await read()).nodes.find(n => n.node_id === source);
     await edit("post", "/runs", { scope: "selected_nodes", node_ids: [source], source_action: "canvas_run", expected_node_revisions: {} });
     const next = await call("wait", { node_ids: [source] });
     assert.notEqual(next.nodes[0].asset_version_id, original.output_asset_version_id);
     assert.equal((await read()).nodes.find(n => n.node_id === source).revision, original.revision);
-    const revised = await call("run", connected.next[0].arguments);
+    const revised = await call("run", approved(connected.next[0]).arguments);
     assert.equal(revised.state, "needs_confirmation");
     assert.equal((await read()).nodes.find(n => n.node_id === clip).latest_attempt, null);
     await node("Unrelated", "image", 1000);
-    assert.equal((await call("run", revised.next[0].arguments)).state, "ready");
+    assert.equal((await call("run", approved(revised.next[0]).arguments)).state, "ready");
     assert.deepEqual((await versions(read, clip)).used, [next.nodes[0].asset_version_id]);
   });
 
@@ -256,15 +262,13 @@ describe("linked generation", { ...integration, concurrency: 3 }, () => {
       assert.deepEqual(quote.cost.billed_by, ["studio"]);
       assert.equal(quote.cost.items[0].count, 5);
       assert.equal(quote.next.length, 1);
-      const steps = await call("run", quote.next[0].arguments);
+      const steps = await call("run", approved(quote.next[0]).arguments);
       assert.equal(steps.state, "needs_input");
       assert.deepEqual((await read()).nodes, before.nodes);
       assert.deepEqual(steps.next[0].arguments.node_ids, [source]);
       assert.deepEqual(steps.next[1].arguments.node_ids, node_ids);
       for (const step of steps.next) {
-        assert.equal(step.arguments.confirm_cost, true);
-        assert.ok(step.arguments.cost_id);
-        assert.equal((await call("run", step.arguments)).state, "ready");
+        assert.equal((await call("run", approved(step).arguments)).state, "ready");
       }
       const { current, used } = await versions(read, targets[0]);
       assert.deepEqual(used, [current[source]]);

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { AdcraftError } from "../errors.mjs";
 import { newIdempotencyKey } from "../http.mjs";
 import { withFileLock } from "../state.mjs";
+import { sanitizeTitle } from "../title.mjs";
 import { mutateWorkflow } from "../workflow.mjs";
 
 const MAX_PAGES = 10;
@@ -216,7 +217,7 @@ export async function newProject(ctx, { name, description = "", style_id, open =
   }
   if (open) warnings.push(...await showCanvas(ctx, project));
   return {
-    summary: `Created project “${name}”.${state === "partial" ? " Check its style on the canvas." : ""}`,
+    summary: `Created project “${sanitizeTitle(name)}”.${state === "partial" ? " Check its style on the canvas." : ""}`,
     data: { state, project, ...(warnings.length > 0 && { warnings }) },
   };
 }

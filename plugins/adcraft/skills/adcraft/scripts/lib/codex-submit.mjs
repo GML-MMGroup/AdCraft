@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { openAsBlob } from "node:fs";
-import { lstat } from "node:fs/promises";
-import { basename, isAbsolute } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 
-import { currentClaim, saveClaim, sha, taskPath } from "./codex-folder.mjs";
+import { currentClaim, localEditor, saveClaim, sha, taskPath } from "./codex-folder.mjs";
+import { sameModel, sessionReport } from "./codex-session.mjs";
+import { taskTitle } from "./title.mjs";
 import { publicField } from "./context.mjs";
 import { AdcraftError } from "./errors.mjs";
 import { previewFor, sniffMedia } from "./media.mjs";
@@ -19,13 +21,22 @@ function changed() {
 
 // A disk-backed Blob checks the underlying file on every read, including the multipart upload.
 // Hash and send the same snapshot without holding a second copy of a large video in memory.
-async function checkedFile(work, record, file, expected) {
+async function checkedFile(work, record, file, expected, method) {
   if (!isAbsolute(file) || /^[/\\]{2}/.test(file)) invalid("Choose an absolute local file path.");
   try {
-    const stat = await lstat(file);
+    const actualPath = await realpath(file);
+    if (method !== "user_file") {
+      const output = join(record.folder, "out");
+      const outside = relative(await realpath(output), actualPath);
+      if (!(await lstat(record.folder)).isDirectory() || !(await lstat(output)).isDirectory() ||
+          outside === ".." || outside.startsWith(".." + sep) || isAbsolute(outside)) {
+        invalid("Copy the reviewed file into this assignment's out folder before submitting it.");
+      }
+    }
+    const stat = await lstat(actualPath);
     if (!stat.isFile() || stat.size < 1) invalid("Choose a non-empty regular file.");
     if (stat.size > record.maximum_bytes) invalid(`The file exceeds the ${record.maximum_bytes} byte limit.`);
-    const blob = await openAsBlob(file);
+    const blob = await openAsBlob(actualPath);
     const head = Buffer.from(await blob.slice(0, 64).arrayBuffer());
     const mime = sniffMedia(head)?.mimeType ?? "application/octet-stream";
     const hash = createHash("sha256");
@@ -34,7 +45,7 @@ async function checkedFile(work, record, file, expected) {
       hash.update(chunk);
     }
     const digest = hash.digest("hex");
-    if (expected && digest !== expected.toLowerCase()) throw changed();
+    if (digest !== expected.toLowerCase()) throw changed();
     return { file_sha256: digest, blob: blob.slice(0, blob.size, mime) };
   } catch (error) {
     if (error instanceof AdcraftError || work.signal.aborted) throw error;
@@ -53,6 +64,7 @@ function explain(problem) {
     file_missing: "The file is missing or empty", file_too_large: "The file is too large",
     file_sha256_mismatch: "The file changed after review",
     text_empty: "The text is blank", text_too_long: "The text is too long", script_invalid: "The script document is invalid",
+    method_not_allowed: "This submission method is not allowed", contained_version_unknown: "A sound version in the mix is unknown",
   };
   const { code, expected, actual } = problem;
   const label = problem.message || labels[code] || String(code).replaceAll("_", " ");
@@ -63,28 +75,56 @@ function explain(problem) {
 
 export async function returnResult(ctx, work, input) {
   const { task_id, file, text, method, tool, model, agent, review_note, structured_content } = input;
+  const contains_version_ids = [...new Set(input.contains_version_ids ?? [])];
   if (file ? text !== undefined : !text?.trim()) invalid("Return one finished file or nonblank text.");
   if (!review_note.trim()) invalid("Describe what the main agent checked before submitting.");
   if (["local_composition", "native_tool"].includes(method) && !tool?.trim()) invalid("Name the tool that made the result.");
-  if (method === "local_composition" && !input.allow_local_composition) {
+  const record = await currentClaim(work, task_id);
+  const methods = {
+    text: ["model_text", "user_file"], image: ["native_tool", "user_file"],
+    video: ["native_tool", "user_file", "local_composition"],
+    audio: ["native_tool", "user_file", "local_composition"],
+  }[record.kind] ?? [];
+  const resultProblem = (code, expected, actual, message) => {
+    throw new AdcraftError("codex_result_invalid", message, {
+      status: 422, retryable: true, details: { problems: [{ code, expected, actual, message }] },
+    });
+  };
+  if (!methods.includes(method)) resultProblem("method_not_allowed", methods, method, "This submission method is not allowed for this task.");
+  if (record.own_file && method !== "user_file") resultProblem("method_not_allowed", "user_file", method, "This assignment is for the user's own file. Submit it with method user_file.");
+  if (method === "native_tool" && (record.local_editor || record.preview_only || localEditor(tool))) {
+    resultProblem("method_not_allowed", "native_tool generator", tool, record.kind === "image"
+      ? "A local editor cannot generate this picture. Use an image generator or the user's own file."
+      : "An editor is not a generator. Report the mix or requested video preview as local_composition.");
+  }
+  if (record.kind === "audio" && method === "local_composition" && !contains_version_ids.length) {
+    resultProblem("contained_version_unknown", "one or more sound version ids", [], "An audio mix must list the sound version ids it contains.");
+  }
+  if (record.kind !== "audio" && contains_version_ids.length) {
+    resultProblem("method_not_allowed", [], "contains_version_ids", "Only an audio mix may contain sound version ids.");
+  }
+  if (method === "local_composition" && record.kind === "video" && !input.allow_local_composition) {
     invalid("A locally composed preview needs the user's explicit request and allow_local_composition.");
   }
-  const record = await currentClaim(work, task_id);
+  const report = sessionReport(work);
+  if (agent.role !== "main" && report?.agent_model.requested &&
+      (!agent.model?.trim() || !sameModel(agent.model, record.agent.model))) {
+    throw new AdcraftError("codex_model_changed", "Name the worker model approved for this assignment.");
+  }
   if (!record.verified) throw new AdcraftError("codex_input_unusable", "Verify the assignment inputs with adcraft_claim before submitting.");
   if (record.kind === "text" && file) invalid("Supply the finished text.");
   if (record.kind !== "text" && !file) invalid("Supply the actual media file.");
-  if (method === "local_composition" && record.kind !== "video") invalid("Local composition is only for video previews.");
-  if (record.preview_only && method === "native_tool") invalid("A local composition must be reported as a preview.");
   const { claim_id, input_version } = record;
   const execution = { agent, method, tool, model };
-  const submission = { claim_id, input_version, execution, review_note, text, structured_content };
+  const submission = { claim_id, input_version, execution, review_note, text, structured_content, contains_version_ids };
   const form = new FormData();
   const pending = { execution: JSON.parse(JSON.stringify(execution, publicField)) };
   if (file) {
     const expected = input.file_sha256 ?? record.pending?.file_sha256;
-    const { file_sha256, blob } = await checkedFile(work, record, file, expected);
+    if (!expected) invalid("Supply file_sha256 for the reviewed media file, or reuse the recovered pending submission.");
+    const { file_sha256, blob } = await checkedFile(work, record, file, expected, method);
     submission.file_sha256 = file_sha256;
-    Object.assign(pending, { file, file_sha256 });
+    Object.assign(pending, { file, file_sha256, contains_version_ids });
     form.set("file", blob, basename(file));
   } else {
     pending.text_sha256 = sha(text);
@@ -109,7 +149,7 @@ export async function returnResult(ctx, work, input) {
   const { task } = receipt;
   const version = task.result;
   const warnings = (version?.notices ?? []).map(n => n.message);
-  if (method === "local_composition") warnings.push("Locally composed preview only. 本地合成，仅供预览。");
+  if (method === "local_composition" && task.kind === "video") warnings.push("Locally composed preview only. 本地合成，仅供预览。");
   await saveClaim(work, { ...record, pending: null }).catch(() => warnings.push("Accepted. Check the receipt before retrying."));
   const preview = await previewFor(ctx, {
     assetId: version?.asset_id, versionId: version?.version_id, mediaType: task.kind, label: task.title,
@@ -118,8 +158,13 @@ export async function returnResult(ctx, work, input) {
   const version_id = version?.version_id ?? version?.text_version_id;
   const node = { id: task.node_id, title: task.title, type: task.kind, version_id, asset_id: version?.asset_id,
     status: publishing ? "working" : "ready" };
-  const status = publishing ? "Accepted and publishing" : receipt.replayed ? "Already stored" : "Stored";
-  const summary = `${status} ${version_id ?? task.title}.${method === "local_composition" ? " Preview only." : ""}`;
+  const zh = report?.language === "zh";
+  const title = taskTitle(task, zh);
+  const no = version?.version_no;
+  const saved = no ? (zh ? `已保存为第 ${no} 版。` : ` was saved as version ${no}.`) : (zh ? "已保存。" : " was saved.");
+  const status = publishing ? (zh ? "已接收，正在发布。" : " was accepted and is being published.") : saved;
+  const previewOnly = task.kind === "video" && method === "local_composition";
+  const summary = title + status + (previewOnly ? (zh ? "仅供预览。" : " Preview only.") : "");
   return {
     summary, images: preview ? [preview] : [],
     data: {

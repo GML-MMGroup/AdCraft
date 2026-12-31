@@ -185,6 +185,7 @@ async function standIn(t, name, fault) {
     if (path === "/assets/upload") return { asset: store("upload", body.bytes, "image") };
     if (path.endsWith("/content")) return fault === "corrupt" ? Buffer.from("damaged") : files.get(url.searchParams.get("v"));
     if (path === "/codex/sessions") {
+      assert.equal(body.workflow_id, project.workflow_id);
       assert.match(body.session_id, /^cxs_[\w-]{8,80}$/);
       assert.equal(Object.keys(body.abilities).length, 6);
       sessions.set(body.session_id, body);
@@ -212,6 +213,7 @@ async function standIn(t, name, fault) {
       return { replayed: false, items: nodes.map(n => ({ ...n, item_key: n.node_id, action: "created" })) };
     }
     if (path === "/runs") {
+      assert.equal(body.require_executor, "codex");
       assert.equal(req.headers["if-match"], '"w1"');
       assert.ok(req.headers["idempotency-key"]);
       for (const key of body.node_ids) {

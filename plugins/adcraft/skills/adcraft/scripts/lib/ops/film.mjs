@@ -5,6 +5,8 @@ import { newIdempotencyKey } from "../http.mjs";
 import { saveMedia } from "../media.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { mutateWorkflow } from "../workflow.mjs";
+import { projectWork, readReport } from "../codex-folder.mjs";
+import { sanitizeTitle } from "../title.mjs";
 import { checkFilm, filmSummary, projectState } from "./executor.mjs";
 import { resolveProject } from "./projects.mjs";
 
@@ -143,13 +145,15 @@ export async function exportFilm(ctx, input) {
   const project = await resolveProject(ctx, input.project_id);
   const api = await ctx.getApi();
   const state = await projectState(ctx, project);
+  const codex = state?.generation_executor === "codex" || state?.nodes.some(n => n.executor === "codex");
+  const zh = codex && (await readReport(projectWork(ctx, api, project)))?.language === "zh";
   let started;
   try {
     started = await startExport(ctx, api, project, input.node_id);
   } catch (error) {
-    if (state && ["editing_not_ready", "editing_manifest_invalid"].includes(error.code)) {
+    if (codex && ["editing_not_ready", "editing_manifest_invalid"].includes(error.code)) {
       const film = await checkFilm(ctx, project, input.node_id);
-      throw new AdcraftError(error.code, `${error.message} ${filmSummary(film)}`, {
+      throw new AdcraftError(error.code, `${error.message} ${filmSummary(film, zh)}`, {
         details: { ...error.details, film }, hint: "Use adcraft_film to check and assemble the available shots.",
       });
     }
@@ -165,7 +169,8 @@ export async function exportFilm(ctx, input) {
     const args = { project_id: project.id, node_id: node.node_id, wait_seconds: DEFAULT_WAIT_SECONDS };
     if (input.output_dir) args.output_dir = input.output_dir;
     const next = [{ tool: "adcraft_export", arguments: args, why: "Finish waiting and save the film." }];
-    return { summary: `Exporting “${node.title}”.`, data: { ...data, state: "working", next } };
+    const title = sanitizeTitle(node.title);
+    return { summary: zh ? `正在导出《${title}》。` : `Exporting “${title}”.`, data: { ...data, state: "working", next } };
   }
   const { current, last } = finished;
   const version = current.output_asset_id === last.output_asset_id ? current.output_asset_version_id : null;
@@ -180,25 +185,30 @@ export async function exportFilm(ctx, input) {
   const url = new URL(`/api/v2/assets/${encodeURIComponent(result.asset_id)}/content`, api.origin);
   if (version) url.searchParams.set("v", version);
   result.media_url = url.href;
-  if (state) {
-    try {
-      data.film = await checkFilm(ctx, project, node.node_id, {
-        export_id: job.export_id, version_id: version, asset_id: last.output_asset_id,
-      });
-      warnings.push(...data.film.problems.map((item) => item.message));
-    } catch (error) {
-      if (ctx.signal?.aborted || error.code === "cancelled") throw error;
-      warnings.push("The film could not be verified. Check it with adcraft_film before calling it final.");
-    }
-    const final = data.film?.state === "final" && !last.skipped_inputs?.length && !job.skipped_inputs?.length;
-    data.film_state = final ? "final" : "preview";
-    if (!final && !warnings.length) warnings.push("The timeline does not have a verified final export.");
-    data.warnings = warnings;
+  if (!codex) {
+    return {
+      summary: `Saved the film “${sanitizeTitle(node.title)}”.` + (warnings.length ? " Some inputs were skipped." : ""),
+      data: { ...data, state: warnings.length ? "partial" : "ready", bytes: file.bytes, mime_type: file.mime_type },
+    };
   }
-  const label = !state ? "film" : data.film_state === "final" ? "final film" : "preview";
+  try {
+    data.film = await checkFilm(ctx, project, node.node_id, {
+      export_id: job.export_id, version_id: version, asset_id: last.output_asset_id,
+    });
+    warnings.push(...data.film.problems.map((item) => item.message));
+  } catch (error) {
+    if (ctx.signal?.aborted || error.code === "cancelled") throw error;
+    warnings.push(zh ? "尚未核实导出文件，请用 adcraft_film 检查。"
+      : "The film could not be verified. Check it with adcraft_film before calling it final.");
+  }
+  const final = data.film?.state === "final" && !data.film.exporting && !last.skipped_inputs?.length && !job.skipped_inputs?.length;
+  data.film_state = final ? "final" : "preview";
+  if (!final && !warnings.length) warnings.push(zh ? "尚未核实当前时间线的成片。" : "The timeline does not have a verified final export.");
+  data.warnings = warnings;
+  const title = sanitizeTitle(node.title);
+  const summary = zh ? `已保存${final ? "成片" : "预览"}《${title}》。` : `Saved the ${final ? "final film" : "preview"} “${title}”.`;
   return {
-    summary: `Saved the ${label} “${node.title}”.` + (warnings.length ? " " + warnings.join(" ") : ""),
-    data: { ...data, state: warnings.length && data.film_state !== "final" ? "partial" : "ready",
-      bytes: file.bytes, mime_type: file.mime_type },
+    summary: !final && data.film ? summary + (zh ? "" : " ") + filmSummary(data.film, zh) : summary,
+    data: { ...data, state: final ? "ready" : "partial", bytes: file.bytes, mime_type: file.mime_type },
   };
 }

@@ -1,3 +1,5 @@
+import { publicField } from "./context.mjs";
+
 const MAX_WIDTH = 48;
 const MIN_WIDTH = 8;
 // A period may also follow an initial or a short form, as in "Dr. Wang".
@@ -7,6 +9,19 @@ const SENTENCE_END = new RegExp(String.raw`[。！？!?；;\n]|${PERIOD}`, "gu")
 const CLAUSE_END = new RegExp(String.raw`(?!(?<=\d).\d)[。！？!?；;\n，,、：:]|${PERIOD}|\s[-–—]\s`, "gu");
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Extended_Pictographic}|[\u{20000}-\u{3fffd}]/u;
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Keep server titles safe when copied into markdown, prompts or chat summaries. */
+export function sanitizeTitle(value, maximum = 120) {
+  const text = String(value ?? "")
+    .replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ")
+    .trim();
+  return Array.from(publicField("title", text)).slice(0, maximum).join("") || "Untitled";
+}
+
+export function taskTitle({ shot_number, title }, zh) {
+  if (shot_number) return zh ? `第 ${shot_number} 镜` : `Shot ${shot_number}`;
+  return zh ? `《${sanitizeTitle(title)}》` : `“${sanitizeTitle(title)}”`;
+}
 
 // Chinese, Japanese and Korean characters take twice the space of Latin ones.
 const width = (text) => Array.from(text).reduce((total, char) => total + (WIDE.test(char) ? 2 : 1), 0);

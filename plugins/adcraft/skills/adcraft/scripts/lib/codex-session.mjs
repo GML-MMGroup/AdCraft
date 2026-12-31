@@ -8,43 +8,66 @@ import { ApiClient } from "./http.mjs";
 import { readSettings, writeSettings } from "./state.mjs";
 
 const sessions = "/api/v2/codex/sessions";
-export const sessionId = "cxs_" + randomUUID();
-const endpoint = sessions + "/" + sessionId;
-const connected = new Map();
+const identities = new Set();
+
+export function createIdentity() {
+  const identity = { sessionId: "cxs_" + randomUUID(), connections: new Map(), active: true };
+  identities.add(identity);
+  return identity;
+}
+
+const processIdentity = createIdentity();
+export function sessionIdFor(work) {
+  return identityFor(work).sessionId;
+}
+
+function identityFor(work) {
+  return work.codexIdentity ?? processIdentity;
+}
 
 export async function liveSessions({ api, signal }) {
   const { data } = await api.get(sessions, { signal });
   return new Set(data.sessions.filter(s => s.connected).map(s => s.session_id));
 }
 
-function heartbeat(origin, checked) {
-  if (connected.has(origin)) {
-    connected.get(origin).checked = checked;
+function heartbeat(identity, origin, checked, workflowId) {
+  const current = identity.connections.get(origin);
+  if (current) {
+    current.reports.set(workflowId ?? "", checked);
     return;
   }
-  // A tool call's abort signal expires with the call. The process owns this connection.
+  // A tool call's abort signal expires with the call. The conversation owns this connection.
   const client = new ApiClient({ origin, timeoutMs: 3500 });
+  const endpoint = sessions + "/" + identity.sessionId;
   const timer = setInterval(() => client.post(endpoint + "/heartbeat").catch(() => {}), 60_000);
   timer.unref();
-  connected.set(origin, { timer, client, checked });
+  identity.connections.set(origin, { timer, client, reports: new Map([[workflowId ?? "", checked]]) });
+}
+
+export async function endIdentity(identity) {
+  if (!identity.active) return;
+  identity.active = false;
+  const requests = [];
+  for (const { timer, client } of identity.connections.values()) {
+    clearInterval(timer);
+    requests.push(client.request("DELETE", sessions + "/" + identity.sessionId, { timeoutMs: 900 }).catch(() => {}));
+  }
+  identity.connections.clear();
+  identities.delete(identity);
+  await Promise.all(requests);
 }
 
 export async function endSessions() {
-  const requests = [];
-  for (const { timer, client } of connected.values()) {
-    clearInterval(timer);
-    requests.push(client.request("DELETE", endpoint, { timeoutMs: 900 }).catch(() => {}));
-  }
-  connected.clear();
-  await Promise.all(requests);
+  await Promise.all([...identities].map(endIdentity));
 }
 
 // People write "GPT 6.3 Astra" where the host lists "gpt-6.3-astra".
 const modelName = name => name?.trim().toLowerCase().replace(/[\s_-]+/g, "-");
 export const sameModel = (one, other) => modelName(one) === modelName(other);
 
-export async function register({ api, signal, root, mcp }, report) {
-  const { abilities, agent_model, label, client_version } = report;
+export async function register({ api, signal, root, mcp, codexIdentity }, report) {
+  const identity = codexIdentity ?? processIdentity;
+  const { abilities, agent_model, label, client_version, workflow_id } = report;
   if (abilities.video.state === "available" && /video[_.-]understanding/i.test(abilities.video.tool ?? "")) {
     throw new AdcraftError("invalid_arguments", "Video understanding only inspects footage. Check for a tool that generates video.");
   }
@@ -57,21 +80,44 @@ export async function register({ api, signal, root, mcp }, report) {
     throw new AdcraftError("invalid_arguments", "Explain the model difference. Ask before using another model.");
   }
   const checked = JSON.parse(JSON.stringify({ abilities, agent_model }, publicField));
-  const { data } = await api.post(sessions, { json: { ...checked, session_id: sessionId, label, client_version }, signal });
-  heartbeat(api.origin, checked);
+  const { data } = await api.post(sessions, {
+    json: { ...checked, session_id: identity.sessionId, workflow_id, label, client_version }, signal,
+  });
+  if (!identity.active) {
+    await api.request("DELETE", sessions + "/" + identity.sessionId, { timeoutMs: 900 }).catch(() => {});
+    throw new AdcraftError("codex_session_not_found", "This Codex conversation has ended. Start a new takeover.");
+  }
+  checked.language = report.language;
+  heartbeat(identity, api.origin, checked, workflow_id);
   // CLI calls are separate processes. An MCP conversation must always inspect its own tools.
   if (!mcp) {
     await mkdir(root, { recursive: true, mode: 0o700 });
     await writeSettings(join(root, "cli.json"), checked);
   }
-  return data;
+  return { ...data, language: report.language };
+}
+
+export function sessionReport(work) {
+  const identity = identityFor(work);
+  if (!identity.active) return null;
+  const connection = identity.connections.get(work.api.origin);
+  if (!connection) return null;
+  const key = work.workflow_id ?? work.project?.workflow_id ?? "";
+  return connection.reports.get(key) ?? connection.reports.get("") ?? null;
+}
+
+export function cliReport(root) {
+  return readSettings(join(root, "cli.json"), "report", null, v => v?.abilities && v.agent_model);
 }
 
 export async function checkedSession(work) {
-  if (connected.has(work.api.origin)) return connected.get(work.api.origin).checked;
+  const report = sessionReport(work);
+  if (report) return report;
   if (!work.mcp) {
-    const checked = await readSettings(join(work.root, "cli.json"), "report", null, v => v?.abilities && v.agent_model);
-    if (checked) return register(work, checked);
+    const checked = await cliReport(work.root);
+    if (checked) return register({ ...work, codexIdentity: processIdentity }, {
+      ...checked, workflow_id: work.workflow_id ?? work.project?.workflow_id,
+    });
   }
   throw new AdcraftError("codex_ability_unchecked", "Inspect the tools in this session and call adcraft_takeover first. 请先检查本次会话的能力。");
 }

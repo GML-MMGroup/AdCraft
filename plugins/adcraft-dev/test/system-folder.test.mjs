@@ -58,7 +58,7 @@ test("a named folder takes precedence for this start and persists even when AdCr
   assert.equal(data.repo, repo);
   assert.equal(data.web, url);
   for (const key of ["ADCRAFT_REPO", "ADCRAFT_URL"]) assert.match(data.warnings.join(" "), new RegExp(key));
-  assert.match(data.warnings.join(" "), /API Space/);
+  assert.doesNotMatch(data.warnings.join(" "), /enter a provider key/i);
   assert.ok(!data.next?.some((step) => step.tool === "adcraft_open"), "the next call would target a different address");
   const saved = JSON.parse(await readFile(file, "utf8"));
   assert.equal(saved.repo, repo);

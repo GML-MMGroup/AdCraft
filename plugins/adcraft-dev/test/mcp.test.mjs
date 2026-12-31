@@ -132,6 +132,7 @@ test("legacy negotiation, UTF-8 BOM, protocol errors and discovery without valid
   assert.equal(init.protocolVersion, "2024-11-05");
   assert.match(init.instructions, /adcraft_answer/);
   assert.match(init.instructions, /confirm_cost/);
+  assert.match(init.instructions, /Codex[^.]*without provider keys/i);
   const visible = init.instructions.slice(0, 250);
   for (const word of ["provider", "adcraft_takeover", "adcraft_claim", "adcraft_submit", "review"]) {
     assert.ok(visible.toLowerCase().includes(word), word);
@@ -381,7 +382,7 @@ test("reverse roots request, changed roots, session memory, image framing and st
   assert.deepEqual(message.result.content[1], {
     type: "image", mimeType: "image/gif", data: "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
   });
-  p.call(2, { prompt: "again" }, { threadId: "ignored-in-legacy" });
+  p.call(2, { prompt: "again" });
   const repeated = body(await p.read());
   assert.equal(repeated.previous, "汽水");
   assert.deepEqual(repeated.previousIds, ["node_汽水"]);

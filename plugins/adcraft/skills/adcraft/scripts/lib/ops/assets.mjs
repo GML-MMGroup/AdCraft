@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { AdcraftError } from "../errors.mjs";
 import { saveMedia } from "../media.mjs";
+import { sanitizeTitle } from "../title.mjs";
 import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
 import { summarizeNodes } from "./canvas.mjs";
 import { resolveProject } from "./projects.mjs";
@@ -78,7 +79,7 @@ export async function upload(ctx, { project_id, paths, place_on_canvas = true })
   const nodes = summarizeNodes({ nodes: created }, null, { endpoints: await ctx.getEndpoints() });
   const placed = place_on_canvas ? ` Added ${nodes.length} to the canvas.` : "";
   return {
-    summary: `${assets.length} file${assets.length === 1 ? " is" : "s are"} available in “${project.name}”.${placed}`,
+    summary: `${assets.length} file${assets.length === 1 ? " is" : "s are"} available in “${sanitizeTitle(project.name)}”.${placed}`,
     data: { state: warnings.length ? "partial" : "ready", project, assets, nodes, ...(warnings.length && { warnings }) },
   };
 }
@@ -161,7 +162,7 @@ export async function save(ctx, input) {
   }
   if (!files.length) throw failure;
   return {
-    summary: `Saved ${files.length} file${files.length === 1 ? "" : "s"} from “${project.name}”.` +
+    summary: `Saved ${files.length} file${files.length === 1 ? "" : "s"} from “${sanitizeTitle(project.name)}”.` +
       (warnings.length ? " Some results were unavailable." : ""),
     data: { state: warnings.length ? "partial" : "ready", project, nodes, files, ...(warnings.length && { warnings }) },
   };

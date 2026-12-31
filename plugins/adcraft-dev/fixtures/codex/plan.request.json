@@ -1,5 +1,10 @@
 {
   "request_key": "plan-example-1",
+  "agent": {
+    "role": "main",
+    "label": "主代理",
+    "model": "gpt-6.3-astra"
+  },
   "target_seconds": 30.0,
   "aspect_ratio": "16:9",
   "items": [

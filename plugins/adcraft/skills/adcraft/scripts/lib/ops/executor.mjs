@@ -1,4 +1,5 @@
 import { AdcraftError } from "../errors.mjs";
+import { projectWork, readReport } from "../codex-folder.mjs";
 import { assertAllowedOrigin } from "../http.mjs";
 import { previewFor } from "../media.mjs";
 import { resolveProject } from "./projects.mjs";
@@ -31,6 +32,7 @@ export async function projectState(ctx, project) {
 }
 
 export function executorFor(state, id) {
+  if (state?.provider_node_ids?.includes(id)) return "provider";
   return state?.nodes.find((node) => node.node_id === id)?.executor ?? state?.generation_executor ?? "provider";
 }
 
@@ -56,7 +58,7 @@ async function workbench(ctx, projectId) {
   const project = await resolveProject(ctx, projectId);
   const state = await projectState(ctx, project);
   if (!state) throw updateRequired();
-  return { api, project, state };
+  return { api, project, state, zh: (await readReport(projectWork(ctx, api, project)))?.language === "zh" };
 }
 
 function details(project, fields) {
@@ -68,15 +70,16 @@ export async function executor(ctx, input) {
   if (!node_id && choice !== "provider") {
     throw new AdcraftError("node_required", "Use adcraft_takeover to switch a project to Codex. Only nodes can inherit.");
   }
-  const { api, project, state } = await workbench(ctx, input.project_id);
+  const { api, project, state, zh } = await workbench(ctx, input.project_id);
   const target = choice === "inherit" ? state.generation_executor : choice;
   if (target === "provider" && executorFor(state, node_id) === "codex" && !confirm_cost) {
     return {
-      summary: "Ask the user before switching to the configured provider. It may charge the user's account. No change was made.",
+      summary: zh ? "切换到模型服务可能产生费用。请先征得用户同意，当前设置未改变。"
+        : "Ask the user before switching to the configured provider. It may charge the user's account. No change was made.",
       data: details(project, {
         state: "needs_confirmation", executor: "codex",
-        next: [{ tool: "adcraft_executor", arguments: { ...input, project_id: project.id, confirm_cost: true },
-          why: "Only after the user explicitly accepts provider billing." }],
+        next: [{ tool: "adcraft_executor", arguments: { project_id: project.id, node_id, executor: choice },
+          why: "Add confirm_cost only after the user explicitly accepts provider billing." }],
       }),
     };
   }
@@ -91,7 +94,8 @@ export async function executor(ctx, input) {
     executor = (await changeProjectExecutor(ctx, project, choice, confirm_cost)).generation_executor;
   }
   return {
-    summary: `Future work on ${node_id || project.name} uses ${executor}. Existing tasks are unchanged.`,
+    summary: zh ? `${node_id ? "此节点" : "此项目"}后续使用${executor === "codex" ? " Codex" : "模型服务"}，现有任务不变。`
+      : `Future work on this ${node_id ? "node" : "project"} uses ${executor === "codex" ? "Codex" : "the provider"}. Existing tasks are unchanged.`,
     data: details(project, { node_id, choice, executor, nodes: node_id ? [{ id: node_id, executor }] : [] }),
   };
 }
@@ -102,7 +106,7 @@ export async function versions(ctx, input) {
   if (action === "restore" && !expected_current_version_id) {
     throw new AdcraftError("current_version_required", "List versions first. Pass the current id as expected_current_version_id.");
   }
-  const { api, project } = await workbench(ctx, input.project_id);
+  const { api, project, zh } = await workbench(ctx, input.project_id);
   const path = `${workflowPath(project)}/nodes/${encodeURIComponent(node_id)}/versions`;
   let versions, changed;
   if (action === "restore") {
@@ -121,14 +125,17 @@ export async function versions(ctx, input) {
     node_id, current_version_id: current?.version_id, nodes: [{ id: node_id, version_id: current?.version_id }],
     versions: versions.map(({ prompt, text, ...item }) => item),
   });
-  if (action === "list") return { summary: `Found ${versions.length} versions.`, data };
+  if (action === "list") return { summary: zh ? `共 ${versions.length} 个版本。`
+    : `Found ${versions.length} version${versions.length === 1 ? "" : "s"}.`, data };
   data.version = shown;
   if (action === "restore") data.changed = changed;
   const preview = await previewFor(ctx, {
     assetId: shown.asset_id, versionId: shown.version_id, mediaType: shown.kind, label: `Version ${shown.version_no}`,
   });
-  const summary = action === "show" ? `Showing version ${shown.version_no}.` : changed
-    ? `Restored ${version_id} as version ${shown.version_no}.` : "That version is already current.";
+  const no = shown.version_no;
+  const summary = action === "show" ? (zh ? `正在显示第 ${no} 版。` : `Showing version ${no}.`)
+    : changed ? (zh ? `已恢复为第 ${no} 版。` : `Restored as version ${no}.`)
+      : (zh ? "这已经是当前版本。" : "That version is already current.");
   return { summary, data, images: preview ? [preview] : [] };
 }
 
@@ -163,17 +170,38 @@ export async function checkFilm(ctx, project, editing_node_id, saved) {
   return verifiedFilm(data, saved);
 }
 
-export function filmSummary(film) {
-  const label = {
+export function filmSummary(film, zh = false) {
+  if (film.exporting) return zh ? "正在导出，请稍候。" : "Exporting the film.";
+  const label = zh ? {
+    final: "成片", preview: "仅供预览", incomplete: "影片尚未完成", ready_to_export: "可以导出",
+  }[film.state] : {
     final: "Final film", preview: "Preview only", incomplete: "Incomplete film", ready_to_export: "Ready to export",
   }[film.state];
   const target = film.target_seconds ?? film.planned_seconds;
-  const issues = film.problems.map((item) => item.message);
-  return [`${label}. Timeline ${film.timeline_seconds}s of ${target}s.`, ...issues].join(" ");
+  const issues = [zh ? `${label}。时间线 ${film.timeline_seconds} 秒，计划 ${target} 秒。`
+    : `${label}. Timeline ${film.timeline_seconds}s of ${target}s.`];
+  if (film.missing_shot_numbers.length) {
+    const numbers = film.missing_shot_numbers.join(zh ? "、" : ", ");
+    const plural = film.missing_shot_numbers.length > 1;
+    issues.push(zh ? `缺少第 ${numbers} 镜。` : `Shot${plural ? "s" : ""} ${numbers} ${plural ? "are" : "is"} missing.`);
+  }
+  for (const code of new Set(film.problems.map(p => p.code))) {
+    const warning = {
+      voice_missing: zh ? "旁白尚未确认。" : "The voice track needs verification.",
+      music_missing: zh ? "配乐尚未确认。" : "The music track needs verification.",
+      sound_missing: zh ? "缺少声音。" : "Sound is missing.",
+      clip_is_local_composition: zh ? "本地合成的视频仅供预览。" : "Locally composed clips are previews only.",
+      clip_outdated: zh ? "部分视频使用了旧版关键帧。" : "Some clips use earlier keyframes.",
+      export_outdated: zh ? "导出文件已过期。" : "The export is out of date.",
+      export_length_wrong: zh ? "导出时长与计划不符。" : "The export length differs from the plan.",
+    }[code];
+    if (warning) issues.push(warning);
+  }
+  return issues.join(zh ? "" : " ");
 }
 
 export async function film(ctx, input) {
-  const { api, project } = await workbench(ctx, input.project_id);
+  const { api, project, zh } = await workbench(ctx, input.project_id);
   const { action = "check", editing_node_id, allow_incomplete = false } = input;
   let film, changed;
   if (action === "assemble") {
@@ -183,14 +211,15 @@ export async function film(ctx, input) {
     ({ film, changed } = data);
     film = verifiedFilm(film);
   } else film = await checkFilm(ctx, project, editing_node_id);
-  const state = ["final", "ready_to_export"].includes(film.state) ? "ready" : "partial";
+  const state = film.exporting ? "working" : ["final", "ready_to_export"].includes(film.state) ? "ready" : "partial";
   const nodes = film.editing_node_id ? [{ id: film.editing_node_id, type: "editing" }] : [];
   const data = details(project, { state, nodes, film, changed, warnings: film.problems.map((issue) => issue.message) });
-  if (film.state === "ready_to_export") {
+  if (film.exporting || film.state === "ready_to_export") {
     data.next = [{ tool: "adcraft_export", arguments: { project_id: project.id, node_id: film.editing_node_id },
-      why: "Render the checked timeline and inspect the export." }];
+      why: film.exporting ? (zh ? "等待本次导出完成并保存文件。" : "Wait for the current export and save it.")
+        : (zh ? "导出并检查影片。" : "Render the checked timeline and inspect the export.") }];
   } else if (film.missing_shot_numbers.length) {
     data.next = [{ tool: "adcraft_tasks", arguments: { project_id: project.id }, why: "Finish the missing shots." }];
   }
-  return { summary: filmSummary(film), data };
+  return { summary: filmSummary(film, zh), data };
 }

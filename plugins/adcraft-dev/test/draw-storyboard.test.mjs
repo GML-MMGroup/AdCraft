@@ -62,7 +62,7 @@ test("a storyboard keeps running across scheduler steps and leads to export", in
   const consent = await call("run", { all_drafts: true });
   assert.equal(consent.state, "needs_confirmation");
   assert.ok(consent.cost.items.every((item) => item.model.startsWith("fake:")));
-  const result = await call("run", consent.next[0].arguments);
+  const result = await call("run", { ...consent.next[0].arguments, confirm_cost: true });
   assert.equal(result.state, "ready", JSON.stringify(result.nodes));
   assert.deepEqual(new Set(result.nodes.map((node) => node.id)), new Set([product, ice, coffee, video]));
   assert.ok(result.nodes.every((node) => node.status === "ready" && node.asset_version_id));

@@ -62,8 +62,8 @@ describe("clip variants and references", { ...integration, concurrency: 2 }, () 
     assert.equal(ask.data.state, "needs_confirmation");
     assert.deepEqual(await stamp(), before);
     const follow = ask.data.next.find((entry) => entry.tool === "adcraft_redraw");
-    assert.equal(follow.arguments.confirm_cost, true);
-    const result = await call("redraw", follow.arguments);
+    assert.notEqual(follow.arguments.confirm_cost, true);
+    const result = await call("redraw", { ...follow.arguments, confirm_cost: true });
     const variant = ready(result, "video");
     explainsTake(ask);
     explainsTake(result);

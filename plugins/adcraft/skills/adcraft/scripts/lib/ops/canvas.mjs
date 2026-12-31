@@ -6,6 +6,8 @@ import { AdcraftError, toAdcraftError } from "../errors.mjs";
 import { previewFor } from "../media.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { openWork } from "./codex-work.mjs";
+import { projectWork, readReport } from "../codex-folder.mjs";
+import { taskTitle } from "../title.mjs";
 import { executorFor, projectState, updateRequired } from "./executor.mjs";
 import { resolveProject } from "./projects.mjs";
 
@@ -434,7 +436,7 @@ async function poll(ctx, project, { nodeIds, turnId, director, canvasView, waitS
     const { current, turn, work, state } = await boundedRead(ctx, timeoutMs, async (request) => {
       const state = await projectState(request, project);
       const local = state?.generation_executor === "codex" || nodeIds?.every((id) => executorFor(state, id) === "codex");
-      const work = openWork(project, state, nodeIds);
+      const work = state && await openWork(projectWork(request, await request.getApi(), project), state, nodeIds);
       if (!canvasView && work) return { work };
       const [current, turn] = await Promise.all([
         watchNodes || local ? snapshot(request, project) : { workflow: { nodes: [] }, runtime: {} },
@@ -538,9 +540,9 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
   }
   await modelGuidance(ctx, data, workflow, runtime);
   if (current.work) {
-    const { state, tasks, queued, next } = current.work.data;
-    Object.assign(data, { state, tasks, queued, next });
-    summary.push(current.work.summary);
+    const { state, tasks, queued, recovery, next, pending } = current.work.data;
+    Object.assign(data, { state, tasks, queued, recovery, next, pending });
+    summary.splice(0, summary.length, current.work.summary);
   }
   const images = attachPreviews ? await previews(ctx, nodes) : [];
   return { summary: summary.join(" "), data, ...(images.length ? { images } : {}) };
@@ -587,8 +589,10 @@ export async function cancel(ctx, input) {
     const { data: task } = await api.post(`${path}/codex/tasks/${encodeURIComponent(input.task_id)}/cancel`, {
       signal: ctx.signal,
     });
+    const zh = (await readReport(projectWork(ctx, api, project)))?.language === "zh";
+    const title = taskTitle(task, zh);
     return {
-      summary: `Cancelled Codex task ${task.task_id}.`,
+      summary: zh ? `${title}已取消。` : `${title} was cancelled.`,
       data: { state: "ready", project, task_id: task.task_id, cancelled_node_ids: [task.node_id],
         nodes: [{ id: task.node_id, status: task.status }], pending: null, next: [], warnings: [] },
     };

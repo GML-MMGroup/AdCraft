@@ -48,7 +48,7 @@ function sessions(mock, res, method, id, body) {
 }
 
 function claim(mock, res, task, body) {
-  const { session_id, agent, take_over } = validateWire("CodexTaskClaimRequest", body);
+  const { session_id, agent, take_over, own_file } = validateWire("CodexTaskClaimRequest", body);
   const session = mock.sessions.get(session_id);
   if (!session?.connected) return reject(res, "codex_session_not_found", {}, 404);
   const { task_id, kind, brief } = task;
@@ -57,9 +57,9 @@ function claim(mock, res, task, body) {
   if (!replayed && task.claim && !task.claim.expired && !take_over && mock.sessions.get(task.claim.session_id)?.connected) {
     return reject(res, "codex_task_claimed", { claimed_by: task.claim.session_id, expires_at: task.claim.expires_at });
   }
-  const required = [kind];
-  if (kind !== "text") required.push("file_return");
-  if (brief.inputs.some(input => input.media_type !== "text")) required.push("reference_input");
+  const required = own_file ? [] : [kind];
+  if (own_file || kind !== "text") required.push("file_return");
+  if (!own_file && brief.inputs.some(input => input.media_type !== "text")) required.push("reference_input");
   for (const ability of required) {
     const { state, reason } = session.abilities[ability];
     if (state === "unknown") return reject(res, "codex_ability_unchecked", { task_id, ability });
@@ -71,7 +71,7 @@ function claim(mock, res, task, body) {
     }
   }
   if (!replayed) {
-    task.claim = { session_id, agent, claimed_at: now(), expires_at: new Date(Date.now() + 1800000).toISOString(),
+    task.claim = { session_id, agent, own_file: Boolean(own_file), claimed_at: now(), expires_at: new Date(Date.now() + 1800000).toISOString(),
       expired: false, count: (task.claim?.count ?? 0) + 1 };
     mock.claims.set(task_id, "cxc_" + randomUUID());
     task.status = "claimed";
@@ -96,6 +96,14 @@ async function submit(mock, task, req, res) {
   if (body.input_version !== task.input_version) return reject(res, "codex_input_version_mismatch");
   if (bytes) assert.equal(sha(bytes), body.file_sha256);
   else assert.ok(body.text?.trim());
+  const contains = body.contains_version_ids ?? [];
+  const known = new Set([...mock.versions.values()].flat().filter(v => v.kind === "audio").map(v => v.version_id));
+  const unknown = contains.filter(version_id => !known.has(version_id));
+  if (unknown.length) {
+    const problems = unknown.map(version_id => ({ code: "contained_version_unknown", expected: "a ready sound version in this project", actual: version_id }));
+    task.error = { code: "codex_result_invalid", message: "Check the sound versions in this mix.", details: { problems }, retryable: true };
+    return reject(res, task.error.code, task.error.details, 422, task.error.message);
+  }
   if (mock.refuse) {
     const problems = [
       { code: "aspect_ratio_mismatch", expected: "16:9", actual: "1254x1254" },
@@ -215,7 +223,17 @@ async function route(mock, req, res) {
   if (path.startsWith("/codex/sessions")) return sessions(mock, res, method, path.split("/")[3], body);
   if (path === "/codex/brief") return send(res, "CodexProjectBrief", mock.brief);
   if (path === "/codex/plan") return send(res, "CodexPlanResult", mock.plan(validateWire("CodexPlanRequest", body)));
-  if (path === "/runs") return reply(res, mock.run(body));
+  if (path === "/runs") {
+    mock.beforeRun?.();
+    const required = body.require_executor;
+    const candidates = mock.brief.nodes.filter(n => body.scope === "all_drafts"
+      ? n.status === "draft" && n.node_type !== "editing" : body.node_ids.includes(n.node_id));
+    const changed = candidates.filter(n => required && n.executor !== required);
+    if (changed.length) return reject(res, "node_executor_changed", {
+      node_ids: changed.map(n => n.node_id), required, executor: changed[0].executor,
+    });
+    return reply(res, mock.run(body));
+  }
   if (path === "/codex/tasks") {
     const all = searchParams.get("status") === "all";
     const node_id = searchParams.get("node_id");

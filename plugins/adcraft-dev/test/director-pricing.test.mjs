@@ -52,7 +52,7 @@ test("Director pricing with in-process FastAPI", {
       source: { kind: "node_output", source_node_id: source.node_id },
       target_node_id: clip.node_id, input_role: "image_reference",
     } });
-    const connected = await respond(first.next[0].arguments);
+    const connected = await respond({ ...first.next[0].arguments, confirm_cost: true });
     assert.equal(connected.state, "needs_confirmation");
     assert.deepEqual(connected.cost, first.cost);
     assert.notEqual(connected.next[0].arguments.cost_id, first.next[0].arguments.cost_id);
@@ -81,7 +81,7 @@ test("Director pricing with in-process FastAPI", {
       }
       return post(path, options);
     });
-    const second = await respond(connected.next[0].arguments);
+    const second = await respond({ ...connected.next[0].arguments, confirm_cost: true });
     const { data: { nodes } } = await api.get(base);
     assert.equal(nodes.find(n => n.node_id === clip.node_id).parameters.duration_seconds, 5);
     assert.ok(nodes.every(n => !n.latest_attempt), "No draft may start on the old approval");
@@ -93,7 +93,7 @@ test("Director pricing with in-process FastAPI", {
     assert.notEqual(updated.pending_id, pending.id);
     assert.equal(updated.pending_id, second.pending.id);
 
-    await respond(updated);
+    await respond({ ...updated, confirm_cost: true });
     assert.equal(runs.length, 3);
     assert.notEqual(runs[1].ifMatch, runs[2].ifMatch);
     assert.ok(runs[1].idempotencyKey);

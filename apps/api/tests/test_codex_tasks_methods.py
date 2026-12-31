@@ -107,12 +107,14 @@ def test_tools_named_after_an_editor_are_editors(canvas, media):
         "FFmpeg (zoompan, libx264)",
         "Python + Pillow",
         "Python script using cv2",
+        "本地 FFmpeg 合成",
+        "用 FFmpeg 脚本",
     ):
         _refused(
             canvas, claim, b"bad", "method_not_allowed", execution=_execution("native_tool", name)
         )
     data = media("png", "testsrc2=s=160x90")
-    for name in ("Imagine with OpenCV", "image_gen, cropped with FFmpeg"):
+    for name in ("Imagine with OpenCV", "image_gen, cropped with FFmpeg", "可灵（FFmpeg 裁切）"):
         result = _accepted(canvas, claim, data, execution=_execution("native_tool", name))
         assert result["execution"]["method"] == "native_tool"
         claim = _open(canvas, "image")

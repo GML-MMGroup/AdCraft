@@ -1,9 +1,10 @@
 import { failure } from "../context.mjs";
+import { projectWork, readReport } from "../codex-folder.mjs";
 import { AdcraftError } from "../errors.mjs";
 import { newIdempotencyKey } from "../http.mjs";
 import { saveMedia } from "../media.mjs";
-import { agreed, assessCost, checkParameters, imageReferenceLimit, loadModels, resolveModel } from "../models.mjs";
-import { titleFrom } from "../title.mjs";
+import { agreed, assessCost, checkParameters, imageReferenceLimit, loadModels, quoteStep, resolveModel } from "../models.mjs";
+import { sanitizeTitle, titleFrom } from "../title.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { loadWorkflow, mutateWorkflow } from "../workflow.mjs";
 import { generationResult, modelGuidance, outputAsset, rememberSaveChoice, summarizeNodes, waitForNodes } from "./canvas.mjs";
@@ -26,31 +27,29 @@ function requiredNode(workflow, id) {
   return node;
 }
 
-function confirm(tool, input, assessment, project, { note, selectionChanged, first } = {}) {
+function confirm(tool, input, assessment, project, { note, selectionChanged, first, override = false } = {}) {
   const { needsConfirmation, cost, costId } = assessment;
   const approved = agreed(input, assessment);
   const changed = approved ? selectionChanged : input.cost_id !== undefined && input.cost_id !== costId;
   const sources = first?.data.next[0].arguments;
   if (sources && !sources.retry_failed && !changed && approved && input.cost_id && cost.billed_by.length) {
     const ids = assessment.split(sources.node_ids);
-    first.data.next.forEach((step, i) => Object.assign(step.arguments, { confirm_cost: true, cost_id: ids[i] }));
+    first.data.next = first.data.next.map((step, i) => ({
+      ...quoteStep(step.tool, step.arguments, ids[i], cost),
+      why: step.why + " Add confirm_cost only for the work the user agreed to.",
+    }));
     first.summary += " The user's approval covers both steps.";
   }
-  if (!changed && (!needsConfirmation || approved)) return null;
+  if (!changed && ((!needsConfirmation && !override) || approved)) return null;
   // With only test models, ask about the video once its references are ready.
-  if (first && !changed && !cost.billed_by.length) return null;
+  if (first && !changed && !cost.billed_by.length && !override) return null;
   const reason = changed ? "The plan changed since the user agreed. Ask for approval again."
     : "Generation needs the user's approval.";
   return {
     summary: `${reason} Nothing was created or started.${note ? " " + note : ""}`,
     data: {
       state: "needs_confirmation", ...(project && { project }), cost,
-      next: [{
-        tool,
-        arguments: { ...input, ...(project && { project_id: project.id }), confirm_cost: true, cost_id: costId },
-        why: cost.billed_by.length ? "Run only after the user agrees to pay for the listed generation."
-          : "Confirm with the user that a free placeholder test is wanted.",
-      }],
+      next: [quoteStep(tool, { ...input, ...(project && { project_id: project.id }) }, costId, cost)],
     },
   };
 }
@@ -262,7 +261,7 @@ async function changedSelection(ctx, workflow, candidates) {
 }
 
 const failedBefore = (node) => node.status === "failed" || node.latest_attempt?.status === "failed";
-const named = (nodes) => nodes.map((node) => `“${node.title}” (${node.node_id})`).join(", ");
+const named = (nodes) => nodes.map((node) => `“${sanitizeTitle(node.title)}” (${node.node_id})`).join(", ");
 
 // The second step names the whole request, because a new reference is then the latest result of the conversation.
 function referencesFirst(workflow, project, sources, problem, repeat) {
@@ -393,25 +392,23 @@ function checkPrepared(prepared, model, bindings) {
   }
 }
 
-async function runSelection(ctx, workflow, input, prepared, state) {
-  let all = !prepared && input.all_drafts;
+async function runSelection(ctx, workflow, input, prepared, state, excluded) {
+  let all = !prepared && input.all_drafts && !excluded.length;
   let candidates;
   if (prepared) {
     requireSources(workflow, prepared.refs);
     candidates = prepared.nodes.map((node) => checkRevision(workflow, node));
   } else {
-    candidates = all ? workflow.nodes : input.node_ids.map((id) => requiredNode(workflow, id));
+    candidates = input.all_drafts ? workflow.nodes.filter(n => !excluded.includes(n.node_id))
+      : input.node_ids.map((id) => requiredNode(workflow, id));
   }
-  const changed = !prepared && !all ? await changedSelection(ctx, workflow, candidates) : null;
+  const changed = !prepared && !input.all_drafts ? await changedSelection(ctx, workflow, candidates) : null;
   let catalog;
   const nodes = [];
   const items = [];
-  const skipped = [];
+  const skipped = excluded.map(node_id => ({ node_id, reason: "provider_override" }));
   for (const node of candidates) {
     const codex = executorFor(state, node.node_id) === "codex";
-    if (prepared && Boolean(prepared.codex) !== codex) {
-      throw new AdcraftError("executor_changed", "The executor changed. Check adcraft_status before starting this node.");
-    }
     const bindings = incoming(workflow, node.node_id);
     const references = boundMedia(bindings);
     const reason = input.all_drafts && skipReason(node, input, codex);
@@ -481,6 +478,23 @@ async function runSelection(ctx, workflow, input, prepared, state) {
   return { nodes, all, skipped, items, catalog };
 }
 
+function stoppedRun(project, state, selected, zh, conflict) {
+  const nodes = selected.map(n => ({ id: n.node_id, title: sanitizeTitle(n.title), executor: executorFor(state, n.node_id) }));
+  const message = conflict
+    ? (zh ? "执行方式已更改，未启动任何任务。请查看当前选择。" : "The executor changed. Nothing started. Review the current choices.")
+    : (zh ? "请把模型服务节点单独运行，每次先确认费用。未启动任何任务。"
+      : "Run provider nodes separately and confirm the cost each time. Nothing started.");
+  return {
+    summary: message,
+    data: {
+      state: "needs_input", project, nodes, executor: state?.generation_executor,
+      code: conflict ? "node_executor_changed" : "separate_runs_required", pending: null, warnings: [],
+      provider_node_ids: nodes.filter(n => n.executor === "provider").map(n => n.id),
+      next: [{ tool: "adcraft_canvas", arguments: { project_id: project.id }, why: message }],
+    },
+  };
+}
+
 function checkRevision(workflow, expected) {
   const current = requiredNode(workflow, expected.node_id);
   if (inProgress(current)) {
@@ -503,11 +517,32 @@ function checkRevision(workflow, expected) {
 export function admission(ctx, project, input, prepared, repeat = { tool: "adcraft_run", arguments: input }) {
   const idempotencyKey = newIdempotencyKey("run");
   let quoted;
+  let required;
   return async ({ workflow, etag, cost }) => {
     const api = await ctx.getApi();
     const state = await projectState(ctx, project);
-    const { nodes, all, skipped, items, catalog } = await runSelection(ctx, workflow, input, prepared, state);
-    if (!nodes.length) return { skipped, ids: [], workflow };
+    const zh = state && (await readReport(projectWork(ctx, api, project)))?.language === "zh";
+    const local = state?.generation_executor === "codex";
+    const selected = input.all_drafts ? workflow.nodes.filter(n => !skipReason(n, input, true))
+      : input.node_ids.map(id => requiredNode(workflow, id));
+    const providers = selected.filter(n => executorFor(state, n.node_id) === "provider");
+    const excluded = local && input.all_drafts ? nodeIds(providers) : [];
+    if (!excluded.length && providers.length && (providers.length !== selected.length || (local && providers.length > 1))) {
+      return { response: stoppedRun(project, state, selected, zh, false) };
+    }
+    const executor = providers.length && !excluded.length ? "provider" : "codex";
+    // Retrying an ETag conflict must not turn the previous offer into a provider request.
+    required ??= executor;
+    if (selected.length && (required !== executor || (prepared && Boolean(prepared.codex) !== (executor === "codex")))) {
+      return { response: stoppedRun(project, state, selected, zh, true) };
+    }
+    const { nodes, all, skipped, items, catalog } = await runSelection(ctx, workflow, input, prepared, state, excluded);
+    const titles = excluded.length && providers.map(node => `“${sanitizeTitle(node.title)}”`).join(", ");
+    const warning = excluded.length && (zh
+      ? `已跳过使用模型服务的节点${titles}。请逐个指定并确认费用后单独运行。`
+      : `Skipped provider nodes ${titles}. Name each one separately and confirm its cost before running it.`);
+    const outcome = { excluded, warning, executor };
+    if (!nodes.length) return { ...outcome, skipped, ids: [], workflow };
     const first = missingReferences(workflow, project, nodes, repeat) ?? outdatedReferences(workflow, project, nodes, repeat);
     if (items.some(Boolean)) {
       if (first?.data.next[0].tool === "adcraft_wait") return { response: first };
@@ -516,7 +551,7 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
       const selectionChanged = quoted !== undefined && quoted !== assessment.costId;
       quoted = assessment.costId;
       // Repeating the whole selection notices a finished source that somebody edits before the user agrees.
-      const confirmation = confirm("adcraft_run", input, assessment, project, { selectionChanged, first });
+      const confirmation = confirm("adcraft_run", input, assessment, project, { selectionChanged, first, override: local });
       if (confirmation) {
         if (!input.all_drafts && skipped.length) {
           confirmation.data.nodes = summarizeNodes(workflow, null, {
@@ -527,8 +562,10 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
         return { response: confirmation };
       }
     }
-    if (first) return { response: first };
+    if (first) return { ...outcome, response: first };
     const json = {
+      // Servers without a choice of executor refuse fields they do not know.
+      ...(state && { require_executor: required }),
       scope: all ? "all_drafts" : "selected_nodes",
       node_ids: all ? [] : nodeIds(nodes),
       retry_failed: prepared ? nodes.some((node) => node.status === "failed") : input.retry_failed === true,
@@ -536,12 +573,18 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
       // Supplying node revisions disables the server's workflow-level check, including binding changes.
       expected_node_revisions: {},
     };
-    const { data } = await api.post(`${workflowPath(project)}/runs`, {
-      json, idempotencyKey, ifMatch: etag, signal: ctx.signal,
-    });
+    let data;
+    try {
+      ({ data } = await api.post(`${workflowPath(project)}/runs`, {
+        json, idempotencyKey, ifMatch: etag, signal: ctx.signal,
+      }));
+    } catch (error) {
+      if (error.code !== "node_executor_changed") throw error;
+      return { response: stoppedRun(project, await projectState(ctx, project), selected, zh, true) };
+    }
     const accepted = new Set([...data.accepted_node_ids, ...data.joined_node_ids, ...(data.waiting_node_ids ?? [])]);
     return {
-      ids: nodeIds(nodes).filter((id) => accepted.has(id)),
+      ...outcome, ids: nodeIds(nodes).filter((id) => accepted.has(id)),
       skipped: all ? data.skipped ?? [] : [...skipped, ...(data.skipped ?? [])],
     };
   };
@@ -617,11 +660,14 @@ export async function run(ctx, input) {
 }
 
 /** Wait for what an admission started and describe it. */
-export async function finishRun(ctx, project, input, { response, ids, skipped, workflow }, start) {
-  if (response) return response;
+export async function finishRun(ctx, project, input, { response, ids, skipped, workflow, excluded, warning, executor }, start) {
+  if (response && !warning) return response;
   const warnings = [];
   let result;
-  if (!ids.length) {
+  if (response) result = response;
+  else if (!ids.length && warning) {
+    result = { summary: warning, data: { state: "ready", project, nodes: [], next: [], pending: null } };
+  } else if (!ids.length) {
     result = await nothingStarted(ctx, project, input, workflow);
   } else {
     await remember(ctx, project, ids, warnings);
@@ -640,7 +686,12 @@ export async function finishRun(ctx, project, input, { response, ids, skipped, w
       };
     }
   }
-  if (skipped.length) result.data.skipped = skipped;
+  if (warning) {
+    result.data.provider_node_ids = excluded;
+    warnings.push(warning);
+  }
+  if (executor && result.data.executor) result.data.executor = executor;
+  if (skipped?.length) result.data.skipped = skipped;
   if (warnings.length) result.data.warnings = [...(result.data.warnings ?? []), ...warnings];
   return result;
 }
@@ -669,7 +720,7 @@ function requireSources(workflow, refs) {
     const source = requiredNode(workflow, ref.node_id);
     if (inProgress(source)) {
       const args = { project_id: workflow.project_id, node_ids: [ref.node_id] };
-      throw new AdcraftError("node_output_not_ready", `Reference “${source.title}” is being generated. Wait, then repeat the request.`, {
+      throw new AdcraftError("node_output_not_ready", `Reference “${sanitizeTitle(source.title)}” is being generated. Wait, then repeat the request.`, {
         details: { next: [{ tool: "adcraft_wait", arguments: args, why: "Wait for the new reference." }] },
       });
     }
@@ -756,7 +807,7 @@ async function saveResults(ctx, result, input, warnings, start) {
     } catch (error) {
       if (ctx.signal?.aborted || (error.code === "cancelled" && !timeout.aborted)) throw error;
       const reason = timeout.aborted ? "The download ran out of time." : failure(error).error.message;
-      warnings.push(`Could not save ${node.title}. ${reason}`);
+        warnings.push(`Could not save ${sanitizeTitle(node.title)}. ${reason}`);
       if (result.data.state === "ready") result.data.state = "partial";
       const args = { project_id: project.id, node_ids: [node.id] };
       if (input.output_dir) args.output_dir = input.output_dir;
@@ -821,9 +872,11 @@ async function generate(ctx, input, project, plan, start) {
     const request = {
       node_ids: nodeIds(nodes), wait_seconds: input.wait_seconds, confirm_cost: input.confirm_cost,
     };
-    const { ids, response } = await admit(ctx, project, request, { ...plan, nodes });
+    const { ids, response, executor } = await admit(ctx, project, request, { ...plan, nodes });
     admitted = Boolean(ids?.length);
-    if (response?.data.cost) {
+    if (response?.data.code === "node_executor_changed") {
+      result = response;
+    } else if (response?.data.cost) {
       result = response;
       const edits = plan.replace ? "The node was updated" : "AdCraft created the drafts";
       result.summary = `The plan changed since the user agreed. ${edits}, but generation has not started.`;
@@ -838,6 +891,7 @@ async function generate(ctx, input, project, plan, start) {
       await remember(ctx, project, ids, warnings);
       if (input.open !== false) warnings.push(...await showCanvas(ctx, project));
       result = await generationResult(ctx, project, ids, { waitSeconds: remaining(start, input) });
+      if (result.data.executor) result.data.executor = executor;
       if (input.save !== false) await saveResults(ctx, result, input, warnings, start);
     }
   } catch (error) {
@@ -928,6 +982,10 @@ export async function redraw(ctx, input) {
   }
   const node = requiredNode(workflow, ids[0]);
   const codex = executorFor(state, node.node_id) === "codex";
+  const override = !codex && state?.generation_executor === "codex";
+  if (override && (!input.node_id || input.mode !== "replace")) {
+    throw new AdcraftError("provider_override", "For this provider node, name its node_id and choose replace. Confirm costs before running.");
+  }
   const replace = codex || input.mode === "replace" ? node : null;
   if (node.execution_mode === "source_only" && ["video", "audio"].includes(node.node_type)) {
     throw new AdcraftError("node_prompt_empty", "Uploaded clips have no prompt to reuse. Describe the clip in adcraft_draw.");
@@ -984,7 +1042,7 @@ export async function redraw(ctx, input) {
   const items = [{ model, parameters }];
   const assessment = replace ? await runCost(ctx, workflow, [node], items, null, [prompt, parameters, requested], state)
     : assessCost(items);
-  const confirmation = confirm("adcraft_redraw", request, assessment, project, { note, first });
+  const confirmation = confirm("adcraft_redraw", request, assessment, project, { note, first, override });
   if (confirmation) return confirmation;
   if (first) return first;
 

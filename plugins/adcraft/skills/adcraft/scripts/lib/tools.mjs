@@ -268,7 +268,7 @@ export const TOOLS = [
     name: "adcraft_run",
     title: "Generate nodes that are waiting on the canvas",
     description:
-      "Start existing canvas nodes. Codex work waits for adcraft_claim when its inputs are ready. Only provider work may incur charges and needs cost approval.",
+      "Run nodes for one executor. In a Codex project all_drafts skips provider overrides. Run each such node separately by ID only after the user approves the cost. Claim ready Codex work with adcraft_claim.",
     properties: {
       project_id: PROJECT_ID,
       node_ids: { type: "array", maxItems: 32, items: { type: "string", minLength: 1 }, description: "Nodes to run. Omit together with all_drafts." },
@@ -450,8 +450,9 @@ export const TOOLS = [
   tool({
     name: "adcraft_claim",
     title: "Prepare a Codex assignment",
-    description: "Main agent only. Claim ready tasks for one agent. Pass each subagent_prompt in full. Check recovered output before generating again. Only take_over to intentionally replace a live claim.",
-    properties: { project_id: PROJECT_ID, task_ids: list(ID, 20, 1), ...AGENT.properties, take_over: { type: "boolean", default: false } },
+    description: "Main agent only. Name the reported worker model or claim as main for main-only tools. Use own_file for the exact file the user named. Check recovered outputs first. Pass each subagent_prompt in full. Only take_over to intentionally replace a live claim.",
+    properties: { project_id: PROJECT_ID, task_ids: list(ID, 20, 1), ...AGENT.properties,
+      take_over: { type: "boolean", default: false }, own_file: { type: "boolean", default: false } },
     required: ["task_ids", "role", "label"], annotations: LOCAL_CHANGE,
     run: operation("codex", "claim"),
   }),
@@ -471,12 +472,13 @@ export const TOOLS = [
   tool({
     name: "adcraft_submit",
     title: "Return a reviewed result",
-    description: "Main agent only. Inspect the finished file or text first. Give its absolute file path and reviewed file_sha256, or text. Name the actual maker, method and tool. Describe what you checked. Local composition requires explicit user consent and is always a preview.",
+    description: "Main agent only. Send reviewed text or an absolute file path and file_sha256. Generated files belong in out. Name the actual maker, method, tool and checks. Use local_composition only for audio mixes with contains_version_ids or explicitly requested video previews. Only clips need preview consent.",
     properties: {
       project_id: PROJECT_ID, task_id: ID, file: string(4096), file_sha256: { type: "string", minLength: 64, maxLength: 64 },
       text: string(60000), structured_content: { type: "object", additionalProperties: true },
       method: oneOf("native_tool", "model_text", "local_composition", "user_file"),
       agent: AGENT, tool: string(), model: string(), review_note: string(600),
+      contains_version_ids: list(ID, 8),
       allow_local_composition: { type: "boolean", default: false },
     },
     required: ["task_id", "method", "agent", "review_note"], annotations: LOCAL_CHANGE,
@@ -509,7 +511,7 @@ export const TOOLS = [
     title: "Change who does the work",
     description: "Only with the user's agreement, switch one node or return the project to provider. Set confirm_cost only after explicit acceptance of provider billing. To switch a project to Codex use adcraft_takeover.",
     properties: { project_id: PROJECT_ID, node_id: ID, executor: oneOf("provider", "codex", "inherit"), confirm_cost: CONFIRM_COST },
-    required: ["executor"], annotations: LOCAL_CHANGE,
+    required: ["executor"], annotations: { ...GENERATES, destructiveHint: true },
     run: operation("executor", "executor"),
   }),
 ];

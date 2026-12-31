@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { clip, music, picture } from "./media.mjs";
 
 export const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
-export const tool = "FFmpeg (scripted acceptance fixture)";
+export const tool = "Scripted acceptance fixture (FFmpeg)";
 export const noVideo = "No video generation tool in this session.";
 const abilities = ["text", "reference_input", "image", "video", "audio", "file_return"];
 const types = { image: ["image/png", "png"], video: ["video/mp4", "mp4"], audio: ["audio/wav", "wav"] };
@@ -104,7 +104,7 @@ export class Client {
   async connect(overrides = {}) {
     const session_id = "cxs_" + randomUUID();
     const report = {
-      session_id, label: "Scripted acceptance supervisor",
+      session_id, workflow_id: decodeURIComponent(this.path.split("/").at(-1)), label: "Scripted acceptance supervisor",
       abilities: Object.fromEntries(abilities.map(name => [name, overrides[name] ?? {
         state: "available", tool: types[name] ? tool : "acceptance harness",
         runs_in: name === "file_return" ? "main" : "both",
@@ -146,7 +146,7 @@ export class Client {
     const match = canvas.headers.get("etag");
     assert.ok(match, "Missing workflow ETag");
     const run = await this.wf("/runs", "POST", {
-      scope: "selected_nodes", node_ids, source_action: "canvas_run", retry_failed: false,
+      scope: "selected_nodes", node_ids, source_action: "canvas_run", retry_failed: false, require_executor: "codex",
     }, { "If-Match": match });
     assert.deepEqual(run.skipped, []);
     assert.deepEqual(new Set([...run.accepted_node_ids, ...run.joined_node_ids, ...run.waiting_node_ids]), new Set(node_ids));

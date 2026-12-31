@@ -98,14 +98,14 @@ export async function createSession({
 
   function context({
     signal = new AbortController().signal, progress = () => {}, isolated = false,
-    memory = isolated ? emptySession() : session,
+    memory = isolated ? emptySession() : session, codexIdentity = null,
   } = {}) {
     let api;
     let connected;
     let checked = false;
     const ctx = {
       config, env, cwd, state: isolated ? isolatedState : state, signal, log, progress, getApi, getEndpoints,
-      session: memory, mcp,
+      session: memory, mcp, codexIdentity,
       // All calls share the connection. Drop it when its address turns out to be closed or taken.
       reconnect() {
         connection = null;

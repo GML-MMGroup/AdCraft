@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 
 import { pageUrl } from "../browser.mjs";
+import { projectWork, readReport } from "../codex-folder.mjs";
 import { checkStartFolder, repoFromFolder, stopConfig, writeConfig } from "../config.mjs";
 import { AdcraftError } from "../errors.mjs";
 import { ApiClient, isLoopbackHost } from "../http.mjs";
@@ -100,33 +101,39 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
         follow("adcraft_start", {}, "Start AdCraft.");
       }
   }
-  let selected;
-  if (api && listModels) {
+  let selected, checked;
+  if (api && (listModels || (status === "ready" && ctx.session?.project))) {
     const project = await projectForStatus(ctx, projectId);
     selected = project && await projectState(ctx, project);
+    if (selected?.generation_executor === "codex" || selected?.nodes.some(n => n.executor === "codex")) {
+      checked = await readReport(projectWork(ctx, await ctx.getApi(), project));
+    }
     data.executor = selected?.generation_executor ?? null;
     data.connection = selected?.connection ?? null;
-    data.abilities = selected?.connection?.session?.abilities ?? null;
+    data.abilities = checked?.abilities ?? null;
     if (project) {
       data.project = project;
       data.codex_supported = Boolean(selected);
     }
   }
+  const zh = checked?.language === "zh" && status === "ready";
   if (selected?.generation_executor === "codex") {
-    data.models = [];
-    summary += selected.connection?.connected ? " Codex is connected." : " Waiting for Codex to take over.";
-    follow(selected.connection?.connected ? "adcraft_tasks" : "adcraft_takeover", { project_id: data.project.id },
-      "Check this session's abilities before working on Codex tasks.");
+    if (listModels) data.models = [];
+    const connected = checked && selected.connection?.connected;
+    if (zh) summary = `AdCraft 已就绪（${web || api}）。` + (connected ? "Codex 已连接。" : "等待当前 Codex 会话接手。");
+    else summary += connected ? " Codex is connected." : " Waiting for this Codex session to take over.";
+    follow(connected ? "adcraft_tasks" : "adcraft_takeover", { project_id: data.project.id },
+      zh ? "先检查当前会话的能力及任务。" : "Check this session's abilities and tasks.");
   } else if (api && (listModels || status === "ready")) {
     try {
       const catalog = await readModels(ctx, api, listModels);
       if (listModels) addModelList(data, catalog, mock);
-      const warning = setupWarning(catalog, mock);
+      const warning = setupWarning(catalog, mock, Boolean(data.project));
       if (warning) {
         data.warnings = [warning];
         if (status === "ready" && web) {
           summary = "AdCraft is running at " + web + ".";
-          follow("adcraft_open", { page: "models" }, "API Space is where the user sets up models.");
+          if (data.project) follow("adcraft_open", { page: "models" }, "API Space is where the user sets up models.");
         }
       }
     } catch {
@@ -134,11 +141,16 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
       data.warnings = ["Could not read the model catalog. Check adcraft_status again in a moment."];
     }
   }
+  if (status === "ready" && (!data.project || selected?.generation_executor === "codex")) {
+    summary += zh ? "模型服务需要密钥。Codex 可使用本次会话的工具制作内容，无需模型服务密钥。"
+      : " Model providers need keys. Codex can create content without a provider key using this conversation's tools.";
+  }
   if (data.codex_supported === false) (data.warnings ??= []).push(updateRequired().message);
   if (sessionBound) {
     (data.warnings ??= []).push("AdCraft stops when this app closes. Keep this app open until AdCraft is ready.");
   } else if (ctx.mcp && data.started?.length && data.state !== "failed") {
-    summary += (data.started.includes("install") ? " Installation" : " AdCraft") + " keeps running after the chat closes.";
+    summary += zh ? "关闭聊天后 AdCraft 仍会运行。"
+      : (data.started.includes("install") ? " Installation" : " AdCraft") + " keeps running after the chat closes.";
   }
   if (stoppable) {
     data.stop_command = STOP_COMMAND + (stack.repo ? " --folder " + shellPath(stack.repo) : "");
@@ -178,7 +190,7 @@ function addModelList(data, { defaults, items, textModels }, mock) {
   if (providers.size) data.providers_needing_keys = [...providers].sort();
 }
 
-function setupWarning({ defaults, items }, mock) {
+function setupWarning({ defaults, items }, mock, providerProject) {
   const placeholders = [];
   const missing = [];
   for (const [type, label] of Object.entries({ image: "pictures", video: "clips", audio: "sound" })) {
@@ -196,7 +208,8 @@ function setupWarning({ defaults, items }, mock) {
   }
   if (!issues.length) return;
   const message = issues.length === 2 ? issues.join(", and ") : list.format(issues);
-  return message[0].toUpperCase() + message.slice(1) + ". Enter a provider key in API Space and choose your default models.";
+  const instruction = providerProject ? " Enter a provider key in API Space and choose your default models." : "";
+  return message[0].toUpperCase() + message.slice(1) + "." + instruction;
 }
 
 export async function status(ctx, { project_id } = {}) {

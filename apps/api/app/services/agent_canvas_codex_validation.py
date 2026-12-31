@@ -51,7 +51,7 @@ _METHODS = {
     "audio": ("native_tool", "user_file", "local_composition"),
 }
 _LOCAL_EDITOR = re.compile(
-    r"(?:local|python|py|script|using|with)*"
+    r"(?:local|python|py|script|using|with|本地|使用|通过|脚本|用)*"
     r"(?:ffmpeg|moviepy|remotion|opencv|cv2|imagemagick|magick|manim|pillow|localcomposition)"
 )
 _Problems = list[dict[str, object]]

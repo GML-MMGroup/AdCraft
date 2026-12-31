@@ -5,7 +5,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
-import { endSessions, register } from "../../adcraft/skills/adcraft/scripts/lib/codex-session.mjs";
+import { checkedSession, createIdentity, endSessions, register } from "../../adcraft/skills/adcraft/scripts/lib/codex-session.mjs";
 import { ApiClient } from "../../adcraft/skills/adcraft/scripts/lib/http.mjs";
 import { codexMock, media } from "../codex-mock.mjs";
 import { example, validateWire } from "../codex-schema.mjs";
@@ -15,7 +15,7 @@ const { project_id } = example("brief");
 const { abilities, agent_model } = example("session-report.request");
 const takeover = { project_id, abilities, agent_model };
 const agent = example("claim.request").agent;
-const plan = example("plan.request");
+const { agent: author, ...plan } = example("plan.request");
 const product = plan.items[1];
 const byShot = (n) => ({ shot_number: n });
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -30,6 +30,9 @@ test("the wire checker covers the published examples and rejects wrong request a
     receipt: "CodexSubmissionReceipt", "session-report.request": "CodexSessionReport", session: "CodexSession",
     "submission.request": "CodexTaskSubmission", tasks: "CodexTaskList", versions: "NodeVersionList",
   })) validateWire(type, example(name));
+  assert.equal(author.role, "main");
+  assert.deepEqual(example("project-state").provider_node_ids, []);
+  assert.equal(example("film.final").exporting, false);
   assert.throws(() => validateWire("CodexTaskSubmission", { ...example("submission.request"), file_sha256: "bad" }));
   assert.throws(() => validateWire("CodexTaskList", { ...example("tasks"), tasks: [{ status: "done" }] }));
 });
@@ -62,6 +65,24 @@ test("one unref'd 60-second timer sends heartbeats, ignores failures silently an
   }
   assert.ok(cleared.mock.calls.some(call => call.arguments[0] === timer));
   assert.equal(mock.requests.at(-1).method, "DELETE");
+});
+
+test("MCP thread identities are separate and every takeover reports its workflow", async t => {
+  const mock = await codexMock(t);
+  const api = new ApiClient({ origin: mock.origin });
+  const first = createIdentity();
+  const second = createIdentity();
+  const report = { ...takeover, workflow_id: example("brief").workflow_id };
+  const work = identity => ({ api, mcp: true, codexIdentity: identity, workflow_id: report.workflow_id });
+  const a = await register(work(first), report);
+  assert.equal(a.session_id, first.sessionId);
+  assert.equal(mock.requests.find(request => request.path === "/codex/sessions").body.workflow_id, report.workflow_id);
+  await assert.rejects(() => checkedSession(work(second)), error => error.code === "codex_ability_unchecked");
+  const b = await register(work(second), report);
+  assert.notEqual(a.session_id, b.session_id);
+  assert.equal((await checkedSession(work(first))).abilities.image.state, "available");
+  assert.equal((await checkedSession(work(second))).abilities.image.state, "available");
+  await endSessions();
 });
 
 async function begin(t, items = [product], report = takeover) {

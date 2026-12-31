@@ -229,6 +229,15 @@ export function assessCost(items, inputs) {
   };
 }
 
+// A quotation can be repeated by the host. It must never carry its own consent.
+export function quoteStep(tool, { confirm_cost, ...args }, cost_id, cost) {
+  return {
+    tool, arguments: { ...args, cost_id },
+    why: cost.billed_by.length ? "Add confirm_cost only after the user agrees to the listed provider charges."
+      : "Add confirm_cost only after the user confirms the free placeholder test.",
+  };
+}
+
 /** The user agreed to the plan they saw. If someone changed it on the canvas since, ask again. */
 export function agreed({ confirm_cost, cost_id }, { costId, matchesRepeat }) {
   return confirm_cost === true && (cost_id === undefined || cost_id === costId || matchesRepeat?.(cost_id) === true);

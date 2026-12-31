@@ -177,14 +177,15 @@ async function journey(t, protocol) {
     assert.equal(item.media, "video");
     assert.equal(item.count, 1);
     assert.ok(item.model);
-    const repeat = ask.next.find(next => next.tool === "adcraft_draw" && next.arguments.confirm_cost === true);
-    assert.ok(repeat, "Missing ready-to-use confirmation");
+    const repeat = ask.next.find(next => next.tool === "adcraft_draw");
+    assert.ok(repeat, "Missing quotation");
+    assert.notEqual(repeat.arguments.confirm_cost, true);
     for (const field of ["project_id", "prompt", "media", "duration_seconds", "resolution", "references"]) {
       assert.deepEqual(repeat.arguments[field], input[field], "Confirmation changed " + field);
     }
     let confirmed;
     try {
-      confirmed = success("draw", await videoCall("draw", repeat.arguments));
+      confirmed = success("draw", await videoCall("draw", { ...repeat.arguments, confirm_cost: true }));
     } finally {
       const completed = await workflow(wid);
       const videos = completed.nodes.filter(n => n.node_type === "video");

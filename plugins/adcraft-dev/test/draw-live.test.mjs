@@ -143,13 +143,13 @@ async function referenceRun(t) {
   assert.deepEqual(await readStamp(), before);
   await edit({ parameters: { duration_seconds: 5 } });
   const changed = await readStamp();
-  const updated = await call("run", first.data.next[0].arguments);
+  const updated = await call("run", { ...first.data.next[0].arguments, confirm_cost: true });
   assert.equal(updated.data.state, "needs_confirmation");
   assert.match(updated.summary, /changed/i);
   assert.equal(updated.data.cost.items.find((item) => item.media === "video").duration_seconds, 5);
   assert.deepEqual(await readStamp(), changed);
   assert.equal((await current()).latest_attempt, null);
-  const done = await call("run", updated.data.next[0].arguments);
+  const done = await call("run", { ...updated.data.next[0].arguments, confirm_cost: true });
   ready(done, 2);
   const runtime = (await api.get(path + "/runtime")).data.node_runtime[clip.node_id];
   assert.deepEqual(runtime.omitted_optional_inputs, []);
@@ -164,7 +164,7 @@ async function referenceRun(t) {
   assert.equal((await current()).status, "ready");
   const rerun = await call("run", selection);
   assert.equal(rerun.data.state, "needs_confirmation");
-  assert.notEqual(ready(await call("run", rerun.data.next[0].arguments)).asset_version_id, result.output_asset_version_id);
+  assert.notEqual(ready(await call("run", { ...rerun.data.next[0].arguments, confirm_cost: true })).asset_version_id, result.output_asset_version_id);
   const second = ready(await call("draw", { prompt: "Sea", open: false, save: false }));
   await connect(second.id);
   assert.equal((await call("run", selection)).data.state, "needs_confirmation");
@@ -224,8 +224,8 @@ async function mediaConsent(t) {
   assert.deepEqual(await readStamp(), before);
   t.diagnostic(`Unconfirmed video and invalid ratio left [revision,nodes,bindings,assets] at ${before}`);
   const confirmed = refusal.data.next.find((entry) => entry.tool === "adcraft_draw");
-  assert.equal(confirmed.arguments.confirm_cost, true);
-  const video = ready(await call("draw", confirmed.arguments));
+  assert.notEqual(confirmed.arguments.confirm_cost, true);
+  const video = ready(await call("draw", { ...confirmed.arguments, confirm_cost: true }));
   assert.equal(video.type, "video");
   assert.ok((await content(video)).length > 0);
   const after = await readStamp();

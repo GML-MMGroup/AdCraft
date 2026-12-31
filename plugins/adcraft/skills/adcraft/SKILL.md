@@ -31,8 +31,8 @@ identified references. Ask for JPEG or PNG copies of HEIC photos.
   Never make or upload substitutes. Use `adcraft_draw` for one-off media and
   `adcraft_redraw` for a variant. Replace only on request. For a complete ad
   send the user's exact brief to `adcraft_chat` and follow the
-  [director guide](references/director.md). Leave `confirm_cost` false until
-  the user approves the named provider and specific run. Use `adcraft_wait`
+  [director guide](references/director.md). Add `confirm_cost: true` only
+  after approval of the named provider and run. Use `adcraft_wait`
   for running provider jobs and director turns. Never resubmit a working job.
 
 ## Show the result

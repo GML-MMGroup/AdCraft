@@ -1,10 +1,14 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import { AdcraftError } from "../errors.mjs";
 import { assertAllowedOrigin } from "../http.mjs";
+import { sanitizeTitle, taskTitle } from "../title.mjs";
 import { failure } from "../context.mjs";
-import { checkedSession, register, sessionId } from "../codex-session.mjs";
+import { checkedSession, register, sessionIdFor } from "../codex-session.mjs";
 import {
-  currentClaim, locked, prepare, projectFolder, recover, saveClaim, sha, taskPath,
+  currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, sha, taskPath,
 } from "../codex-folder.mjs";
+import { guidance } from "./codex-work.mjs";
 import { returnResult } from "../codex-submit.mjs";
 import { changeProjectExecutor, projectState, updateRequired } from "./executor.mjs";
 import { projectForStatus, remember, resolveProject, showCanvas } from "./projects.mjs";
@@ -14,9 +18,7 @@ async function open(ctx, projectId, { select = true } = {}) {
   assertAllowedOrigin(api.origin);
   const project = select ? await resolveProject(ctx, projectId) : await projectForStatus(ctx, projectId);
   if (!project) throw new AdcraftError("no_project", "Choose a project_id with adcraft_projects, or create a new project.");
-  const path = "/api/v2/workflows/" + encodeURIComponent(project.workflow_id) + "/codex";
-  const root = projectFolder(ctx.config.dir, api.origin, project.workflow_id);
-  return { api, project, path, root, signal: ctx.signal, mcp: ctx.mcp };
+  return projectWork(ctx, api, project);
 }
 
 async function get(work, suffix, query) {
@@ -39,25 +41,7 @@ function next(project, tool, why, args = {}) {
   return [{ tool, arguments: { project_id: project.id, ...args }, why }];
 }
 
-function continueWork(project, tasks, recovery, brief) {
-  const recovered = recovery.find(entry => !entry.other_session && (entry.files.length || entry.pending));
-  if (recovered) {
-    return next(project, recovered.reclaim ? "adcraft_claim" : "adcraft_submit",
-      "Review the recovered output and verify its input version. Do not generate it again.",
-      recovered.reclaim ? { task_ids: [recovered.task_id], ...recovered.agent }
-        : { task_id: recovered.task_id, ...recovered.pending?.execution, file: recovered.pending?.file,
-          file_sha256: recovered.pending?.file_sha256 });
-  }
-  const ready = tasks.find(task => task.status === "waiting" || (task.status === "claimed" &&
-    (task.claim?.expired || recovery.some(entry => entry.task_id === task.task_id && entry.reclaim))));
-  if (ready) {
-    const role = ready.kind === "text" ? "planning" : ready.kind;
-    return next(project, "adcraft_claim", "Use the actual agent label and model.", { task_ids: [ready.task_id], role, label: role });
-  }
-  if (tasks.some(task => task.status === "claimed" || task.status === "publishing")) {
-    return next(project, "adcraft_tasks", "Check current assignments and review returned files.");
-  }
-  if (!brief) return [];
+function nextProjectStep(project, brief) {
   if (!brief.plan.exists) return next(project, "adcraft_plan", "Use the settled facts and pinned material versions.");
   const drafts = brief.nodes.filter(node => node.executor === "codex" && !node.has_result &&
     node.node_type !== "editing" && node.status === "draft").map(node => node.node_id);
@@ -86,7 +70,9 @@ export async function takeover(ctx, input) {
     return {
       summary: question,
       data: {
-        project, state: "needs_input", executor: "provider", pending: { question }, nodes: brief.nodes,
+        project, state: "needs_input", executor: "provider", pending: { question },
+        nodes: brief.nodes.filter(n => !input.node_id || n.node_id === input.node_id)
+          .map(({ title }) => ({ title: sanitizeTitle(title) })),
         next: next(project, "adcraft_takeover", "Only after the user requests Codex in this conversation.",
           { node_id: input.node_id, use_codex: true }),
         warnings: [],
@@ -97,7 +83,7 @@ export async function takeover(ctx, input) {
   if (input.node_id && node?.executor !== "codex") {
     throw new AdcraftError("codex_required", "Choose an existing Codex node. Use adcraft_executor for an authorized change.");
   }
-  const session = await register(work, input);
+  const session = await register(work, { ...input, workflow_id: project.workflow_id, language: brief.language });
   if (!node && brief.generation_executor === "provider") {
     await changeProjectExecutor(ctx, project, "codex");
     brief = await get(work, "/brief");
@@ -105,7 +91,19 @@ export async function takeover(ctx, input) {
   if (!node && brief.generation_executor !== "codex") throw new AdcraftError("executor_changed", "Check the current project executor.");
   await remember(ctx, work.api, project);
   const { abilities, agent_model } = session;
-  const { nodes, facts, open_question, materials, plan } = brief;
+  const { facts, open_question, plan } = brief;
+  const scope = new Set(node ? [node.node_id] : []);
+  if (node) {
+    const byId = new Map(brief.nodes.map(n => [n.node_id, n]));
+    for (const id of scope) {
+      for (const source of byId.get(id)?.input_node_ids ?? []) scope.add(source);
+    }
+  }
+  const nodes = node ? brief.nodes.filter(n => scope.has(n.node_id)) : brief.nodes;
+  const materials = node ? brief.materials.filter(m => scope.has(m.node_id)) : brief.materials;
+  const state = brief.generation_executor === "codex" ? await projectState(ctx, project) : null;
+  const provider_node_ids = state ? [...new Set([...(state.provider_node_ids ?? []),
+    ...state.nodes.filter(n => n.executor === "provider").map(n => n.node_id)])].filter(id => !node || scope.has(id)) : [];
   const list = await get(work, "/tasks", { status: "all", node_id: input.node_id, limit: 100 });
   const attempts = list.tasks;
   const queued = list.queued.filter(item => !node || item.node_id === node.node_id);
@@ -116,21 +114,33 @@ export async function takeover(ctx, input) {
   for (const kind of ["text", "image", "video", "audio"]) {
     capabilities[kind] = { ...capability(abilities, kind, false), with_references: capability(abilities, kind, true) };
   }
-  if (abilities.video.tool === "local_composition") capabilities.video.preview_only = true;
+  if (localEditor(abilities.video.tool)) capabilities.video.preview_only = true;
   const warnings = Object.entries(abilities).filter(([, a]) => a.state !== "available")
     .map(([kind, a]) => kind + " — " + (a.reason || a.state));
   if (agent_model.reason) warnings.push(agent_model.reason);
+  if (provider_node_ids.length) {
+    const titles = nodes.filter(n => provider_node_ids.includes(n.node_id)).map(n => sanitizeTitle(n.title)).join(", ");
+    warnings.push(brief.language === "zh"
+      ? `“${titles}”仍使用模型服务，单独运行前须确认费用。用户同意后，可逐个调用 adcraft_executor，设置为 inherit 以改用 Codex。`
+      : `“${titles}” still use the provider. Confirm costs before each separate run. With consent, use adcraft_executor with inherit on each to switch to Codex.`);
+  }
   if (input.open !== false) warnings.push(...await showCanvas(ctx, project));
   ctx.session.accepted++;
+  const { summary, ...action } = guidance(project, tasks, queued, recovery, session);
+  if (!action.next.length && !node) action.next = nextProjectStep(project, brief);
+  if (!action.next.length && node?.status === "draft" && !node.has_result && node.node_type !== "editing") {
+    action.next = next(project, "adcraft_run", "Start just this Codex node.", { node_ids: [node.node_id] });
+  }
+  const title = sanitizeTitle(project.name);
   return {
-    summary: brief.language === "zh" ? `已接手《${project.name}》。当前有 ${tasks.length} 个待处理任务。`
-      : `Connected to “${project.name}” with ${tasks.length} open tasks.`,
+    summary: brief.language === "zh" ? `已接手《${title}》。${summary}` : `Connected to “${title}”. ${summary}`,
     data: {
-      state: "ready", project, executor: brief.generation_executor, node_id: input.node_id, session_id: sessionId, abilities, agent_model, capabilities,
+      ...action, project, executor: brief.generation_executor, node_id: input.node_id,
+      session_id: sessionIdFor(work), abilities, agent_model, capabilities,
       language: brief.language, workflow_revision: brief.workflow_revision, media_execution_mode: brief.media_execution_mode,
       target_seconds: brief.target_seconds, aspect_ratio: brief.aspect_ratio, facts,
-      direction: facts.find(f => f.key === "world_setting")?.value, open_question, pending: null,
-      materials, nodes, plan, tasks, queued, recovery, warnings, next: continueWork(project, tasks, recovery, node ? null : brief),
+      direction: facts.find(f => f.key === "world_setting")?.value, open_question,
+      materials, nodes, plan, tasks, queued, recovery, warnings, provider_node_ids,
     },
   };
 }
@@ -143,12 +153,17 @@ export async function plan(ctx, { project_id, request_key, ...body }) {
   if (state.generation_executor !== "codex") {
     throw new AdcraftError("codex_required", "Ask the user before switching this project with adcraft_takeover.");
   }
+  const hasText = body.items.some(item => item.text);
+  const report = hasText ? await checkedSession(work) : await readReport(work);
+  const zh = report?.language === "zh";
+  if (hasText) body.agent = { role: "main", label: zh ? "主代理" : "Main agent", model: report.abilities.text.model };
   const json = { request_key: request_key ?? "plan-" + sha(JSON.stringify(body)), ...body };
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
   const nextStep = next(project, "adcraft_canvas", "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
   return {
-    summary: `Storyboard saved. ${data.shot_count} shots, ${data.planned_seconds}s. No generation started.`,
+    summary: zh ? `已保存分镜，共 ${data.shot_count} 镜，${data.planned_seconds} 秒。尚未开始生成。`
+      : `Storyboard saved. ${data.shot_count} shots, ${data.planned_seconds}s. No generation started.`,
     data: { state: "ready", project, nodes, plan: data, pending: null, warnings: [], next: nextStep },
   };
 }
@@ -156,29 +171,42 @@ export async function plan(ctx, { project_id, request_key, ...body }) {
 export async function tasks(ctx, { project_id, shot_number, node_id, status = "all" }) {
   const work = await open(ctx, project_id);
   const { project } = work;
-  const list = await get(work, "/tasks", { node_id, status, limit: 100 });
   const selected = item => (!shot_number || item.shot_number === shot_number) && (!node_id || node_id === item.node_id);
+  const query = { node_id, status, limit: 100 };
+  let list = await get(work, "/tasks", query);
+  // A server still admitting the run may briefly show a queue with no dependencies.
+  const scheduling = q => selected(q) && !q.waiting_for_node_ids?.length;
+  if (list.queued.some(scheduling)) {
+    const timeout = AbortSignal.timeout(3000);
+    const signal = AbortSignal.any([work.signal, timeout]);
+    try {
+      do {
+        await delay(150, undefined, { signal });
+        list = await get({ ...work, signal }, "/tasks", query);
+      } while (list.queued.some(scheduling));
+    } catch (error) {
+      if (!timeout.aborted || work.signal.aborted) throw error;
+    }
+  }
   const tasks = list.tasks.filter(selected).map(compact);
   const queued = list.queued.filter(selected);
-  const recovery = await recover(work, tasks);
+  const report = await readReport(work);
+  const recovery = report ? await recover(work, tasks) : [];
   const nodes = [...tasks, ...queued.map(t => ({ ...t, status: "queued" }))].map(t => ({
     id: t.node_id, title: t.title, shot_number: t.shot_number, status: t.status === "claimed" ? "working" : t.status,
   }));
-  return {
-    summary: `${tasks.length} task attempts, ${queued.length} queued nodes. Check waiting_for_node_ids for missing inputs.`,
-    data: { state: "ready", project, tasks, queued, recovery, nodes, pending: null, warnings: [],
-      next: continueWork(project, tasks, recovery) },
-  };
+  const { summary, ...action } = guidance(project, tasks, queued, recovery, report);
+  return { summary, data: { ...action, project, tasks, queued, recovery, nodes, warnings: [] } };
 }
 
-export async function claim(ctx, { project_id, task_ids, take_over, role, label, model }) {
+export async function claim(ctx, { project_id, task_ids, take_over, own_file = false, role, label, model }) {
   const work = await open(ctx, project_id);
   const claims = [];
   const problems = [];
   for (const id of new Set(task_ids)) {
     work.signal.throwIfAborted();
     try {
-      const claim = await locked(work, id, () => prepare(work, id, { role, label, model }, take_over));
+      const claim = await locked(work, id, () => prepare(work, id, { role, label, model }, take_over, own_file));
       claims.push(claim);
     } catch (error) {
       if (task_ids.length === 1 || work.signal.aborted) throw error;
@@ -186,7 +214,8 @@ export async function claim(ctx, { project_id, task_ids, take_over, role, label,
     }
   }
   return {
-    summary: `${claims.length} assignments prepared. Check existing files before delegating.`,
+    summary: (await readReport(work))?.language === "zh" ? `已准备 ${claims.length} 项任务。请先检查已有文件。`
+      : `${claims.length} assignment${claims.length === 1 ? "" : "s"} prepared. Check existing files before delegating.`,
     data: {
       state: !problems.length ? "ready" : claims.length ? "partial" : "failed", project: work.project, claims, problems,
       nodes: claims.map(c => ({ id: c.node_id, shot_number: c.shot_number, status: "working" })),
@@ -206,13 +235,18 @@ export async function report(ctx, { project_id, task_id, stage, note, problem, m
     const claim_id = record?.claim_id;
     const remark = (note || message)?.trim().slice(0, 300) || undefined;
     const action = stop ? "fail" : stage === "release" ? "release" : "progress";
-    if (stop && !claim_id) await checkedSession(work);
-    const json = stop ? { session_id: sessionId, claim_id, outcome: stage, problem, message, retryable }
+    const json = stop ? { session_id: sessionIdFor(work), claim_id, outcome: stage, problem, message, retryable }
       : action === "release" ? { claim_id, note: remark } : { claim_id, stage, note: remark };
     const { data } = await api.post(taskPath(work, task_id) + "/" + action, { json, signal });
     if (record && action !== "progress") await saveClaim(work, { ...record, released: true, pending: null });
+    const zh = (await readReport(work))?.language === "zh";
+    const actionName = zh ? {
+      preparing: "正在准备", designing: "正在设计", generating: "正在生成", checking: "正在检查",
+      submitting: "正在提交", release: "已交回", blocked: "受阻", failed: "失败",
+    }[stage] : stage === "release" ? "released" : stage;
+    const title = taskTitle(data, zh);
     return {
-      summary: `${data.title} — ${stage}. ${stop ? message : remark ?? ""}`.trim(),
+      summary: (zh ? `${title}${actionName}。` : `${title} is ${actionName}. `) + (stop ? message : remark ?? ""),
       data: { state: "ready", project, task: compact(data), nodes: [{ id: data.node_id, status: data.status }],
         warnings: [], pending: null, next: next(project, "adcraft_tasks", "Continue the other assignments.") },
     };
@@ -229,7 +263,7 @@ export async function submit(ctx, input) {
       const list = await get(work, "/tasks", { status: "open", limit: 100 });
       const ready = list.tasks.filter(t => released_node_ids.includes(t.node_id) && t.status === "waiting").map(compact);
       result.data.ready_tasks = ready;
-      if (ready.length) result.data.next = continueWork(project, ready, []);
+      if (ready.length) result.data.next = guidance(project, ready, [], [], await readReport(work)).next;
     } catch {
       result.data.warnings.push("Result accepted. Check adcraft_tasks for newly ready work.");
     }

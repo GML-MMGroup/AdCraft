@@ -1,9 +1,76 @@
 import { AdcraftError } from "../errors.mjs";
+import { projectWork, readReport, recover } from "../codex-folder.mjs";
 import { projectState, updateRequired } from "./executor.mjs";
 
+const number = n => ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+  "Ten", "Eleven", "Twelve"][n] ?? String(n);
+
+function counts(tasks, queued, ready, zh) {
+  const waiting = queued.filter(q => q.waiting_for_node_ids?.length).length;
+  const results = [];
+  const add = (n, status, label, noun = "task") => {
+    if (n) results.push(zh ? `${n} 项任务${status}。`
+      : `${number(n)}${noun ? " " + noun + (n === 1 ? "" : "s") : ""} ${n === 1 ? "is" : "are"} ${label}.`);
+  };
+  add(ready.length, "可领取", "ready to claim");
+  add(waiting, "正在等待输入", "waiting for inputs", ready.length ? "" : "task");
+  add(queued.length - waiting, "正在排队，请稍后再查看", "being scheduled. Check again shortly");
+  add(tasks.filter(t => ["claimed", "publishing"].includes(t.status) && !ready.includes(t)).length, "正在处理", "in progress");
+  add(tasks.filter(t => t.status === "blocked").length, "受阻", "blocked");
+  add(tasks.filter(t => t.status === "failed").length, "失败", "unsuccessful");
+  add(tasks.filter(t => t.status === "cancelled").length, "已取消", "cancelled");
+  if (!results.length) add(tasks.filter(t => t.status === "succeeded").length, "已完成", "complete");
+  return results.join(zh ? "" : " ") || (zh ? "当前没有待处理的任务。" : "No tasks are pending.");
+}
+
+// Use one decision for the run, canvas, task list and takeover so no view waits on its own work.
+export function guidance(project, tasks, queued, recovery, report) {
+  const project_id = project.id;
+  const zh = report?.language === "zh";
+  const step = (tool, args, why) => [{ tool, arguments: { project_id, ...args }, why }];
+  const recovered = recovery.find(entry => !entry.other_session && (entry.files.length || entry.pending));
+  const ready = tasks.filter(t => t.status === "waiting" || (t.status === "claimed" &&
+    (t.claim?.expired || recovery.some(entry => entry.task_id === t.task_id && entry.reclaim))));
+  const result = { state: "ready", pending: null, next: [], summary: counts(tasks, queued, ready, zh) };
+  if (recovered && !recovered.reclaim) {
+    const { task_id, pending } = recovered;
+    result.summary = zh ? "已有结果可供检查，请核对后提交。" : "A recovered result is ready for review and submission.";
+    result.next = step("adcraft_submit", {
+      task_id, ...pending?.execution, file: pending?.file, file_sha256: pending?.file_sha256,
+      contains_version_ids: pending?.contains_version_ids?.length ? pending.contains_version_ids : undefined,
+    }, zh ? "检查已有结果及输入版本，无需重新生成。" : "Review the recovered output and its input version before submitting.");
+    return result;
+  }
+  const task = ready.find(t => t.task_id === recovered?.task_id) ?? ready[0];
+  if (task) {
+    const main = report?.abilities[task.kind]?.runs_in === "main" || recovered?.agent?.role === "main";
+    const model = report?.agent_model;
+    if (!main && model?.requested && !model.used) {
+      const question = zh ? "指定的子代理模型不可用，可以改用哪个模型？"
+        : "The requested worker model is unavailable. Which model may I use?";
+      return { state: "needs_input", summary: question, pending: { question },
+        next: step("adcraft_takeover", {}, "Report the approved model before claiming.") };
+    }
+    const role = main ? "main" : recovered?.agent?.role ?? (task.kind === "text" ? "planning" : task.kind);
+    const label = main ? (zh ? "主代理" : "Main agent") : recovered?.agent?.label ?? role;
+    const why = main ? (zh ? "主代理必须亲自调用该工具。" : "The main agent must call this tool.")
+      : (zh ? "用实际执行的子代理和模型领取任务。" : "Claim for the selected worker and model.");
+    const check = zh ? "先检查已有文件，无需重新生成。" : " Check existing files before generating again.";
+    result.next = step("adcraft_claim", {
+      task_ids: [task.task_id], role, label, model: main ? report?.abilities.text.model : model?.used ?? recovered?.agent?.model,
+      own_file: recovered?.own_file || undefined,
+    }, why + (recovered || task.claim?.expired ? check : ""));
+  } else if (queued.length || tasks.some(t => ["claimed", "publishing"].includes(t.status))) {
+    result.state = "working";
+    result.next = step("adcraft_tasks", {}, zh ? "稍后再查看任务和可用输入。" : "Check again for assignments and available inputs.");
+  }
+  return result;
+}
+
 // A queued shot can be several steps downstream from the task the supervisor needs to claim.
-export function openWork(project, state, nodeIds) {
+export async function openWork(work, state, nodeIds) {
   if (!state) return null;
+  const { project } = work;
   const byId = new Map(state.nodes.map((node) => [node.node_id, node]));
   const selected = new Set(nodeIds ?? byId.keys());
   const tasks = [];
@@ -15,38 +82,29 @@ export function openWork(project, state, nodeIds) {
       for (const source of waiting.waiting_for_node_ids ?? []) selected.add(source);
       queued.push(waiting);
       nodes.push({ id, type: waiting.kind, executor: "codex", title: waiting.title, status: "queued", shot_number: waiting.shot_number });
-    } else if (task && ["waiting", "claimed"].includes(task.status)) {
-      const { task_id, kind, title, status, shot_number, stage, claim, error } = task;
-      tasks.push({ task_id, node_id: id, kind, title, status, shot_number, stage, claim, error });
-      nodes.push({ id, type: kind, executor: "codex", title, shot_number, status: status === "claimed" ? "working" : "waiting" });
+    } else if (task && ["waiting", "claimed", "publishing"].includes(task.status)) {
+      const { task_id, kind, title, status, shot_number, stage, claim, error, input_version } = task;
+      tasks.push({ task_id, node_id: id, kind, title, status, shot_number, stage, claim, error, input_version });
+      nodes.push({ id, type: kind, executor: "codex", title, shot_number, status: status === "waiting" ? "waiting" : "working" });
     }
   }
   if (!tasks.length && !queued.length) return null;
-  const project_id = project.id;
-  const first = tasks.find((task) => task.status === "waiting" || task.claim?.expired);
-  const role = first?.kind === "text" ? "planning" : first?.kind;
-  const next = first ? {
-    tool: "adcraft_claim",
-    arguments: { project_id, task_ids: [first.task_id], role, label: role },
-    why: first.claim?.expired ? "Reclaim the expired assignment and check for finished files before generating again."
-      : "Claim the task for the chosen agent. Use the actual role, label and model.",
-  } : {
-    tool: "adcraft_tasks", arguments: { project_id },
-    why: "Check current assignments and inputs. Review finished files and return them with adcraft_submit.",
-  };
+  const report = await readReport(work);
+  const recovery = report && work.root ? await recover(work, tasks) : [];
+  const { summary, ...action } = guidance(project, tasks, queued, recovery, report);
   return {
-    summary: "Codex work is open. Continue in this conversation. 请在当前 Codex 会话中继续处理。",
-    data: { state: "needs_input", project, executor: state.generation_executor, nodes, tasks, queued,
-      pending: null, next: [next], warnings: [] },
+    summary, data: { ...action, project, executor: state.generation_executor, nodes, tasks, queued, recovery, warnings: [] },
   };
 }
 
 export async function supervisor(ctx, project) {
   if ((await projectState(ctx, project))?.generation_executor !== "codex") return null;
+  const report = await readReport(projectWork(ctx, await ctx.getApi(), project));
   return {
-    summary: "The main Codex agent directs this project here. No director message was sent. 由当前会话的主代理统筹。",
+    summary: report?.language === "zh" ? "由当前 Codex 会话的主代理统筹，未发送给导演。"
+      : "The main Codex agent directs this project here. No director message was sent.",
     data: {
-      state: "needs_input", project, executor: "codex", pending: null, nodes: [], warnings: [],
+      state: "ready", project, executor: "codex", pending: null, nodes: [], warnings: [],
       next: [{ tool: "adcraft_takeover", arguments: { project_id: project.id },
         why: "Report the six checked abilities, keep settled facts and plan here." }],
     },
