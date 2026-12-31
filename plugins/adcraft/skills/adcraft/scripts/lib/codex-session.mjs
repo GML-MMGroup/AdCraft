@@ -70,9 +70,15 @@ export function workerChoice(previous, reported) {
   if (previous && !requested?.trim() && !used?.trim()) {
     return { selection: { ...previous, available: available ?? previous.available } };
   }
-  const substitute = requested && !sameModel(used, requested);
-  if (substitute && !reason?.trim()) {
-    throw new AdcraftError("invalid_arguments", "Explain the model difference. Ask before using another model.");
+  const invalid = message => new AdcraftError("invalid_arguments", message);
+  if (requested?.trim() && !used?.trim()) {
+    const listed = available?.find(name => sameModel(name, requested));
+    if (listed && !reason?.trim()) return workerChoice(previous, { ...reported, used: listed });
+    if (listed) throw invalid(`${requested} is listed as available. Report it as used, or take it off the list and give the reason.`);
+    if (!reason?.trim()) throw invalid(`${requested} is not listed in available. Give the reason and ask the user which model to use.`);
+  }
+  if (requested && used?.trim() && !sameModel(used, requested) && !reason?.trim()) {
+    throw invalid("Explain why used differs from the requested model. Ask before using another model.");
   }
   const before = previous?.used || previous?.requested || (used && requested);
   const after = used || requested;
@@ -88,6 +94,12 @@ export async function register({ api, signal, root, mcp, codexIdentity }, report
   for (const [kind, ability] of Object.entries(abilities)) {
     if (ability.state === "unavailable" && !ability.reason?.trim()) {
       throw new AdcraftError("invalid_arguments", `Explain why ${kind} is unavailable in this session.`);
+    }
+  }
+  for (const kind of ["image", "video", "audio"]) {
+    if (abilities[kind].state === "available" && !/^\S+$/.test(abilities[kind].tool?.trim() ?? "")) {
+      throw new AdcraftError("invalid_arguments",
+        `Report the exact name of the ${kind} tool from this session's tool list. If no tool generates it, report unavailable with a reason.`);
     }
   }
   const checked = JSON.parse(JSON.stringify({ abilities, agent_model }, publicField));

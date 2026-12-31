@@ -128,12 +128,16 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
     try {
       const catalog = await readModels(ctx, api, listModels);
       if (listModels) addModelList(data, catalog, mock);
-      const warning = setupWarning(catalog, mock, Boolean(data.project));
+      const warning = setupWarning(catalog, mock, Boolean(data.project), Boolean(selected));
       if (warning) {
         data.warnings = [warning];
         if (status === "ready" && web) {
           summary = "AdCraft is running at " + web + ".";
-          if (data.project) follow("adcraft_open", { page: "models" }, "API Space is where the user sets up models.");
+          if (data.project) follow("adcraft_open", { page: "models" }, "API Space is where the user sets up provider models.");
+          if (selected) {
+            data.next.unshift({ tool: "adcraft_takeover", arguments: { project_id: data.project.id, use_codex: true },
+              why: "Only if the user asked for Codex in this conversation." });
+          }
         }
       }
     } catch {
@@ -190,7 +194,7 @@ function addModelList(data, { defaults, items, textModels }, mock) {
   if (providers.size) data.providers_needing_keys = [...providers].sort();
 }
 
-function setupWarning({ defaults, items }, mock, providerProject) {
+function setupWarning({ defaults, items }, mock, providerProject, codex) {
   const placeholders = [];
   const missing = [];
   for (const [type, label] of Object.entries({ image: "pictures", video: "clips", audio: "sound" })) {
@@ -208,7 +212,8 @@ function setupWarning({ defaults, items }, mock, providerProject) {
   }
   if (!issues.length) return;
   const message = issues.length === 2 ? issues.join(", and ") : list.format(issues);
-  const instruction = providerProject ? " Enter a provider key in API Space and choose your default models." : "";
+  const instruction = !providerProject ? "" : (codex ? " Codex needs no provider key. For AdCraft's providers, enter" : " Enter") +
+    " a provider key in API Space and choose your default models.";
   return message[0].toUpperCase() + message.slice(1) + "." + instruction;
 }
 

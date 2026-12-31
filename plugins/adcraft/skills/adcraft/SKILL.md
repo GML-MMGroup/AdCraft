@@ -22,7 +22,7 @@ identified references. Ask for JPEG or PNG copies of HEIC photos.
 - For a new campaign with no choice, ask once whether to use this Codex
   conversation or AdCraft's configured providers, which may bill them.
   Use `adcraft_new_project` for a separate project.
-- **Codex** (`codex`) — Follow the [Codex workflow](references/codex.md).
+- **Codex** (`codex`) — First read the [Codex workflow](references/codex.md).
   Check tools and models, call `adcraft_takeover`, keep settled facts and
   direct the work here. Only the main agent contacts AdCraft. Claim tasks,
   delegate, inspect and submit real results. Never wait for your own work,

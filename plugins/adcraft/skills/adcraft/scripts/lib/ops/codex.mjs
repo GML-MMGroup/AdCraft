@@ -1,8 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 import { AdcraftError } from "../errors.mjs";
 import { assertAllowedOrigin } from "../http.mjs";
-import { sanitizeTitle, taskTitle } from "../title.mjs";
+import { sanitizeTitle, taskTitle, taskTitles } from "../title.mjs";
 import { failure } from "../context.mjs";
 import { oneEdit } from "../workflow.mjs";
 import { checkedSession, register, sameModel, sessionIdFor, workerChoice } from "../codex-session.mjs";
@@ -56,14 +57,25 @@ function next(project, tool, why, args = {}) {
   return [{ tool, arguments: { project_id: project.id, ...args }, why }];
 }
 
+const guide = fileURLToPath(new URL("../../../references/codex.md", import.meta.url)).replaceAll("\\", "/");
+
+// Some conversations plan without reading the guide. Say what they would otherwise get wrong.
+function planFilm(project, { language, target_seconds: length }) {
+  return next(project, "adcraft_plan", language === "zh"
+    ? "先读 guide 文件。做整支影片时一次排好每一镜" + (length ? `，各镜合计 ${length} 秒` : "") + "，每镜都有关键帧和视频，再加声音和成片。" +
+      "排片不会开始生成，每个 prompt 都写真正的画面。交给子代理写的脚本填 prompt，text 只放已写好的成稿。"
+    : "Read the guide file first. For a film, plan every shot at once" + (length ? `, adding up to ${length} seconds` : "") +
+      ", each with a keyframe and a clip, plus sound and the film. Planning generates nothing, so describe the real picture in every prompt. " +
+      "Give a script for a worker a prompt. Use text only for finished writing.");
+}
+
 const checkFilm = (project, zh) => next(project, "adcraft_film",
   zh ? "检查镜头是否齐全、声音是否完整、时长是否符合计划。" : "Check shot coverage, sound and length.");
 
 // What the conversation can do by itself once no task is open. Nothing if every remaining node has stopped.
 function nextProjectStep(project, brief, tasks, abilities) {
   const zh = brief.language === "zh";
-  if (!brief.plan.exists) return next(project, "adcraft_plan", zh ? "按已确认的要求和选定的素材版本编写分镜。"
-    : "Use the settled facts and pinned material versions.");
+  if (!brief.plan.exists) return planFilm(project, brief);
   const last = new Map(tasks.map(task => [task.node_id, task]));
   const unfinished = brief.nodes.filter(node => !node.has_result && node.node_type !== "editing");
   // Nothing that depends on a stopped node can start. The loop visits ids it adds itself.
@@ -175,11 +187,14 @@ export async function takeover(ctx, input) {
     action.next = next(project, "adcraft_run", brief.language === "zh" ? "只运行这个 Codex 节点。" : "Start just this Codex node.",
       { node_ids: [node.node_id] });
   }
+  const unknown = ["text", "image", "video", "audio"].filter(kind => abilities[kind].state === "unknown");
+  if (unknown.length) action.next.unshift(...next(project, "adcraft_takeover", brief.language === "zh"
+    ? `先在工具列表中查明 ${unknown.join("、")}，再重新报告。` : `Look up ${unknown.join(", ")} in the tool list, then report again.`));
   const title = sanitizeTitle(project.name);
   return {
     summary: brief.language === "zh" ? `已接手《${title}》。${summary}` : `Connected to “${title}”. ${summary}`,
     data: {
-      ...action, project, executor: brief.generation_executor, node_id: input.node_id,
+      ...action, guide, project, executor: brief.generation_executor, node_id: input.node_id,
       session_id: sessionIdFor(work), abilities, agent_model, capabilities,
       language: brief.language, workflow_revision: brief.workflow_revision, media_execution_mode: brief.media_execution_mode,
       target_seconds: brief.target_seconds, aspect_ratio: brief.aspect_ratio, facts,
@@ -204,12 +219,25 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, ...body }) =>
   const json = { request_key: request_key ?? "plan-" + sha(JSON.stringify(body)), ...body };
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
-  const nextStep = next(project, "adcraft_canvas", zh ? "先核对各节点的执行方式，再用 adcraft_run 运行选定的草稿。"
+  const { shot_count, planned_seconds } = data;
+  let summary = zh ? `已保存分镜，共 ${shot_count} 镜，${planned_seconds} 秒。`
+    : `Storyboard saved. ${shot_count} shot${shot_count === 1 ? "" : "s"}, ${planned_seconds}s. `;
+  const steps = next(project, "adcraft_canvas", zh ? "先核对各节点的执行方式，再用 adcraft_run 运行选定的草稿。"
     : "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
+  const target = shot_count && (data.target_seconds ?? (await get(work, "/brief")).target_seconds);
+  const rest = target && Math.round((target - planned_seconds) * 100) / 100;
+  if (rest) {
+    summary += zh ? `成片目标 ${target} 秒，${rest > 0 ? "还差" : "多出"} ${Math.abs(rest)} 秒。`
+      : `The film should last ${target}s, so ${rest > 0 ? rest + "s are missing" : "this is " + -rest + "s too long"}. `;
+    steps.unshift(...next(project, "adcraft_plan", zh ? "补齐其余镜头，或调整各镜秒数。" : "Add the other shots or change the shot lengths."));
+  }
+  const saved = new Set(data.items.filter(item => ["created", "updated"].includes(item.action)).map(item => item.item_key));
+  const scripts = body.items.filter(item => item.purpose === "script" && item.text && saved.has(item.item_key));
+  if (scripts.length) summary += zh ? `${taskTitles(scripts, zh)}按主代理写好的成稿保存，不会再分派。`
+    : `${taskTitles(scripts, zh)} was saved as the main agent's finished text and will not be delegated. `;
   return {
-    summary: zh ? `已保存分镜，共 ${data.shot_count} 镜，${data.planned_seconds} 秒。尚未开始生成。`
-      : `Storyboard saved. ${data.shot_count} shots, ${data.planned_seconds}s. No generation started.`,
-    data: { state: "ready", project, nodes, plan: data, pending: null, warnings: [], next: nextStep },
+    summary: summary + (zh ? "尚未开始生成。" : "No generation started."),
+    data: { state: "ready", project, nodes, plan: data, pending: null, warnings: [], next: steps },
   };
 }, ctx => ctx.codexIdentity?.sessionId);
 
