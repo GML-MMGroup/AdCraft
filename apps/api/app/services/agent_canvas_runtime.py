@@ -202,6 +202,7 @@ class AgentCanvasRunService:
         *,
         idempotency_key: str,
         expected_revision: int | None = None,
+        prepare: Callable[[], Connection] | None = None,
     ) -> CanvasRunAcceptedV2:
         replay = self._runtime.find_execution_admission(
             workflow_id, idempotency_key, _fingerprint(request)
@@ -216,7 +217,9 @@ class AgentCanvasRunService:
                 run_intent_snapshot_ids=replay.snapshot_ids,
                 events_cursor=self._events.max_seq(workflow_id),
             )
-        workflow = self._workflows.get_workflow(workflow_id)
+        # A guided edit supplies its open transaction so the snapshot sees the new prompt.
+        transaction = prepare() if prepare is not None else None
+        workflow = self._workflows.get_workflow(workflow_id, connection=transaction)
         if (
             not request.expected_node_revisions
             and expected_revision is not None
@@ -323,27 +326,30 @@ class AgentCanvasRunService:
             self._runtime,
         )
         accepted_nodes = tuple(nodes[node_id] for node_id in accepted)
-        admission = self._runtime.start_or_join_execution(
-            CanvasExecutionStartCommandV2(
-                workflow_id=workflow_id,
-                node_scoped=bool(request.expected_node_revisions),
-                expected_workflow_revision=(
-                    workflow.revision if expected_revision is None else expected_revision
-                ),
-                scope=request.scope,
-                idempotency_key=idempotency_key,
-                request_digest=_fingerprint(request),
-                require_executor=request.require_executor,
-                confirm_provider_billing=request.confirm_provider_billing,
-                member_intents=snapshot_service.prepare_member_intents(
-                    workflow,
-                    accepted_nodes,
-                ),
-                created_at=now,
-            )
+        command = CanvasExecutionStartCommandV2(
+            workflow_id=workflow_id,
+            node_scoped=bool(request.expected_node_revisions),
+            expected_workflow_revision=(
+                workflow.revision if expected_revision is None else expected_revision
+            ),
+            scope=request.scope,
+            idempotency_key=idempotency_key,
+            request_digest=_fingerprint(request),
+            require_executor=request.require_executor,
+            confirm_provider_billing=request.confirm_provider_billing,
+            member_intents=snapshot_service.prepare_member_intents(
+                workflow,
+                accepted_nodes,
+            ),
+            created_at=now,
+        )
+        admission = (
+            self._runtime.start_or_join_execution(command, transaction=transaction)
+            if transaction is not None
+            else self._runtime.start_or_join_execution(command)
         )
         execution = admission.execution
-        members = self._runtime.list_members(execution.execution_id)
+        members = self._runtime.list_members(execution.execution_id) if transaction is None else ()
         cursor = self._events.max_seq(workflow_id)
         return CanvasRunAcceptedV2(
             workflow_id=workflow_id,
@@ -354,7 +360,9 @@ class AgentCanvasRunService:
             skipped=tuple(skipped),
             waiting_node_ids=(),
             events_cursor=cursor,
-            run_intent_snapshot_ids={
+            run_intent_snapshot_ids=admission.snapshot_ids
+            if transaction is not None
+            else {
                 member.node_id: member.run_intent_snapshot_id
                 for member in members
                 if member.run_intent_snapshot_id is not None

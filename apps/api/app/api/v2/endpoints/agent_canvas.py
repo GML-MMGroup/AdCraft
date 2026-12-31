@@ -1625,6 +1625,7 @@ def create_agent_canvas_runtime(
                 updated_at=datetime.now(timezone.utc),
                 error=error,
                 execution_id=f"automatic-run:{command_id}",
+                only_if_idle=True,
                 event_type="node_failed",
                 event_payload={
                     "code": error.code,
@@ -4230,8 +4231,6 @@ def start_canvas_run(
             background_tasks.add_task(runtime.accepted_background.run, work)
         return accepted
     except V2PersistenceError as error:
-        if error.code in {"node_executor_changed", "execution_cancelling"}:
-            raise _http_error(error.code, 409, str(error), details=error.details) from error
         raise _persistence_http_error(error) from error
 
 
@@ -4802,6 +4801,8 @@ def _persistence_http_error(error: V2PersistenceError) -> HTTPException:
         "presentation_timing_invalid": 422,
         "agent_settings_revision_conflict": 412,
         "provider_billing_confirmation_required": 409,
+        "execution_cancelling": 409,
+        "node_executor_changed": 409,
         "codex_executor_active": 409,
         "agent_document_not_found": 404,
         "agent_document_workflow_mismatch": 409,

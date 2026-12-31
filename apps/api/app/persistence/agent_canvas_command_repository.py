@@ -39,7 +39,6 @@ from app.schemas.agent_canvas_conversation import AgentActionReceiptV2
 from app.schemas.agent_runtime import (
     AgentCommandPlanCreateV2,
     AgentCommandPlanV2,
-    AgentCommandTransactionResultV2,
     AgentOperationResultV2,
 )
 from app.schemas.v2_persistence import V2EventInsert
@@ -51,6 +50,7 @@ from app.services.agent_canvas_authoring_validation import (
 
 
 ModelSelectionValidator = Callable[[str, str, str | None], object]
+PENDING_COMMAND_RUN = {"run_admission_pending", "execution_cancelling"}
 
 
 class AgentCanvasCommandRepository:
@@ -383,7 +383,9 @@ class AgentCanvasCommandRepository:
                             "Agent command plan was not found.",
                         )
                     plan = _plan_from_row(row)
-                    if plan.status == "applied":
+                    if plan.status == "applied" or (
+                        plan.actor == "user" and plan.status in {"applying", "failed"}
+                    ):
                         connection.commit()
                         return plan
                     if plan.status != "pending_confirmation":
@@ -613,7 +615,7 @@ class AgentCanvasCommandRepository:
         plan: AgentCommandPlanV2,
         *,
         expected_revision: int,
-    ) -> AgentCommandTransactionResultV2:
+    ) -> AgentActionReceiptV2:
         now = _now()
         operation_results: list[AgentOperationResultV2] = []
         created_node_ids: list[str] = []
@@ -629,20 +631,26 @@ class AgentCanvasCommandRepository:
             with self._database.engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
-                    stored_status = connection.execute(
-                        select(AgentCanvasCommandPlanRow.status).where(
-                            AgentCanvasCommandPlanRow.plan_id == plan.plan_id
-                        )
-                    ).scalar_one_or_none()
-                    if stored_status is None:
+                    plans = AgentCanvasCommandPlanRow
+                    receipts = AgentCanvasActionReceiptRow
+                    stored = connection.execute(
+                        select(plans.status, receipts.receipt_json)
+                        .outerjoin(receipts, plans.plan_id == receipts.plan_id)
+                        .where(plans.plan_id == plan.plan_id)
+                    ).one_or_none()
+                    if stored is None:
                         raise _error(
                             "agent_command_plan_not_found",
                             "Agent command plan was not found.",
                         )
-                    if stored_status == "applied":
-                        replayed = _applied_transaction_result(connection, plan)
+                    if stored.receipt_json:
                         connection.commit()
-                        return replayed
+                        return AgentActionReceiptV2.model_validate_json(stored.receipt_json)
+                    if stored.status != "applying":
+                        raise _error(
+                            "agent_command_plan_already_resolved",
+                            "Agent command plan is already resolved.",
+                        )
                     current_revision = _require_workflow_revision(
                         connection,
                         plan.workflow_id,
@@ -1026,7 +1034,8 @@ class AgentCanvasCommandRepository:
                             result = AgentOperationResultV2(
                                 operation_id=operation.operation_id,
                                 node_id=node_id,
-                                status="queued",
+                                status="failed",
+                                error_code="run_admission_pending",
                             )
                         else:
                             raise _error(
@@ -1042,15 +1051,10 @@ class AgentCanvasCommandRepository:
                             removed_assets=removed_assets,
                             removed=tuple(removed_bindings),
                         )
-                    next_revision = current_revision + 1
-                    connection.execute(
-                        update(AgentCanvasWorkflowRow)
-                        .where(
-                            AgentCanvasWorkflowRow.workflow_id == plan.workflow_id,
-                            AgentCanvasWorkflowRow.revision == current_revision,
-                        )
-                        .values(revision=next_revision, updated_at=now)
-                    )
+                    # A run-only command advances the revision only on admission.
+                    next_revision = current_revision
+                    if len(run_node_ids) != len(plan.operations):
+                        next_revision = _advance_revision(connection, plan.workflow_id, now)
                     for result in operation_results:
                         connection.execute(
                             insert(AgentCanvasCommandOperationResultRow).values(
@@ -1067,7 +1071,7 @@ class AgentCanvasCommandRepository:
                         actor_kind=plan.actor,
                         idempotency_key=plan.idempotency_key,
                         status="applied",
-                        summary=_receipt_summary(created_node_ids),
+                        summary=_receipt_summary(tuple(created_node_ids)),
                         created_node_ids=tuple(created_node_ids),
                         updated_node_ids=tuple(updated_node_ids),
                         deleted_node_ids=tuple(deleted_node_ids),
@@ -1081,6 +1085,8 @@ class AgentCanvasCommandRepository:
                             operation_results,
                         ),
                     )
+                    if run_node_ids:
+                        receipt = _run_receipt(receipt, (), "run_admission_pending")
                     connection.execute(
                         insert(AgentCanvasActionReceiptRow).values(
                             receipt_id=receipt.receipt_id,
@@ -1100,23 +1106,8 @@ class AgentCanvasCommandRepository:
                         metadata={"action_receipt": receipt.model_dump(mode="json")},
                         created_at=now,
                     )
-                    connection.execute(
-                        update(AgentCanvasCommandPlanRow)
-                        .where(AgentCanvasCommandPlanRow.plan_id == plan.plan_id)
-                        .values(status="applied", updated_at=now)
-                    )
-                    self._events.append_in_transaction(
-                        connection,
-                        V2EventInsert(
-                            workflow_id=plan.workflow_id,
-                            event_type="agent_command_plan_applied",
-                            created_at=now,
-                            payload={
-                                "plan_id": plan.plan_id,
-                                "revision": next_revision,
-                            },
-                        ),
-                    )
+                    if not run_node_ids:
+                        self._finish_plan(connection, receipt, now)
                     self._events.append_in_transaction(
                         connection,
                         V2EventInsert(
@@ -1141,16 +1132,27 @@ class AgentCanvasCommandRepository:
                 "agent_command_transaction_failed",
                 "Agent command transaction failed.",
             ) from error
-        return AgentCommandTransactionResultV2(
-            workflow_id=plan.workflow_id,
-            workflow_revision=next_revision,
-            operation_results=tuple(operation_results),
-            created_node_ids=tuple(created_node_ids),
-            updated_node_ids=tuple(updated_node_ids),
-            deleted_node_ids=tuple(deleted_node_ids),
-            created_binding_ids=tuple(created_binding_ids),
-            deleted_binding_ids=tuple(deleted_binding_ids),
-            post_commit_run_node_ids=tuple(run_node_ids),
+        return receipt
+
+    def _finish_plan(self, connection: Connection, receipt: AgentActionReceiptV2, now: str) -> None:
+        failed = receipt.status == "not_applied"
+        connection.execute(
+            update(AgentCanvasCommandPlanRow)
+            .where(AgentCanvasCommandPlanRow.plan_id == receipt.plan_id)
+            .values(status="failed" if failed else "applied", updated_at=now)
+        )
+        self._events.append_in_transaction(
+            connection,
+            V2EventInsert(
+                workflow_id=receipt.workflow_id,
+                event_type="agent_command_plan_failed" if failed else "agent_command_plan_applied",
+                created_at=now,
+                payload={
+                    "plan_id": receipt.plan_id,
+                    "revision": receipt.workflow_revision,
+                    **({"error_code": receipt.error_code} if receipt.error_code else {}),
+                },
+            ),
         )
 
     def update_receipt_run_outcome(
@@ -1158,70 +1160,77 @@ class AgentCanvasCommandRepository:
         plan_id: str,
         *,
         queued_execution_ids: tuple[str, ...],
-        run_errors: tuple[str, ...],
+        error_code: str | None,
     ) -> AgentActionReceiptV2:
-        receipt = self.get_receipt_for_plan(plan_id)
-        updated = receipt.model_copy(
-            update={
-                "status": ("applied_with_run_error" if run_errors else "applied"),
-                "queued_execution_ids": queued_execution_ids,
-                "run_queue_errors": run_errors,
-            }
-        )
-        if RUN_BILLING_REQUIRED in run_errors:
-            updated = updated.model_copy(
-                update={
-                    "error_code": RUN_BILLING_REQUIRED,
-                    "error_message": RUN_BILLING_MESSAGE,
-                    "operation_results": tuple(
-                        item.model_copy(
-                            update={"status": "failed", "error_code": RUN_BILLING_REQUIRED}
-                        )
-                        if item.status == "queued"
-                        else item
-                        for item in updated.operation_results
-                    ),
-                }
-            )
         try:
             with self._database.engine.begin() as connection:
-                changed = connection.execute(
-                    update(AgentCanvasActionReceiptRow)
-                    .where(AgentCanvasActionReceiptRow.plan_id == plan_id)
-                    .values(receipt_json=updated.model_dump_json())
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                receipts = AgentCanvasActionReceiptRow
+                payload = connection.scalar(
+                    select(receipts.receipt_json).where(receipts.plan_id == plan_id)
                 )
-                if changed.rowcount != 1:
+                if not payload:
                     raise _error(
                         "agent_action_receipt_not_found",
                         "Agent action receipt was not found.",
                     )
-                if updated.error_code == RUN_BILLING_REQUIRED:
-                    # The timeline was published before admission, when the run looked queued.
-                    entry = AgentCanvasChatEntryRow
-                    connection.execute(
-                        update(entry)
-                        .where(
-                            entry.workflow_id == updated.workflow_id,
-                            entry.entry_type == "action_receipt",
-                            func.json_extract(entry.metadata_json, "$.action_receipt.receipt_id")
-                            == updated.receipt_id,
-                        )
-                        .values(
-                            metadata_json=func.json_set(
-                                entry.metadata_json,
-                                "$.action_receipt",
-                                func.json(updated.model_dump_json()),
-                            )
-                        )
+                receipt = AgentActionReceiptV2.model_validate_json(payload)
+                if (
+                    receipt.error_code not in PENDING_COMMAND_RUN
+                    or receipt.error_code == error_code
+                ):
+                    return receipt
+                now = _now()
+                if (
+                    queued_execution_ids
+                    and receipt.before_workflow_revision == receipt.workflow_revision
+                ):
+                    receipt.workflow_revision = _advance_revision(
+                        connection, receipt.workflow_id, now
                     )
-        except V2PersistenceError:
-            raise
+                updated = _run_receipt(receipt, queued_execution_ids, error_code)
+                if error_code not in PENDING_COMMAND_RUN:
+                    self._finish_plan(connection, updated, now)
+                results = AgentCanvasCommandOperationResultRow
+                for item in updated.operation_results:
+                    if item.status != "applied":
+                        connection.execute(
+                            update(results)
+                            .where(
+                                results.plan_id == plan_id,
+                                results.operation_id == item.operation_id,
+                            )
+                            .values(result_json=item.model_dump_json())
+                        )
+                connection.execute(
+                    update(receipts)
+                    .where(receipts.plan_id == plan_id)
+                    .values(receipt_json=updated.model_dump_json())
+                )
+                entry = AgentCanvasChatEntryRow
+                connection.execute(
+                    update(entry)
+                    .where(
+                        entry.workflow_id == updated.workflow_id,
+                        entry.entry_type == "action_receipt",
+                        func.json_extract(entry.metadata_json, "$.action_receipt.receipt_id")
+                        == updated.receipt_id,
+                    )
+                    .values(
+                        content=updated.summary,
+                        metadata_json=func.json_set(
+                            entry.metadata_json,
+                            "$.action_receipt",
+                            func.json(updated.model_dump_json()),
+                        ),
+                    )
+                )
+                return updated
         except SQLAlchemyError as error:
             raise _error(
                 "agent_command_storage_unavailable",
                 "Receipt storage failed.",
             ) from error
-        return updated
 
     def store_receipt(self, receipt: AgentActionReceiptV2) -> AgentActionReceiptV2:
         now = _now()
@@ -1475,64 +1484,55 @@ def _require_workflow_revision(
     return int(revision)
 
 
-def _applied_transaction_result(
-    connection: Connection,
-    plan: AgentCommandPlanV2,
-) -> AgentCommandTransactionResultV2:
-    rows = list(
-        connection.execute(
-            select(AgentCanvasCommandOperationResultRow).where(
-                AgentCanvasCommandOperationResultRow.plan_id == plan.plan_id
-            )
-        ).mappings()
-    )
-    results_by_id = {
-        str(row["operation_id"]): AgentOperationResultV2.model_validate_json(
-            str(row["result_json"])
-        )
-        for row in rows
-    }
-    if set(results_by_id) != {operation.operation_id for operation in plan.operations}:
-        raise _error(
-            "agent_command_result_incomplete",
-            "Applied Agent command results are incomplete.",
-        )
+def _advance_revision(connection: Connection, workflow_id: str, now: str) -> int:
+    workflow = AgentCanvasWorkflowRow
+    return connection.execute(
+        update(workflow)
+        .where(workflow.workflow_id == workflow_id)
+        .values(revision=workflow.revision + 1, updated_at=now)
+        .returning(workflow.revision)
+    ).scalar_one()
 
-    operation_results = tuple(
-        results_by_id[operation.operation_id] for operation in plan.operations
-    )
-    operation_types = {
-        operation.operation_id: operation.operation_type for operation in plan.operations
-    }
 
-    def node_ids(*types: str) -> tuple[str, ...]:
-        return tuple(
-            result.node_id
-            for result in operation_results
-            if operation_types[result.operation_id] in types and result.node_id is not None
-        )
-
-    def binding_ids(*types: str) -> tuple[str, ...]:
-        return tuple(
-            result.binding_id
-            for result in operation_results
-            if operation_types[result.operation_id] in types and result.binding_id is not None
-        )
-
-    return AgentCommandTransactionResultV2(
-        workflow_id=plan.workflow_id,
-        workflow_revision=plan.base_workflow_revision + 1,
-        operation_results=operation_results,
-        created_node_ids=node_ids(
-            "create_draft_node",
-        ),
-        updated_node_ids=node_ids(
-            "patch_editable_node",
-        ),
-        deleted_node_ids=node_ids("delete_node"),
-        created_binding_ids=binding_ids("create_binding"),
-        deleted_binding_ids=binding_ids("delete_binding"),
-        post_commit_run_node_ids=node_ids("request_node_run"),
+def _run_receipt(
+    receipt: AgentActionReceiptV2,
+    executions: tuple[str, ...],
+    error_code: str | None,
+) -> AgentActionReceiptV2:
+    status = "applied"
+    summary = _receipt_summary(receipt.created_node_ids)
+    reason = None
+    if error_code:
+        local_edits = any(item.status == "applied" for item in receipt.operation_results)
+        status = "applied_with_run_error" if local_edits else "not_applied"
+        reason = {
+            "run_admission_pending": "Checking whether the run can start.",
+            "execution_cancelling": "Will retry after cancellation finishes.",
+            RUN_BILLING_REQUIRED: RUN_BILLING_MESSAGE,
+            "node_prompt_empty": "Add a prompt and run the node again.",
+        }.get(error_code, f"Review the selected nodes and try again ({error_code}).")
+        summary = (summary + " " if local_edits else "") + "Run not started. " + reason
+    return receipt.model_copy(
+        update={
+            "status": status,
+            "summary": summary,
+            "error_code": error_code,
+            "error_message": reason,
+            "queued_execution_ids": executions,
+            "run_queue_errors": (error_code,) if error_code else (),
+            "operation_results": tuple(
+                item
+                if item.status == "applied"
+                else item.model_copy(
+                    update={
+                        "status": "queued" if executions else "failed",
+                        "error_code": error_code,
+                        "execution_id": executions[0] if executions else None,
+                    }
+                )
+                for item in receipt.operation_results
+            ),
+        }
     )
 
 
@@ -1571,7 +1571,7 @@ def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def _receipt_summary(created_node_ids: list[str]) -> str:
+def _receipt_summary(created_node_ids: tuple[str, ...]) -> str:
     if created_node_ids:
         return f"Created {len(created_node_ids)} canvas node(s)."
     return "Applied the requested canvas changes."

@@ -2930,7 +2930,13 @@ class AgentConversationService:
             expected_revision=int(turn.request["expected_revision"]),
             idempotency_key=turn_id,
         )
-        return self._complete_turn(turn_id, turn.workflow_id, receipt.summary)
+        # A completed turn is immutable, but the action receipt follows deferred admission.
+        message = (
+            "Run requested. See the action receipt for its current status."
+            if receipt.error_code == "execution_cancelling"
+            else receipt.summary
+        )
+        return self._complete_turn(turn_id, turn.workflow_id, message)
 
     def _process_guided_action(self, turn_id: str, turn: ChatTurnV2) -> ChatTurnV2:
         action_id = str(turn.request.get("action_id") or "")

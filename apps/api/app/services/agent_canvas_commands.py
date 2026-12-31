@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from app.persistence.agent_canvas_command_repository import (
     AgentCanvasCommandRepository,
+    PENDING_COMMAND_RUN,
 )
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas_conversation import (
@@ -49,7 +50,7 @@ class AgentCanvasCommandService:
             plan,
             idempotency_key=idempotency_key,
         )
-        if persisted.status == "applied":
+        if persisted.status in {"applied", "failed"}:
             return AgentCommandSubmissionV2(
                 plan=persisted,
                 receipt=self._repository.get_receipt_for_plan(persisted.plan_id),
@@ -75,7 +76,7 @@ class AgentCanvasCommandService:
         return self._repository.store_receipt(receipt)
 
     def recover_applying_plans(
-        self, *, workflow_id: str | None = None
+        self, *, workflow_id: str | None = None, deferred_only: bool = False
     ) -> tuple[AgentActionReceiptV2, ...]:
         receipts: list[AgentActionReceiptV2] = []
         for plan in self._repository.list_plans_by_status("applying"):
@@ -83,6 +84,10 @@ class AgentCanvasCommandService:
                 continue
             if not provider_enabled(self._repository.database, plan.workflow_id):
                 continue
+            if deferred_only:
+                receipt = self._repository.get_receipt_for_plan(plan.plan_id, required=False)
+                if receipt is None or receipt.error_code != "execution_cancelling":
+                    continue
             try:
                 receipt = self.apply(
                     plan_id=plan.plan_id,
@@ -193,7 +198,7 @@ class AgentCanvasCommandService:
     ) -> AgentActionReceiptV2:
         plan = self._repository.get_plan(plan_id)
         existing = self._repository.get_receipt_for_plan(plan_id, required=False)
-        if plan.status == "applied" and existing is not None:
+        if plan.status in {"applied", "failed"} and existing is not None:
             return existing
         if plan.status == "pending_confirmation":
             raise _error(
@@ -206,26 +211,31 @@ class AgentCanvasCommandService:
                 "Agent command plan is already resolved.",
             )
 
-        result = self._repository.apply_plan_transaction(
+        receipt = existing or self._repository.apply_plan_transaction(
             plan,
             expected_revision=expected_revision,
         )
+        if receipt.error_code not in PENDING_COMMAND_RUN:
+            return receipt
+        # Replay the exact confirmed batch, including IDs allocated by create operations.
+        node_ids = tuple(
+            item.node_id
+            for item in receipt.operation_results
+            if item.error_code in PENDING_COMMAND_RUN and item.node_id is not None
+        )
         queued_execution_ids: tuple[str, ...] = ()
-        run_errors: tuple[str, ...] = ()
-        if result.post_commit_run_node_ids and self._run_nodes is not None:
-            try:
+        error_code = "run_queue_failed"
+        try:
+            if self._run_nodes:
                 queued_execution_ids = self._run_nodes(
-                    plan.workflow_id,
-                    result.post_commit_run_node_ids,
-                    f"agent-command:{plan.plan_id}",
+                    plan.workflow_id, node_ids, f"agent-command:{plan.plan_id}"
                 )
-            except Exception as error:
-                run_errors = (str(getattr(error, "code", "run_queue_failed")),)
-
+        except Exception as error:
+            error_code = str(getattr(error, "code", "run_queue_failed"))
         return self._repository.update_receipt_run_outcome(
             plan.plan_id,
             queued_execution_ids=queued_execution_ids,
-            run_errors=run_errors,
+            error_code=None if queued_execution_ids else error_code,
         )
 
 

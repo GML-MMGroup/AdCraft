@@ -193,9 +193,12 @@ class AgentCanvasRuntimeRepository:
     def find_execution_admission(
         self, workflow_id: str, idempotency_key: str, request_digest: str
     ) -> CanvasExecutionStartResultV2 | None:
-        """Replay an accepted request before mutable Node eligibility is checked."""
+        """Replay accepted work, then check cancellation before mutable node eligibility."""
         with self._database.engine.connect() as connection:
-            return self._read_admission(connection, workflow_id, idempotency_key, request_digest)
+            replay = self._read_admission(connection, workflow_id, idempotency_key, request_digest)
+            if replay is None:
+                self._active_execution_in_transaction(connection, workflow_id)
+            return replay
 
     def admission_node_ids(self, execution_id: str, node_id: str) -> set[str]:
         """Return only members inserted by the request that admitted this node."""
@@ -362,20 +365,28 @@ class AgentCanvasRuntimeRepository:
     def start_or_join_execution(
         self,
         command: CanvasExecutionStartCommandV2,
+        *,
+        transaction: Connection | None = None,
     ) -> CanvasExecutionStartResultV2:
         """Atomically replay, join, or create one Workflow execution."""
 
         timestamp = command.created_at.isoformat()
         try:
-            with self._database.engine.connect() as connection:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            with (
+                nullcontext(transaction)
+                if transaction is not None
+                else self._database.engine.connect()
+            ) as connection:
+                if transaction is None:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
                     replay = self._load_admission(connection, command)
                     if replay is not None:
-                        connection.commit()
+                        if transaction is None:
+                            connection.commit()
                         return replay
-                    executors = self._validate_start_intent(connection, command)
                     active = self._active_execution_in_transaction(connection, command.workflow_id)
+                    executors = self._validate_start_intent(connection, command)
                     created = active is None
                     if active is None:
                         execution_id = f"exec_{uuid4().hex}"
@@ -504,10 +515,12 @@ class AgentCanvasRuntimeRepository:
                             created_at=timestamp,
                         )
                     )
-                    connection.commit()
+                    if transaction is None:
+                        connection.commit()
                     return result
                 except BaseException:
-                    connection.rollback()
+                    if transaction is None:
+                        connection.rollback()
                     raise
         except V2PersistenceError:
             raise

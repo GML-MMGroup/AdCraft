@@ -53,6 +53,7 @@ def add_output(
     creative_role=None,
     structured_content=None,
     metadata=None,
+    generation_prompt=None,
 ):
     ext = {"image": "png", "video": "mp4", "audio": "wav"}[kind]
     node_id = f"{workflow_id}-{kind}{suffix}"
@@ -87,6 +88,7 @@ def add_output(
         title=f"Verified {kind}",
         status="ready",
         summary_prompt=f"Description {kind}",
+        generation_prompt=generation_prompt,
         output_asset_id=asset.asset_id,
         position={"x": 0, "y": 0},
         revision=1,

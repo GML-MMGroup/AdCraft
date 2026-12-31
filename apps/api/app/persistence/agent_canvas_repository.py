@@ -19,10 +19,7 @@ from app.persistence.asset_library_repository import canvas_asset_is_referenced
 from app.persistence.database import V2Database
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks
 from app.persistence.agent_canvas_codex_text import edit_text_document, put_document
-from app.persistence.agent_canvas_executor_repository import (
-    RUN_BILLING_REQUIRED,
-    executor_in_transaction,
-)
+from app.persistence.agent_canvas_executor_repository import executor_in_transaction
 from app.persistence.agent_canvas_node_media import mark_browser_preview, pin_initial_media
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
@@ -361,9 +358,15 @@ class AgentCanvasWorkflowRepository:
             raise _workflow_not_found_error()
         return str(workflow_id)
 
-    def get_node(self, workflow_id: str, node_id: str) -> CanvasNodeV2:
+    def get_node(
+        self, workflow_id: str, node_id: str, *, connection: Connection | None = None
+    ) -> CanvasNodeV2:
         try:
-            with self._database.engine.connect() as connection:
+            with (
+                nullcontext(connection)
+                if connection is not None
+                else self._database.engine.connect()
+            ) as connection:
                 row = (
                     connection.execute(
                         select(AgentCanvasNodeRow).where(
@@ -846,6 +849,7 @@ class AgentCanvasWorkflowRepository:
         node_scoped: bool = False,
         prompt_revision_intent: PromptRevisionIntent = "carry",
         update_position: bool = False,
+        transaction: Connection | None = None,
     ) -> AgentCanvasWorkflowV2:
         """Replace one node record and advance authoring once.
 
@@ -859,8 +863,13 @@ class AgentCanvasWorkflowRepository:
         values.pop("node_id")
         values.pop("workflow_id")
         try:
-            with self._database.engine.connect() as connection:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            with (
+                nullcontext(transaction)
+                if transaction is not None
+                else self._database.engine.connect()
+            ) as connection:
+                if transaction is None:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
                     require_revision = (
                         _require_workflow_revision_at_least
@@ -907,8 +916,9 @@ class AgentCanvasWorkflowRepository:
                             stage="agent_canvas_workflow_repository",
                         )
                     if _node_values(current_node) == _node_values(node):
-                        connection.commit()
-                        return self.get_workflow(node.workflow_id)
+                        if transaction is None:
+                            connection.commit()
+                        return self.get_workflow(node.workflow_id, connection=transaction)
                     requested_manual_prompt = node.prompt_preparation.status in {
                         "ready",
                         "waiting_user",
@@ -1082,15 +1092,17 @@ class AgentCanvasWorkflowRepository:
                             },
                         ),
                     )
-                    connection.commit()
+                    if transaction is None:
+                        connection.commit()
                 except BaseException:
-                    connection.rollback()
+                    if transaction is None:
+                        connection.rollback()
                     raise
         except V2PersistenceError:
             raise
         except SQLAlchemyError as error:
             raise _unavailable_error() from error
-        return self.get_workflow(node.workflow_id)
+        return self.get_workflow(node.workflow_id, connection=transaction)
 
     def update_node_prompt_preparation(
         self,
@@ -1733,6 +1745,7 @@ class AgentCanvasWorkflowRepository:
         event_type: str,
         execution_id: str,
         event_payload: dict[str, object] | None = None,
+        only_if_idle: bool = False,
     ) -> CanvasNodeV2:
         """Update operational node state without advancing authoring revision."""
 
@@ -1756,7 +1769,7 @@ class AgentCanvasWorkflowRepository:
                     return _node_from_row(current)
                 if str(current["status"]) == "ready" and status not in {"ready", "working"}:
                     return _node_from_row(current)
-                if current["status"] == "working" and error and error.code == RUN_BILLING_REQUIRED:
+                if only_if_idle and current["status"] == "working":
                     # The rejected command does not own the active run.
                     return _node_from_row(current)
                 changed = connection.execute(

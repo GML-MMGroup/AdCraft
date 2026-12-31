@@ -503,9 +503,40 @@ def test_automatic_run_waits_for_provider(settings, recorder):
             runtime.database.dispose()
 
 
-def test_automatic_run_waits_until_a_cancellation_is_done(settings, recorder, monkeypatch):
+def test_refused_automatic_run_does_not_fail_someone_elses_work(settings, recorder):
     from app.persistence.agent_canvas_auto_run_repository import AgentCanvasAutomaticRunRepository
 
+    with TestClient(create_app(settings)) as client:
+        wf = new_project(client)
+        node = create_node(client, wf, "image")
+        runtime = create_agent_canvas_runtime(settings, bootstrap_model_policy=False)
+        try:
+            now = datetime.now(timezone.utc)
+            working = runtime.workflows.set_node_runtime_state(
+                wf,
+                node,
+                status="working",
+                updated_at=now,
+                event_type="node_started",
+                execution_id="another-run",
+            )
+            commands = AgentCanvasAutomaticRunRepository(runtime.database, runtime.event_repository)
+            command = commands.enqueue(
+                workflow_id=wf, node_id=node, source_action_id="late-command", now=now
+            )
+            assert runtime.auto_run_dispatcher.run_once().failed == 1
+            assert commands.get(command.command_id).last_error.code == "node_already_working"
+            assert runtime.workflows.get_node(wf, node) == working
+            assert recorder == []
+        finally:
+            runtime.database.dispose()
+
+
+@pytest.mark.parametrize("working", [False, True])
+def test_automatic_run_waits_until_a_cancellation_is_done(settings, recorder, monkeypatch, working):
+    from app.persistence.agent_canvas_auto_run_repository import AgentCanvasAutomaticRunRepository
+
+    monkeypatch.setattr("app.main._recover_agent_canvas_provider_tasks", lambda *a, **kw: None)
     with TestClient(create_app(settings)) as client:
         wf = new_project(client)
         stopped, planned = create_node(client, wf, "image"), create_node(client, wf, "video")
@@ -521,6 +552,16 @@ def test_automatic_run_waits_until_a_cancellation_is_done(settings, recorder, mo
                 request_fingerprint="run",
                 now=now,
             ).execution_id
+            if working:
+                planned = stopped
+                runtime.workflows.set_node_runtime_state(
+                    wf,
+                    planned,
+                    status="working",
+                    updated_at=now,
+                    event_type="node_started",
+                    execution_id=execution,
+                )
             runs.request_cancel(execution, now=now)
             commands = AgentCanvasAutomaticRunRepository(runtime.database, runtime.event_repository)
             command_id = commands.enqueue(
@@ -532,13 +573,22 @@ def test_automatic_run_waits_until_a_cancellation_is_done(settings, recorder, mo
             assert (cycle.retried, cycle.failed) == (1, 0), waiting.last_error
             assert waiting.state == "pending" and waiting.attempt_count == 0
             assert waiting.last_error.code == "execution_cancelling"
-            assert runtime.workflows.get_node(wf, planned).status == "draft"
+            for minute in (1, 2):
+                monkeypatch.setattr(
+                    dispatcher, "_clock", lambda m=minute: now + timedelta(minutes=m)
+                )
+                assert dispatcher.run_once().retried == 1
+                assert commands.get(command_id).attempt_count == 0
+                assert runtime.workflows.get_node(wf, planned).status == (
+                    "working" if working else "draft"
+                )
 
             runtime.scheduler.resume(execution)
-            monkeypatch.setattr(dispatcher, "_clock", lambda: now + timedelta(minutes=1))
+            monkeypatch.setattr(dispatcher, "_clock", lambda: now + timedelta(minutes=3))
             monkeypatch.setattr(dispatcher, "_resume_execution", lambda execution_id: None)
             assert dispatcher.run_once().submitted == 1
             assert commands.get(command_id).execution_id != execution
+            assert dispatcher.run_once().claimed == 0
             assert recorder == []
         finally:
             runtime.database.dispose()

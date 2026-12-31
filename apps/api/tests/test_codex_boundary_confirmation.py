@@ -13,20 +13,27 @@ from app.persistence.agent_canvas_guided_interaction_repository import (
 )
 from app.schemas.agent_canvas_creative_session import CreativeGoalV2
 from app.schemas.agent_canvas_guided_interactions import GuidanceAwaitingV2, GuidedInteractionV1
-from app.schemas.agent_working_documents import StoryboardProductionPlanContentV2
+from app.schemas.agent_working_documents import (
+    StoryboardProductionPlanContentV2,
+    StoryboardProductionPlanContentV3,
+)
 from chat_media_helpers import add_output
 from codex_boundary_support import outside_calls, set_executor
+from test_agent_canvas_guided_product_probe_api import png_bytes
 from test_codex_boundary import new_project, recorder as recorder, settings as settings
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 
-def _open_review(runtime, workflow_id, *, grid):
+def _open_review(runtime, workflow_id, *, grid, editable=False):
+    prompt = "Original direction" if editable else None
     if grid:
         ref = add_output(
             runtime,
             workflow_id,
             creative_role="storyboard_sequence",
+            generation_prompt=prompt,
+            content=png_bytes(0, 128, 0) if editable else None,
             metadata={"sequence_index": 1},
             structured_content={
                 "sequence_summary": "Product",
@@ -47,7 +54,9 @@ def _open_review(runtime, workflow_id, *, grid):
         )
         record = {"node_role": "storyboard_grid", "sequence_id": "s1"}
     else:
-        ref = add_output(runtime, workflow_id, "audio", creative_role="bgm")
+        ref = add_output(
+            runtime, workflow_id, "audio", creative_role="bgm", generation_prompt=prompt
+        )
         record = {"node_role": "bgm"}
     session = runtime.conversation_repository.create_guidance_session(
         workflow_id,
@@ -57,7 +66,7 @@ def _open_review(runtime, workflow_id, *, grid):
         element_decisions=(),
         active_style_skill_run_id=None,
     )
-    runtime.working_documents.get_or_create_storyboard_plan(
+    plan = runtime.working_documents.get_or_create_storyboard_plan(
         workflow_id=workflow_id,
         guidance_session_id=session.session_id,
         agent_run_id="previous-plan",
@@ -95,6 +104,31 @@ def _open_review(runtime, workflow_id, *, grid):
             node_records=[{**record, "node_id": ref["node_id"]}],
         ),
     )
+    if editable:
+        runtime.working_documents.commit_content_mutation(
+            workflow_id=workflow_id,
+            agent_run_id="materialization",
+            document_id=plan.document_id,
+            expected_revision=plan.revision,
+            operation="materialize",
+            idempotency_key="materialize",
+            next_content=StoryboardProductionPlanContentV3(
+                narrative_outline=plan.content.narrative_outline,
+                requirement_revision_id="requirement",
+                requirement_revision_no=1,
+                global_parameters=plan.content.global_parameters,
+                segments=plan.content.segments,
+                rows=plan.content.rows,
+                planned_nodes=[
+                    {
+                        **record,
+                        "node_id": ref["node_id"],
+                        "node_revision": 1,
+                        "materialization_id": "previous",
+                    }
+                ],
+            ),
+        )
     now = datetime.now(timezone.utc)
     common = dict(
         workflow_id=workflow_id,
@@ -124,7 +158,7 @@ def _open_review(runtime, workflow_id, *, grid):
                 "asset_version_id": ref["version_id"],
                 "summary": "Review",
             },
-            allowed_actions=("accept",),
+            allowed_actions=("accept", "retry", "replace") if editable else ("accept",),
             submit_path=f"/api/v2/workflows/{workflow_id}/chat/interactions/review/submit",
         ),
         GuidanceAwaitingV2(

@@ -297,8 +297,7 @@ def _recover_agent_canvas_executions(
                 now=execution.updated_at,
                 workflows=runtime.workflows,
             )
-        for execution in runtime.runtime_repository.list_active_executions():
-            runtime.scheduler.resume(execution.execution_id)
+        _resume_agent_canvas_executions(runtime)
     finally:
         runtime.database.dispose()
 
@@ -455,6 +454,15 @@ async def _poll_agent_canvas_provider_tasks(
             logger.error("Agent Canvas provider polling cycle failed: %s", failure_summary(error))
 
 
+def _resume_agent_canvas_executions(runtime: AgentCanvasRuntime) -> None:
+    for execution in runtime.runtime_repository.list_active_executions():
+        runtime.scheduler.resume(execution.execution_id)
+    # The scheduler may just have finished the cancellation that held up a confirmation.
+    for receipt in runtime.commands.recover_applying_plans(deferred_only=True):
+        for execution_id in receipt.queued_execution_ids:
+            runtime.scheduler.resume(execution_id)
+
+
 def _recover_agent_canvas_provider_tasks(
     settings: Settings,
     *,
@@ -464,8 +472,7 @@ def _recover_agent_canvas_provider_tasks(
     try:
         runtime.provider_recovery.recover_due_tasks()
         runtime.post_ready_effects.run_once()
-        for execution in runtime.runtime_repository.list_active_executions():
-            runtime.scheduler.resume(execution.execution_id)
+        _resume_agent_canvas_executions(runtime)
     finally:
         runtime.database.dispose()
 

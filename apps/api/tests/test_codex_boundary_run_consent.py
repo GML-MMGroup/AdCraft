@@ -162,7 +162,7 @@ def test_guided_retry_cannot_infer_consent(media, settings):
     paid = pin(client, path, create_node(client, wf, "image"))
     runtime = create_agent_canvas_runtime(settings, bootstrap_model_policy=False)
     try:
-        record = SimpleNamespace(node_id=paid, materialization_id="previous")
+        record = SimpleNamespace(node_id=paid, node_revision=1, materialization_id="previous")
         plan = SimpleNamespace(content=SimpleNamespace(planned_nodes=[record]))
         actions = GuidedMediaPlanActionService(
             workflows=runtime.workflows,

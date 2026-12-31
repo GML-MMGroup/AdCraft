@@ -8,6 +8,8 @@ from hashlib import sha256
 from typing import Literal
 from uuid import uuid4
 
+from sqlalchemy import Connection
+
 from app.persistence.agent_canvas_repository import (
     AgentCanvasWorkflowRepository,
     _has_managed_prompt_preparation,
@@ -144,6 +146,7 @@ class AgentCanvasNodeService:
         *,
         expected_revision: int,
         expected_node_revision: int | None = None,
+        transaction: Connection | None = None,
     ) -> CanvasNodeV2:
         validate_prompt_length(request.generation_prompt, request.summary_prompt)
         return repeat_if_overtaken(
@@ -153,6 +156,7 @@ class AgentCanvasNodeService:
                 request,
                 expected_revision=expected_revision,
                 expected_node_revision=expected_node_revision,
+                transaction=transaction,
             )
         )
 
@@ -164,6 +168,7 @@ class AgentCanvasNodeService:
         *,
         expected_revision: int,
         expected_node_revision: int | None = None,
+        transaction: Connection | None = None,
     ) -> CanvasNodeV2:
         current = self._repository.get_node(workflow_id, node_id)
         if expected_node_revision is not None and current.revision != expected_node_revision:
@@ -193,8 +198,9 @@ class AgentCanvasNodeService:
                 expected_node_revision=current.revision,
                 expected_updated_at=current.updated_at,
                 node_scoped=expected_node_revision is not None,
+                transaction=transaction,
             )
-            return self._repository.get_node(workflow_id, node_id)
+            return self._repository.get_node(workflow_id, node_id, connection=transaction)
         if (
             "generation_prompt" not in request.model_fields_set
             and current.prompt_presentation is not None
@@ -359,10 +365,11 @@ class AgentCanvasNodeService:
             expected_node_revision=current.revision,
             expected_updated_at=current.updated_at,
             node_scoped=expected_node_revision is not None,
+            transaction=transaction,
             prompt_revision_intent="author" if "prompt_presentation" in changes else "carry",
             update_position="position" in changes,
         )
-        return self._repository.get_node(workflow_id, node_id)
+        return self._repository.get_node(workflow_id, node_id, connection=transaction)
 
     def restore(
         self,

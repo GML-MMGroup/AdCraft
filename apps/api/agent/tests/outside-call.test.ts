@@ -158,48 +158,109 @@ it.each([
   expect(admission).toHaveBeenCalledOnce();
 });
 
-const networkModule = /^(?:(?:node:)?(?:https?|net|tls)|undici|openai|@earendil-works\/pi-ai\/api)(?:\/|$)/;
+const networkModule = /^(?:(?:node:)?(?:https?|net|tls)|undici|openai|@earendil-works\/(?:pi-ai\/api|pi-agent-core))(?:\/|$)/;
 const guardedImport = "@earendil-works/pi-ai";
+const globalTransport = /^(?:fetch|WebSocket|EventSource)$/;
+
+function importedModule(node: ts.CallExpression): string | undefined {
+  const specifier = node.arguments[0];
+  if (!specifier || !ts.isStringLiteralLike(specifier)) return;
+  if (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === "require")) return specifier.text;
+}
 
 function networkSites(code: string): string[] {
   const sites: string[] = [];
   const source = ts.createSourceFile("agent.ts", code, ts.ScriptTarget.Latest, true);
-  function visit(node: ts.Node): void {
-    const parent = node.parent;
-    if (ts.isStringLiteralLike(node) && (networkModule.test(node.text) || node.text === guardedImport)) {
-      if (ts.isImportDeclaration(parent)) {
-        if (parent.importClause?.isTypeOnly) return;
-        const bindings = parent.importClause?.namedBindings;
-        if (parent.importClause?.name || !bindings || ts.isNamespaceImport(bindings)) {
-          sites.push(node.text);
-        }
-        if (bindings && ts.isNamedImports(bindings)) {
-          for (const spec of bindings.elements) {
-            const name = (spec.propertyName ?? spec.name).text;
-            if (node.text !== guardedImport || /^(?:stream|complete)(?:Simple)?$/.test(name)) {
-              if (!spec.isTypeOnly) sites.push(node.text + "." + name);
-            }
-          }
-        }
-      } else if (ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent) ||
-          (ts.isCallExpression(parent) && /^(?:require|import)$/.test(parent.expression.getText()))) {
-        sites.push(node.text);
+  const transports = new Set(["fetchImpl", "dispatch", "OpenAI", "modelClient", "piClient"]);
+
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteralLike(statement.moduleSpecifier)) continue;
+    const module = statement.moduleSpecifier.text;
+    const clause = statement.importClause;
+    if (clause?.isTypeOnly) continue;
+    const bindings = clause?.namedBindings;
+    const guardedClient = module === "./model-client.js";
+    if (!guardedClient && !networkModule.test(module) && module !== guardedImport) continue;
+    if (clause?.name || !bindings || ts.isNamespaceImport(bindings)) {
+      sites.push(module);
+      if (clause?.name) remember(clause.name);
+      if (bindings && ts.isNamespaceImport(bindings)) remember(bindings.name);
+    }
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const spec of bindings.elements) {
+        if (spec.isTypeOnly) continue;
+        const name = (spec.propertyName ?? spec.name).text;
+        if (module === guardedImport && !/^(?:stream|complete)(?:Simple)?$/.test(name)) continue;
+        if (guardedClient && !/^(?:modelClient|piClient)$/.test(name)) continue;
+        if (!guardedClient) sites.push(module + "." + name);
+        remember(spec.name);
       }
     }
-    if (ts.isIdentifier(node) && /^(?:fetch|WebSocket|EventSource)$/.test(node.text) &&
-        !ts.isTypeQueryNode(parent) &&
+  }
+
+  // Follow the receiver, so a new method on an existing client needs no method-name rule.
+  function usesTransport(node: ts.Expression): boolean {
+    if (ts.isIdentifier(node)) return globalTransport.test(node.text) || transports.has(node.text);
+    if (ts.isCallExpression(node) && networkModule.test(importedModule(node) ?? "")) return true;
+    if (ts.isAwaitExpression(node)) {
+      // A completed method call yields response data. Keep tracking imported factories.
+      const value = node.expression;
+      return (!ts.isCallExpression(value) ||
+        (ts.isIdentifier(value.expression) && !/^fetch(?:Impl)?$/.test(value.expression.text)) ||
+        value.expression.kind === ts.SyntaxKind.ImportKeyword) && usesTransport(value);
+    }
+    if (ts.isConditionalExpression(node)) return usesTransport(node.whenTrue) || usesTransport(node.whenFalse);
+    if (ts.isBinaryExpression(node)) return usesTransport(node.left) || usesTransport(node.right);
+    if (ts.isPropertyAccessExpression(node) &&
+        (/^(?:#fetch|fetchImpl)$/.test(node.name.text) || globalTransport.test(node.name.text))) return true;
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ||
+        ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isParenthesizedExpression(node) ||
+        ts.isNonNullExpression(node) || ts.isAsExpression(node)) return usesTransport(node.expression);
+    return false;
+  }
+
+  function remember(name: ts.BindingName): void {
+    if (ts.isIdentifier(name)) transports.add(name.text);
+    else for (const item of name.elements) if (ts.isBindingElement(item)) remember(item.name);
+  }
+
+  function visit(node: ts.Node): void {
+    const parent = node.parent;
+    if (ts.isImportDeclaration(node) || ts.isTypeNode(node)) return;
+    if (ts.isStringLiteralLike(node) && (networkModule.test(node.text) || node.text === guardedImport) &&
+        (ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent) ||
+          (ts.isCallExpression(parent) && importedModule(parent)))) {
+      sites.push(node.text);
+    }
+    if (ts.isIdentifier(node) && globalTransport.test(node.text) &&
         !((ts.isPropertyDeclaration(parent) || ts.isPropertyAssignment(parent)) && parent.name === node)) {
       sites.push(node.text);
     }
     if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) &&
-        /^(?:fetch|WebSocket|EventSource)$/.test(node.argumentExpression.text)) {
+        globalTransport.test(node.argumentExpression.text)) {
       sites.push(node.argumentExpression.text);
     }
-    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
-      if (node.expression.text === "OpenAI") sites.push("new OpenAI");
-      if (node.expression.text === "Agent") {
-        sites.push(node.getText().includes("streamFn:") ? "Agent with streamFn" : "unguarded Agent");
+    if (ts.isVariableDeclaration(node) && node.initializer && usesTransport(node.initializer)) {
+      remember(node.name);
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isIdentifier(node.left) && usesTransport(node.right)) remember(node.left);
+    if (ts.isCallExpression(node)) {
+      for (const arg of node.arguments) {
+        if ((ts.isIdentifier(arg) || ts.isPropertyAccessExpression(arg) || ts.isElementAccessExpression(arg)) &&
+            usesTransport(arg)) sites.push("passed " + arg.getText());
       }
+    }
+    if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && usesTransport(node.expression)) {
+      const target = node.expression;
+      const method = ts.isPropertyAccessExpression(target) ? target.name.text :
+        ts.isElementAccessExpression(target) ? target.argumentExpression.getText() :
+        ts.isIdentifier(target) ? target.text : "indirect";
+      sites.push((ts.isNewExpression(node) ? "new " : "call ") + method);
+    }
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "Agent") {
+      sites.push(node.getText().includes("streamFn:") ? "Agent with streamFn" : "unguarded Agent");
     }
     if (ts.isPropertyAccessExpression(node) && node.name.text === "withOptions") sites.push("withOptions");
     ts.forEachChild(node, visit);
@@ -207,6 +268,35 @@ function networkSites(code: string): string[] {
   visit(source);
   return sites.sort();
 }
+
+it.each([
+  ["model-client.ts", "getGlobalDispatcher().dispatch(options, handler);", "return new OpenAI("],
+  ["model-client.ts", "if (dispatcher) dispatcher.request(options);", "return new OpenAI("],
+  ["model-client.ts", "if (dispatcher) dispatcher['pipeline'](options, handler);", "return new OpenAI("],
+  ["model-client.ts", "if (dispatcher) { const { stream: write } = dispatcher; write(options, factory); }", "return new OpenAI("],
+  ["provider-conformance.ts", "httpRequest(endpoint);", "const call = request("],
+  ["provider-conformance.ts", "request(endpoint);", "const call = request("],
+  ["pi-structured-transport.ts", "client.chat.completions.create(body);", "const stream = await client.chat."],
+  ["pi-model-adapter.ts", "await agent.prompt(userPrompt);", "await agent.prompt(userPrompt);"],
+  ["python-internal-client.ts", "this.#fetch(url);", "const response = await this.#fetch("],
+] as const)("detects another use of an existing transport in %s: %s", (path, send, anchor) => {
+  const code = readFileSync(new URL("../src/" + path, import.meta.url), "utf8");
+  expect(code).toContain(anchor);
+  expect(networkSites(code.replace(anchor, send + "\n" + anchor))).not.toEqual(networkSites(code));
+});
+
+it.each([
+  ['import { getGlobalDispatcher as dispatcher } from "undici";', 'Reflect.apply(dispatcher, null, []).request(options);'],
+  ['const { request: send } = require("node:https");', "send(endpoint);"],
+  ['const net = await import("node:net");', 'net.createConnection(options);'],
+  ['import { modelClient as create } from "./model-client.js";', 'create(settings).post(url);'],
+  ['import { request as send } from "node:https";', 'urls.forEach(send);'],
+  ['import { getGlobalDispatcher } from "undici"; let d; d = getGlobalDispatcher();', "d.dispatch(options, handler);"],
+  ['import { getGlobalDispatcher } from "undici"; const d = await getGlobalDispatcher();', "d.dispatch(options, handler);"],
+  ["const options = {};", "options.fetchImpl?.(url);"],
+] as const)("counts repeated calls through an aliased transport in %s", (setup, send) => {
+  expect(networkSites(setup + send + send)).not.toEqual(networkSites(setup + send));
+});
 
 it.each([
   'const opts = { fetch: fetch };',
@@ -223,15 +313,25 @@ it.each([
 
 it("keeps all SDK construction and Pi streaming in the guarded model client", () => {
   const src = fileURLToPath(new URL("../src", import.meta.url));
+  const piStream = ["call piClient", "call stream", "call result"];
   const reviewed: Record<string, string[]> = {
     "model-client.ts": [
       "@earendil-works/pi-ai/api/openai-completions.withClient",
       "openai", "new OpenAI", "undici.getGlobalDispatcher", "fetch", "fetch", "fetch",
+      "call compose", "call dispatch", "call fetch", "call getGlobalDispatcher", "call withClient", "call modelClient",
     ],
-    "pi-model-adapter.ts": ["Agent with streamFn"],
-    "python-internal-client.ts": ["fetch"],
-    "server.ts": ["node:http.createServer"],
-    "provider-conformance.ts": ["node:http.request", "node:https.request"],
+    "pi-model-adapter.ts": [
+      "@earendil-works/pi-agent-core.Agent", "Agent with streamFn", "new Agent",
+      "call abort", "call abort", "call subscribe", "call unsubscribe", "call prompt", "call piClient", "call streamSimple",
+    ],
+    "pi-structured-transport.ts": ["call modelClient", "call create", "call create"],
+    "remake-script.ts": piStream,
+    "remake-vision.ts": piStream,
+    "python-internal-client.ts": ["fetch", "call fetchImpl", ...Array(5).fill("call #fetch")],
+    "server.ts": ["node:http.createServer", "call createServer", "call on"],
+    "provider-conformance.ts": [
+      "node:http.request", "node:https.request", "call request", "call destroy", "call end", "call on", "call once",
+    ],
   };
   for (const path of readdirSync(src, { recursive: true, encoding: "utf8" })) {
     if (!/\.[cm]?[jt]sx?$/.test(path)) continue;

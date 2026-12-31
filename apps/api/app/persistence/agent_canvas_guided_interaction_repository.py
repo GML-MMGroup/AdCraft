@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Literal, Mapping, cast
@@ -2115,14 +2116,18 @@ class AgentCanvasGuidedInteractionRepository:
         created_binding_ids: tuple[str, ...] = (),
         automatic_run_command_ids: tuple[str, ...] = (),
         resume_delivery: GuidedMediaConfirmationResumeDeliveryV1 | None = None,
+        transaction: Connection | None = None,
     ) -> GuidedInteractionAcceptedV1:
-        """Close one exact media review after its deterministic action commits."""
+        """Close one exact media review in the replacement transaction if present."""
 
         request_json = request.model_dump_json()
         request_digest = sha256(request_json.encode()).hexdigest()
         now = datetime.now(timezone.utc).isoformat()
-        with self._database.engine.connect() as connection:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        with (
+            nullcontext(transaction) if transaction is not None else self._database.engine.connect()
+        ) as connection:
+            if transaction is None:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
             try:
                 existing = (
                     connection.execute(
@@ -2153,9 +2158,8 @@ class AgentCanvasGuidedInteractionRepository:
                             connection,
                             resume_delivery,
                         )
-                        connection.commit()
-                    else:
-                        connection.rollback()
+                        if transaction is None:
+                            connection.commit()
                     return GuidedInteractionAcceptedV1.model_validate_json(result_json).model_copy(
                         update={"replayed": True}
                     )
@@ -2299,10 +2303,12 @@ class AgentCanvasGuidedInteractionRepository:
                         connection,
                         resume_delivery,
                     )
-                connection.commit()
+                if transaction is None:
+                    connection.commit()
                 return accepted
             except BaseException:
-                connection.rollback()
+                if transaction is None:
+                    connection.rollback()
                 raise
 
     def publish_media_review_from_result(
