@@ -32,7 +32,7 @@ test("Chinese guidance covers consent, planning, review, progress, submission an
   await check("plan", { items: [product] }, "adcraft_canvas");
   await check("takeover", report, "adcraft_run");
   await check("takeover", { ...report, node_id: "node_product_main" }, "adcraft_run");
-  await check("chat", { message: "继续" }, "adcraft_takeover");
+  await check("chat", { message: "继续" }, "adcraft_tasks");
   const { tasks } = await check("run", { all_drafts: true }, "adcraft_claim");
   const { task_id, node_id } = tasks[0];
   const { claims } = await check("claim", { task_ids: [task_id], ...agent }, "adcraft_tasks");

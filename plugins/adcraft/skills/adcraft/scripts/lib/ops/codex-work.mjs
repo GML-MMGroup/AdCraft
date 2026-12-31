@@ -179,9 +179,13 @@ export async function supervisor(ctx, project) {
       : "The main Codex agent directs this project here. No director message was sent.",
     data: {
       state: "ready", project, executor: "codex", pending: null, nodes: [], warnings: [],
-      next: [{ tool: "adcraft_takeover", arguments: { project_id: project.id },
-        why: report?.language === "zh" ? "报告已检查的六项能力，保留已确认的要求，在这里编写分镜。"
-          : "Report the six checked abilities, keep settled facts and plan here." }],
+      next: [report ? {
+        tool: "adcraft_tasks", arguments: { project_id: project.id },
+        why: report.language === "zh" ? "在这里决定，再按任务和分镜继续。" : "Decide it here. Then go on with the tasks and the storyboard.",
+      } : {
+        tool: "adcraft_takeover", arguments: { project_id: project.id },
+        why: "Report the six checked abilities, keep settled facts and plan here.",
+      }],
     },
   };
 }

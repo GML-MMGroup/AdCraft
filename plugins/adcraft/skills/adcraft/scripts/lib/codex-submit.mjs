@@ -4,6 +4,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 
 import { checkAgent, currentClaim, localEditor, readReport, saveClaim, sha, taskPath } from "./codex-folder.mjs";
+import { sameModel } from "./codex-session.mjs";
 import { taskTitle } from "./title.mjs";
 import { publicField } from "./context.mjs";
 import { AdcraftError } from "./errors.mjs";
@@ -111,7 +112,9 @@ export async function returnResult(ctx, work, input) {
   if (record.kind === "text" && file) invalid("Supply the finished text.");
   if (record.kind !== "text" && !file) invalid("Supply the actual media file.");
   const { claim_id, input_version } = record;
-  const execution = { agent: { ...agent, model: agent.model ?? record.agent.model }, method, tool, model };
+  const execution = { agent: { ...agent, model: agent.model ?? record.agent.model }, method, tool };
+  // The language model that called a tool is not the model that made the picture or sound.
+  if (method !== "native_tool" || !sameModel(model, execution.agent.model)) execution.model = model;
   const submission = { claim_id, input_version, execution, review_note, text, structured_content, contains_version_ids };
   const form = new FormData();
   const pending = { execution: JSON.parse(JSON.stringify(execution, publicField)) };

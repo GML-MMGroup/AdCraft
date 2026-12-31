@@ -73,7 +73,8 @@ async function collect(ctx, path, filters, limit, matches) {
 
 export async function listProjects(ctx, { query = "", limit = 20 }) {
   const text = query.trim().toLowerCase();
-  const matches = (item) => item.status !== "trashed" && !item.deleted_at && item.name.toLowerCase().includes(text);
+  const matches = (item) => item.status !== "trashed" && !item.deleted_at &&
+    (item.name.toLowerCase().includes(text) || item.project_id.toLowerCase() === text);
   const { items, warning } = await collect(ctx, "/api/v2/projects", { status: "active" }, limit, matches);
   const projects = await Promise.all(items.map(async (item) => ({
     ...await refFromRecord(ctx, item),

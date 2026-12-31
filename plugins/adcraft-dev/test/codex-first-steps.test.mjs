@@ -1,9 +1,11 @@
 // A real conversation skipped the guide. Every answer has to lead it to a complete, honest film anyway.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 
-import { codexMock } from "../codex-mock.mjs";
+import { codexMock, media } from "../codex-mock.mjs";
 import { example } from "../codex-schema.mjs";
 import { success } from "../harness.mjs";
 
@@ -18,6 +20,12 @@ const shot = (number, seconds) => [
   { item_key: "clip-" + number, purpose: "clip", title: "Motion " + number, prompt: "Motion", shot: { number, seconds },
     inputs: [{ item_key: "key-" + number }] },
 ];
+
+async function handIn(out) {
+  const file = join(out, "bowl.png");
+  await writeFile(file, media.image);
+  return { file, file_sha256: createHash("sha256").update(media.image).digest("hex") };
+}
 
 async function connect(t, language = "zh") {
   const mock = await codexMock(t);
@@ -115,4 +123,72 @@ test("status offers Codex before provider keys when this project has no usable m
     [["adcraft_takeover", true], ["adcraft_open", "models"]]);
   assert.match(result.next[0].why, /only if the user asked for Codex/i);
   assert.match(result.warnings.join(" "), /Codex needs no provider key/);
+});
+
+test("a finished script credits the worker who wrote it, with the agreed model", async t => {
+  const { mock, call, takeover } = await connect(t);
+  success("takeover", await takeover());
+  const script = { item_key: "script", purpose: "script", title: "Script", text: "Shot 1. Steam rises." };
+  const planner = { role: "planning", label: "Planner" };
+  const refused = await call("plan", { items: [script], agent: { ...planner, model: "someone-else" } });
+  assert.equal(refused.error.code, "codex_model_changed");
+  const sent = () => mock.requests.filter(r => r.path === "/codex/plan").map(r => r.body.agent);
+  assert.deepEqual(sent(), []);
+  const result = success("plan", await call("plan", { items: [script], agent: planner }));
+  assert.deepEqual(sent(), [{ ...planner, model: agent_model.used }]);
+  assert.match(result.summary, /《Script》.*成稿.*Planner/);
+});
+
+test("a prompt that only postpones the work never becomes a worker's instruction", async t => {
+  const { mock, call, takeover } = await connect(t);
+  success("takeover", await takeover());
+  const keyframe = (prompt, title = "Shot 1") => ({ item_key: "key-1", purpose: "keyframe", title, prompt, shot: { number: 1, seconds: 5 } });
+  // Real conversations wrote these when the user wanted to see one picture first.
+  for (const item of [
+    keyframe("按脚本生成镜1的关键帧规划，保持产品身份。只规划，不生成。"),
+    keyframe("仅写入分镜草案，不生成图片。镜头1关键帧描述，使用上传参考图。"),
+    keyframe("当前无视频生成器，只登记规划，不生成。"),
+    keyframe("一碗红亮的燃面。", "镜1关键帧（仅规划）"),
+    keyframe("One bowl. Planning only."),
+    keyframe("One bowl. Do not generate yet."),
+  ]) {
+    const { error } = await call("plan", { items: [item] });
+    assert.equal(error.code, "invalid_arguments", item.prompt);
+    assert.match(error.message, /key-1.*Planning generates nothing/);
+  }
+  assert.ok(!mock.requests.some(r => r.path === "/codex/plan"));
+  for (const prompt of [
+    "干净商业摄影构图，16:9。只生成这一张图，不生成其他图片。",
+    "仅环境拟音，按下列时点同步，无音乐无人声。只留字幕空间，无文字。",
+    "One complete bowl. Do not generate text or logos.",
+  ]) success("plan", await call("plan", { items: [keyframe(prompt)] }));
+  // A planning worker may well be told to write only.
+  success("plan", await call("plan", { items: [{ item_key: "script", purpose: "script", title: "Script", prompt: "只规划六镜，不生成。" }] }));
+});
+
+test("the worker's language model is not recorded as the picture's generator", async t => {
+  const { mock, call, takeover } = await connect(t);
+  success("takeover", await takeover());
+  success("plan", await call("plan", { items: [picture, { ...picture, item_key: "second", title: "Second" }] }));
+  success("run", await call("run", { all_drafts: true, wait_seconds: 0 }));
+  for (const [node, model, recorded] of [["node_bowl", agent.model.toUpperCase(), undefined], ["node_second", "real-generator", "real-generator"]]) {
+    const { task_id } = mock.latest(node);
+    const { claims: [{ out }] } = success("claim", await call("claim", { task_ids: [task_id], ...agent }));
+    const { file, file_sha256 } = await handIn(out);
+    success("submit", await call("submit", { task_id, file, file_sha256, agent, method: "native_tool",
+      tool: "image_gen__imagegen", model, review_note: "One complete bowl." }));
+    assert.equal(mock.submissions.at(-1).execution.model, recorded);
+    assert.equal(mock.submissions.at(-1).execution.agent.model, agent.model);
+  }
+});
+
+test("an ID finds its project, and a connected conversation goes on without reporting again", async t => {
+  const { mock, call, takeover } = await connect(t);
+  assert.equal(success("projects", await call("projects", { query: project_id })).projects[0].id, project_id);
+  assert.equal(success("projects", await call("projects", { query: project_id.slice(0, -1) })).projects.length, 0);
+  const answer = async () => success("chat", await call("chat", { project_id, message: "Use the red clay dish." })).next[0].tool;
+  assert.equal(await answer(), "adcraft_takeover");
+  success("takeover", await takeover());
+  assert.equal(await answer(), "adcraft_tasks");
+  assert.equal(mock.sessions.size, 1);
 });

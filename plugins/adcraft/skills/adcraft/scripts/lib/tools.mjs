@@ -183,7 +183,7 @@ export const TOOLS = [
     title: "List projects",
     description: "List AdCraft projects, most recently changed first. Use it to continue earlier work.",
     properties: {
-      query: { type: "string", description: "Only projects whose name contains this text." },
+      query: { type: "string", description: "Only projects whose name contains this text, or the one with this ID." },
       limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
     },
     annotations: READ_ONLY,
@@ -433,10 +433,10 @@ export const TOOLS = [
   tool({
     name: "adcraft_plan",
     title: "Write the storyboard to the canvas",
-    description: "Plan without running. Reuse item_key. Scripts and notes take finished text or a worker prompt. Media need prompts. Keyframes and clips need shot number and seconds. Inputs name item_key, node_id or asset_id with version_id. Ask before replace_finished.",
+    description: "Plan without running. Reuse item_key. Scripts and notes take a worker prompt or finished text (agent names its writer). Media need prompts. Keyframes and clips need shot number and seconds. Inputs name item_key, node_id or asset_id with version_id. Ask before replace_finished.",
     properties: {
       project_id: PROJECT_ID, request_key: ID, target_seconds: SECONDS, aspect_ratio: string(9),
-      items: list(PLAN_ITEM, 80, 1), replace_finished: { type: "boolean", default: false },
+      items: list(PLAN_ITEM, 80, 1), agent: AGENT, replace_finished: { type: "boolean", default: false },
     },
     required: ["items"], annotations: LOCAL_CHANGE,
     run: operation("codex", "plan"),

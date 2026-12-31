@@ -8,7 +8,7 @@ import { failure } from "../context.mjs";
 import { oneEdit } from "../workflow.mjs";
 import { checkedSession, register, sameModel, sessionIdFor, workerChoice } from "../codex-session.mjs";
 import {
-  currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, sha, taskPath,
+  checkAgent, currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, sha, taskPath,
 } from "../codex-folder.mjs";
 import { capability, guidance } from "./codex-work.mjs";
 import { returnResult } from "../codex-submit.mjs";
@@ -63,10 +63,10 @@ const guide = fileURLToPath(new URL("../../../references/codex.md", import.meta.
 function planFilm(project, { language, target_seconds: length }) {
   return next(project, "adcraft_plan", language === "zh"
     ? "先读 guide 文件。做整支影片时一次排好每一镜" + (length ? `，各镜合计 ${length} 秒` : "") + "，每镜都有关键帧和视频，再加声音和成片。" +
-      "排片不会开始生成，每个 prompt 都写真正的画面。交给子代理写的脚本填 prompt，text 只放已写好的成稿。"
+      "排片不会开始生成，每个 prompt 都写真正的画面。交给子代理写的脚本填 prompt，text 只放成稿，子代理写的成稿用 agent 署名。"
     : "Read the guide file first. For a film, plan every shot at once" + (length ? `, adding up to ${length} seconds` : "") +
       ", each with a keyframe and a clip, plus sound and the film. Planning generates nothing, so describe the real picture in every prompt. " +
-      "Give a script for a worker a prompt. Use text only for finished writing.");
+      "Give a script for a worker a prompt. Use text only for finished writing, and name a worker who wrote it in agent.");
 }
 
 const checkFilm = (project, zh) => next(project, "adcraft_film",
@@ -204,7 +204,31 @@ export async function takeover(ctx, input) {
   };
 }
 
-export const plan = oneEdit(async (ctx, { project_id, request_key, ...body }) => {
+function writerOf({ abilities, agent_model: { used } }, agent, zh) {
+  if (!agent || agent.role === "main") return { role: "main", label: zh ? "主代理" : "Main agent", model: abilities.text.model };
+  const writer = { ...agent, model: agent.model ?? used };
+  checkAgent({ agent: { role: agent.role, model: used } }, writer);
+  return writer;
+}
+
+// Asked for one picture first, conversations wrote "planning only, do not generate" into the prompts of the other shots.
+const postponed = new RegExp([
+  "[仅只](?:做|写入?|登记|保留)?[^，。；、,.;]{0,8}(?:规划|草案|登记|排片)",
+  "不(?:要)?生成(?:图片|图像|画面|视频|声音|音频|音乐)?(?=[\\s。；;.!！）)]|$)", "(?:暂|本轮|本次|当前|目前)不生成",
+  "\\b(?:plan|planned|planning|draft|placeholder) only\\b", "\\b(?:do not|don't|not) generated?(?: yet| now)?(?=\\s*(?:[.;!)]|$))",
+].join("|"), "iu");
+
+function checkPrompts(items) {
+  for (const { item_key, purpose, title, prompt = "" } of items) {
+    if (["script", "note", "film"].includes(purpose)) continue;
+    const [phrase] = title.match(postponed) ?? prompt.match(postponed) ?? [];
+    if (phrase) throw new AdcraftError("invalid_arguments", `${item_key} says “${phrase}”. Planning generates nothing, and a worker will later see only ` +
+      "this title, prompt and its inputs. Describe the finished picture, motion or sound in full.");
+  }
+}
+
+export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...body }) => {
+  checkPrompts(body.items);
   const work = await open(ctx, project_id);
   const { project, api, path, signal } = work;
   const state = await projectState(ctx, project);
@@ -215,7 +239,7 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, ...body }) =>
   const hasText = body.items.some(item => item.text);
   const report = hasText ? await checkedSession(work) : await readReport(work);
   const zh = report?.language === "zh";
-  if (hasText) body.agent = { role: "main", label: zh ? "主代理" : "Main agent", model: report.abilities.text.model };
+  if (hasText) body.agent = writerOf(report, agent, zh);
   const json = { request_key: request_key ?? "plan-" + sha(JSON.stringify(body)), ...body };
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
@@ -233,8 +257,8 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, ...body }) =>
   }
   const saved = new Set(data.items.filter(item => ["created", "updated"].includes(item.action)).map(item => item.item_key));
   const scripts = body.items.filter(item => item.purpose === "script" && item.text && saved.has(item.item_key));
-  if (scripts.length) summary += zh ? `${taskTitles(scripts, zh)}按主代理写好的成稿保存，不会再分派。`
-    : `${taskTitles(scripts, zh)} was saved as the main agent's finished text and will not be delegated. `;
+  if (scripts.length) summary += zh ? `${taskTitles(scripts, zh)}按成稿保存（${body.agent.label}），不会再分派。`
+    : `${taskTitles(scripts, zh)} was saved as finished text (${body.agent.label}) and will not be delegated. `;
   return {
     summary: summary + (zh ? "尚未开始生成。" : "No generation started."),
     data: { state: "ready", project, nodes, plan: data, pending: null, warnings: [], next: steps },

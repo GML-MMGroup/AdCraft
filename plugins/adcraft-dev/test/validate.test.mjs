@@ -67,7 +67,8 @@ test("the workbench accepts wire examples and requires all six abilities and exp
   assert.equal((await example("claim")).own_file, false);
   assert.deepEqual((await example("submission")).contains_version_ids, []);
   assert.equal(input("plan", plan).items.length, 16);
-  rejects("plan", { ...plan, agent }, /agent/);
+  assert.deepEqual(input("plan", { ...plan, agent }).agent, agent);
+  rejects("plan", { ...plan, agent: { model: agent.model } }, /agent/);
   rejects("takeover", { ...report, workflow_id }, /workflow_id/);
   assert.equal(input("takeover", report).use_codex, false);
   rejects("takeover", { ...report, session_id }, /session_id/);

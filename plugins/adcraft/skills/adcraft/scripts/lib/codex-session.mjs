@@ -75,7 +75,7 @@ export function workerChoice(previous, reported) {
     const listed = available?.find(name => sameModel(name, requested));
     if (listed && !reason?.trim()) return workerChoice(previous, { ...reported, used: listed });
     if (listed) throw invalid(`${requested} is listed as available. Report it as used, or take it off the list and give the reason.`);
-    if (!reason?.trim()) throw invalid(`${requested} is not listed in available. Give the reason and ask the user which model to use.`);
+    if (!reason?.trim()) throw invalid(`${requested} is not listed in available. List this session's subagent models there. If it is missing, give the reason and ask the user which model to use.`);
   }
   if (requested && used?.trim() && !sameModel(used, requested) && !reason?.trim()) {
     throw invalid("Explain why used differs from the requested model. Ask before using another model.");
