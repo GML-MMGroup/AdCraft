@@ -130,6 +130,30 @@ export function hasResult({ node_type, output_asset_id, structured_content }) {
   return Boolean(texts.find((text) => typeof text === "string")?.trim());
 }
 
+// No cost question stops Codex work, so only the user may start again what they cancelled.
+export const wasCancelled = (node) => node.latest_attempt?.status === "cancelled" && !hasResult(node);
+
+export function restartQuestion(nodes, zh) {
+  const names = taskTitles(nodes.map(({ title }) => ({ title })), zh);
+  if (zh) return `${names}已被取消，要重新开始吗？`;
+  return nodes.length === 1 ? `${names} was cancelled. Should I start it again?` : `${names} were cancelled. Should I start them again?`;
+}
+
+/** The nodes that cannot start before the sources are done, following chains up to the next result. */
+export function heldBack(workflow, nodes, sources) {
+  const candidates = new Set(nodes);
+  const byId = new Map(workflow.nodes.map((node) => [node.node_id, node]));
+  const held = new Set(sources);
+  for (const { node_id } of held) {
+    for (const { target_node_id, source, enabled } of workflow.bindings ?? []) {
+      if (enabled === false || source.source_node_id !== node_id) continue;
+      const target = byId.get(target_node_id);
+      if (candidates.has(target) || !hasResult(target)) held.add(target);
+    }
+  }
+  return nodes.filter((node) => held.has(node));
+}
+
 // A run skips a Codex node when one of its inputs failed. That input can have arrived since.
 function skippedNode(workflow, node, byId, zh) {
   const missing = [];
@@ -318,12 +342,13 @@ function editingReady(workflow, node) {
   });
 }
 
-async function suggestActions(ctx, data, workflow, nodeIds, local, zh, summary) {
+async function suggestActions(ctx, data, workflow, nodeIds, state, zh, summary) {
   const project_id = data.project.id;
   const shown = new Map(data.nodes.map((n) => [n.id, n]));
   const all = workflow.nodes.filter((n) => (!nodeIds || nodeIds.includes(n.node_id)) && canRunDraft(n, shown.get(n.node_id)));
-  // Nobody has to approve Codex work, so do not suggest restarting what the user cancelled.
-  const drafts = all.filter((n) => shown.get(n.node_id)?.executor !== "codex" || n.latest_attempt?.status !== "cancelled" || rewritten(n));
+  const cancelled = workflow.nodes.filter((n) => wasCancelled(n) && executorFor(state, n.node_id) === "codex");
+  const held = heldBack(workflow, all, cancelled);
+  const drafts = all.filter((n) => !held.includes(n));
   if (drafts.length) {
     const args = nodeIds || drafts.length < all.length ? { node_ids: drafts.slice(0, 32).map((n) => n.node_id) } : { all_drafts: true };
     addNext(data, { tool: "adcraft_run", arguments: { project_id, ...args },
@@ -331,7 +356,7 @@ async function suggestActions(ctx, data, workflow, nodeIds, local, zh, summary) 
   }
   for (const node of workflow.nodes) {
     if (node.node_type !== "editing") continue;
-    if (local) {
+    if (usesCodex(state)) {
       if (nodeIds && !nodeIds.includes(node.node_id)) continue;
       const film = await checkFilm(ctx, data.project, node.node_id);
       const guide = filmGuidance(data.project, film, zh);
@@ -608,7 +633,7 @@ async function render(ctx, project, current, { nodeIds, turnId, includePrompts, 
   }
   suggestRetries(data, workflow, runtime);
   if (state !== "working" && suggest && !turn?.pending && !turn?.error_code && !summarizeNodes(workflow, runtime).some(running)) {
-    await suggestActions(ctx, data, workflow, nodeIds, local, zh, summary);
+    await suggestActions(ctx, data, workflow, nodeIds, current.state, zh, summary);
   }
   await modelGuidance(ctx, data, workflow, runtime);
   if (current.work) {

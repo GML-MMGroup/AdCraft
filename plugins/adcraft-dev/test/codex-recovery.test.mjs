@@ -110,6 +110,38 @@ test("work the user cancelled is not offered again", async t => {
   }
 });
 
+for (const language of ["zh", "en"]) {
+  test("only the user starts cancelled work again, also through a shot that needs it, in " + language, async t => {
+    const { mock, ok, task } = await setup(t, [keyframe(1), clip(1), keyframe(2)], { language });
+    await ok("run", { node_ids: ["node_key_1"] });
+    await ok("cancel", { task_id: task("key_1").task_id });
+    const [question, consent] = language === "zh" ? [/《Frame 1》.*已被取消.*要重新开始吗/, /用户同意后/]
+      : [/“Frame 1”.*cancelled.*start.*again\?/i, /only after the user agrees/i];
+
+    // The clip never ran, so nothing on it says why it cannot start.
+    for (const args of [{}, { node_ids: ["node_clip_1"] }]) {
+      const runs = steps(await ok("canvas", args)).filter(([name]) => name === "adcraft_run");
+      assert.deepEqual(runs, args.node_ids ? [] : [["adcraft_run", { node_ids: ["node_key_2"] }]]);
+    }
+    for (const [tool, args] of [["run", { node_ids: ["node_clip_1"] }], ["takeover", { ...report, node_id: "node_key_1" }]]) {
+      const asked = await ok(tool, args);
+      assert.equal(asked.state, "needs_input", tool);
+      assert.match(asked.pending.question, question, tool);
+      assert.match(asked.summary, question, tool);
+      assert.deepEqual(steps(asked)[0], ["adcraft_run", { node_ids: ["node_key_1"] }], tool);
+      assert.match(asked.next[0].why, consent, tool);
+    }
+
+    const rest = await ok("run", { all_drafts: true });
+    assert.equal(task("key_1").status, "cancelled");
+    assert.equal(task("key_2").status, "waiting");
+    assert.match(rest.warnings.join(" "), question);
+    await ok("run", { node_ids: ["node_key_1"] });
+    assert.equal(task("key_1").status, "waiting");
+    assert.ok(mock.tasks.filter(item => item.node_id === "node_key_1").length === 2);
+  });
+}
+
 test("a failure that cannot be retried is left to the user", async t => {
   const { ok, fail } = await setup(t, [keyframe(1), clip(1)]);
   await ok("run", { all_drafts: true });

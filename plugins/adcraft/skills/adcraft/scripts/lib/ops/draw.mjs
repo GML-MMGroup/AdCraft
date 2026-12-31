@@ -6,7 +6,10 @@ import { agreed, assessCost, checkParameters, imageReferenceLimit, loadModels, q
 import { sanitizeTitle, taskTitles, titleFrom } from "../title.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { decisionHash, loadWorkflow, mutateWorkflow, oneEdit } from "../workflow.mjs";
-import { generationResult, hasResult, modelGuidance, outputAsset, rememberSaveChoice, summarizeNodes, waitForNodes } from "./canvas.mjs";
+import {
+  generationResult, hasResult, heldBack, modelGuidance, outputAsset, rememberSaveChoice, restartQuestion, summarizeNodes,
+  waitForNodes, wasCancelled,
+} from "./canvas.mjs";
 import { shotNode } from "./codex-work.mjs";
 import { executorFor, projectState } from "./executor.mjs";
 import { newProject, resolveProject, showCanvas } from "./projects.mjs";
@@ -331,9 +334,11 @@ const titles = (nodes, zh) => taskTitles(nodes.map(({ title }) => ({ title })), 
 function codexInputsFirst(workflow, project, state, sources, repeat, zh) {
   const active = sources.filter(inProgress);
   const failed = sources.filter(failedBefore);
+  const cancelled = sources.filter(wasCancelled);
   const project_id = project.id;
   let step;
   let summary;
+  let pending;
   if (active.length) {
     step = { tool: "adcraft_tasks", arguments: { project_id }, why: zh ? "先完成正在处理的输入。" : "Finish the inputs in progress." };
     summary = zh ? `${titles(active, zh)}仍在处理，完成后再运行依赖它的节点。`
@@ -349,26 +354,26 @@ function codexInputsFirst(workflow, project, state, sources, repeat, zh) {
       summary = zh ? `${titles(failed, zh)}上次没有成功，请先重试，再运行依赖它的节点。`
         : `No result after the last attempt: ${titles(failed)}. Retry it, then run the nodes that depend on it.`;
     }
+    if (cancelled.length) {
+      pending = { question: restartQuestion(cancelled, zh) };
+      step.why = zh ? "仅在用户同意后重新开始。" : "Only after the user agrees to start it again.";
+      summary = (failed.length ? summary + (zh ? "" : " ") : "") + pending.question;
+    }
   }
   const { tool, arguments: { cost_id, confirm_cost, ...request } } = repeat;
   return {
     summary,
     data: {
-      state: "needs_input", project, nodes: summarizeNodes(workflow, null, { nodeIds: nodeIds(sources), state, zh }),
+      state: "needs_input", project, nodes: summarizeNodes(workflow, null, { nodeIds: nodeIds(sources), state, zh }), ...(pending && { pending }),
       next: [step, { tool, arguments: { ...request, project_id }, why: zh ? "输入完成后再运行一次。" : "Run this again when the inputs are there." }],
     },
   };
 }
 
-// The rest of the drafts can start. Return the ones that cannot, following chains inside the selection.
-function heldBack(workflow, nodes, sources) {
-  const held = new Set(nodeIds(sources));
-  for (const id of held) {
-    for (const { target_node_id, source, enabled } of workflow.bindings) {
-      if (enabled !== false && source.source_node_id === id) held.add(target_node_id);
-    }
-  }
-  return nodes.filter(node => held.has(node.node_id));
+// A provider node can need a picture that the user cancelled in Codex. Its cost question would not mention that.
+function cancelledFirst(workflow, project, state, nodes, repeat, zh) {
+  const sources = codexInputs(workflow, nodes).filter(node => wasCancelled(node) && executorFor(state, node.node_id) === "codex");
+  return sources.length ? codexInputsFirst(workflow, project, state, sources, repeat, zh) : null;
 }
 
 function missingSources(workflow, nodes) {
@@ -492,7 +497,7 @@ async function runSelection(ctx, workflow, input, prepared, state, excluded) {
     const codex = executorFor(state, node.node_id) === "codex";
     const bindings = incoming(workflow, node.node_id);
     const references = boundMedia(bindings);
-    const reason = input.all_drafts && skipReason(node, input, codex);
+    const reason = input.all_drafts && (skipReason(node, input, codex) ?? (codex && wasCancelled(node) ? "node_cancelled" : null));
     if (reason) {
       skipped.push({ node_id: node.node_id, reason });
       // A cancellation can turn a working video into a draft without advancing the authoring ETag.
@@ -621,17 +626,22 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
     const warning = excluded.length && (zh
       ? `已跳过使用模型服务的节点${names}。请逐个指定并确认费用后单独运行。`
       : `Skipped provider nodes ${names}. Name each one separately and confirm its cost before running it.`);
-    const outcome = { excluded, warning, executor };
+    const outcome = { excluded, warning, executor, notes: [] };
     const override = local && executor === "provider";
+    const cancelled = skipped.filter(item => item.reason === "node_cancelled").map(item => requiredNode(workflow, item.node_id));
+    if (!nodes.length && cancelled.length) {
+      return { ...outcome, response: codexInputsFirst(workflow, project, state, cancelled, repeat, zh) };
+    }
     if (!nodes.length) return { ...outcome, skipped, ids: [], workflow };
+    if (cancelled.length) outcome.notes.push(restartQuestion(cancelled, zh));
     let first;
     if (executor === "codex") {
       const sources = codexInputs(workflow, nodes);
       const held = input.all_drafts ? heldBack(workflow, nodes, sources) : nodes;
       if (sources.length && held.length === nodes.length) first = codexInputsFirst(workflow, project, state, sources, repeat, zh);
       else if (sources.length) {
-        outcome.held = zh ? `暂未启动${titles(held, zh)}，请先完成${titles(sources, zh)}。`
-          : `Not started yet: ${titles(held)}. Finish ${titles(sources)} first.`;
+        outcome.notes.push(zh ? `暂未启动${titles(held, zh)}，请先完成${titles(sources, zh)}。`
+          : `Not started yet: ${titles(held)}. Finish ${titles(sources)} first.`);
         for (const node of held) {
           skipped.push({ node_id: node.node_id, reason: "reference_unavailable" });
           items.splice(nodes.indexOf(node), 1);
@@ -640,6 +650,8 @@ export function admission(ctx, project, input, prepared, repeat = { tool: "adcra
       }
     } else first = missingReferences(workflow, project, nodes, repeat) ?? outdatedReferences(workflow, project, nodes, repeat);
     if (executor === "provider") {
+      const response = cancelledFirst(workflow, project, state, nodes, repeat, zh);
+      if (response) return { response };
       if (first?.data.next[0].tool === "adcraft_wait") return { response: first };
       if (override && repeat.tool === "adcraft_answer") {
         return { response: providerBillingConfirmation(project, workflow, nodes, items, input, zh) };
@@ -773,7 +785,7 @@ export async function run(ctx, input) {
 }
 
 /** Wait for what an admission started and describe it. */
-export async function finishRun(ctx, project, input, { response, ids, skipped, workflow, excluded, warning, held, executor }, start) {
+export async function finishRun(ctx, project, input, { response, ids, skipped, workflow, excluded, warning, notes = [], executor }, start) {
   if (response && !warning) return response;
   const warnings = [];
   let result;
@@ -803,7 +815,7 @@ export async function finishRun(ctx, project, input, { response, ids, skipped, w
     result.data.provider_node_ids = excluded;
     warnings.push(warning);
   }
-  if (held) warnings.push(held);
+  if (!response) warnings.push(...notes);
   if (executor && result.data.executor) result.data.executor = executor;
   if (skipped?.length) result.data.skipped = skipped;
   if (warnings.length) result.data.warnings = [...(result.data.warnings ?? []), ...warnings];
@@ -1119,7 +1131,11 @@ export const redraw = oneEdit(async (ctx, input) => {
     });
   }
   const request = { ...input, node_id: node.node_id };
-  const first = replace && missingReferences(workflow, project, [node], { tool: "adcraft_redraw", arguments: request });
+  const repeat = { tool: "adcraft_redraw", arguments: request };
+  const zh = state && (await readReport(projectWork(ctx, api, project)))?.language === "zh";
+  const cancelled = replace && cancelledFirst(workflow, project, state, [node], repeat, zh);
+  if (cancelled) return cancelled;
+  const first = replace && missingReferences(workflow, project, [node], repeat);
   if (first?.data.next[0].tool === "adcraft_wait") return first;
   const bindings = incoming(workflow, node.node_id);
   const original = nodeParameters(node, bindings);

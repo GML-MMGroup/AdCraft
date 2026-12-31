@@ -172,7 +172,8 @@ Stop on stale claims or changed inputs.
 - “只重做第 3 镜，面条再细一点” means `adcraft_redraw` for `shot_number: 3`
   with that instruction. Use `media: "image"` for the keyframe or `"video"`
   for a clip. Leave other shots alone. Cancel one task by `task_id` with
-  `adcraft_cancel`. Use `adcraft_versions` to list or show earlier results.
+  `adcraft_cancel`. Start cancelled work again only if the user agrees.
+  Use `adcraft_versions` to list or show earlier results.
   Restore only on request with the observed `expected_current_version_id`.
 - Ask before extra payment, executor changes or replacing accepted work.
   For `adcraft_executor`, name the payer and charges. Set `confirm_cost: true`

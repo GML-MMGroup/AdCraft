@@ -10,6 +10,7 @@ import { checkedSession, register, sameModel, sessionIdFor, workerChoice } from 
 import {
   checkAgent, currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, taskPath,
 } from "../codex-folder.mjs";
+import { restartQuestion } from "./canvas.mjs";
 import { capability, guidance } from "./codex-work.mjs";
 import { returnResult } from "../codex-submit.mjs";
 import { changeProjectExecutor, projectState, updateRequired } from "./executor.mjs";
@@ -185,21 +186,28 @@ export async function takeover(ctx, input) {
   }
   if (input.open !== false) warnings.push(...await showCanvas(ctx, project));
   ctx.session.accepted++;
-  const { summary, ...action } = await guidance(work, current, queued, recovery, session, brief);
+  const zh = brief.language === "zh";
+  let { summary, ...action } = await guidance(work, current, queued, recovery, session, brief);
   if (!action.next.length && !node) {
     action.next = nextProjectStep(project, brief, current, abilities);
-    if (!action.next.length) action.next = checkFilm(project, brief.language === "zh");
+    if (!action.next.length) action.next = checkFilm(project, zh);
   }
   if (!action.next.length && node?.status === "draft" && !node.has_result && node.node_type !== "editing") {
-    action.next = next(project, "adcraft_run", brief.language === "zh" ? "只运行这个 Codex 节点。" : "Start just this Codex node.",
-      { node_ids: [node.node_id] });
+    let why = zh ? "只运行这个 Codex 节点。" : "Start just this Codex node.";
+    if (current.some(task => task.status === "cancelled")) {
+      const question = restartQuestion([node], zh);
+      summary += (zh ? "" : " ") + question;
+      Object.assign(action, { state: "needs_input", pending: { question } });
+      why = zh ? "仅在用户同意后重新开始。" : "Only after the user agrees to start it again.";
+    }
+    action.next = next(project, "adcraft_run", why, { node_ids: [node.node_id] });
   }
   const unknown = ["text", "image", "video", "audio"].filter(kind => abilities[kind].state === "unknown");
-  if (unknown.length) action.next.unshift(...next(project, "adcraft_takeover", brief.language === "zh"
+  if (unknown.length) action.next.unshift(...next(project, "adcraft_takeover", zh
     ? `先在工具列表中查明 ${unknown.join("、")}，再重新报告。` : `Look up ${unknown.join(", ")} in the tool list, then report again.`));
   const title = sanitizeTitle(project.name);
   return {
-    summary: brief.language === "zh" ? `已接手《${title}》。${summary}` : `Connected to “${title}”. ${summary}`,
+    summary: zh ? `已接手《${title}》。${summary}` : `Connected to “${title}”. ${summary}`,
     data: {
       ...action, guide, project, executor: brief.generation_executor, node_id: input.node_id,
       session_id: sessionIdFor(work), abilities, agent_model, capabilities,

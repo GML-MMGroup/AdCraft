@@ -118,6 +118,39 @@ test("an unavailable provider input does not stop independent Codex drafts", asy
   assert.ok(result.skipped.some(n => n.node_id === local && n.reason === "reference_unavailable"));
 });
 
+test("a provider image never restarts a picture that the user cancelled in Codex", async t => {
+  const { mock, call } = await mixed(t);
+  await call("run", { node_ids: [local], wait_seconds: 0 });
+  await call("cancel", { task_id: mock.latest(local).task_id });
+  const canvas = mock.workflow;
+  // The mock's provider model takes text only. The rule covers every kind of input.
+  canvas.bindings.push({ target_node_id: paid, input_role: "text_context", source: { source_node_id: local } });
+  Object.defineProperty(mock, "workflow", { value: canvas });
+  for (const [tool, args] of [["run", { node_ids: [paid], wait_seconds: 0 }],
+    ["redraw", { node_id: paid, mode: "replace", instruction: "Brighter" }]]) {
+    const asked = await call(tool, args);
+    assert.equal(asked.state, "needs_input", tool);
+    assert.match(asked.pending.question, /《Orange》已被取消/, tool);
+    assert.match(asked.next[0].why, /用户同意后/, tool);
+  }
+  assert.equal(runs(mock).length, 1);
+});
+
+test("a cancelled input holds back what needs it, but nothing behind a finished result", async t => {
+  const { mock, call } = await mixed(t);
+  mock.plan({ items: ["Sky", "Sea"].map(title => ({ item_key: title.toLowerCase(), purpose: "picture", title, prompt: title })) });
+  await call("run", { node_ids: [local], wait_seconds: 0 });
+  await call("cancel", { task_id: mock.latest(local).task_id });
+  const canvas = mock.workflow;
+  const link = (from, to) => canvas.bindings.push({ target_node_id: to, input_role: "image_reference", source: { source_node_id: from } });
+  Object.assign(canvas.nodes.find(node => node.node_id === "node_sky"), { status: "ready", output_asset_id: "asset_sky" });
+  link(local, "node_sky");
+  link("node_sky", "node_sea");
+  Object.defineProperty(mock, "workflow", { value: canvas });
+  const view = await call("canvas");
+  assert.deepEqual(view.next.filter(step => step.tool === "adcraft_run").map(step => step.arguments.node_ids), [[paid, "node_sea"]]);
+});
+
 test("a provider image in a Codex project needs its own named and approved run", async t => {
   const { mock, call } = await mixed(t);
   const mixedRun = await call("run", { node_ids: [paid, local], confirm_cost: true, wait_seconds: 0 });
