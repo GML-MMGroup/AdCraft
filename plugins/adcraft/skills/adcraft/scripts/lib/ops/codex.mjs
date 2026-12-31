@@ -214,21 +214,31 @@ function writerOf({ abilities, agent_model: { used } }, agent, zh) {
 // Asked for one picture first, conversations wrote "planning only, do not generate" into the prompts of the other shots.
 const postponed = new RegExp([
   "[仅只](?:做|写入?|登记|保留)?[^，。；、,.;]{0,8}(?:规划|草案|登记|排片)",
-  "不(?:要)?生成(?:图片|图像|画面|视频|声音|音频|音乐)?(?=[\\s。；;.!！）)]|$)", "(?:暂|本轮|本次|当前|目前)不生成",
+  "不(?:要)?生成(?=[\\s。；;.!！）)]|$)", "(?:暂|本轮|本次|当前|目前)不生成",
+  "不(?:要)?生成(?:(?:关键帧|图片|图像|画面|视频|声音|音频|音乐)[、和或及]?)+(?=[\\s，。；,;.!！）)]|$)",
   "\\b(?:plan|planned|planning|draft|placeholder) only\\b", "\\b(?:do not|don't|not) generated?(?: yet| now)?(?=\\s*(?:[.;!)]|$))",
 ].join("|"), "iu");
 
-function checkPrompts(items) {
-  for (const { item_key, purpose, title, prompt = "" } of items) {
-    if (["script", "note", "film"].includes(purpose)) continue;
-    const [phrase] = title.match(postponed) ?? prompt.match(postponed) ?? [];
-    if (phrase) throw new AdcraftError("invalid_arguments", `${item_key} says “${phrase}”. Planning generates nothing, and a worker will later see only ` +
-      "this title, prompt and its inputs. Describe the finished picture, motion or sound in full.");
+// Each refusal answers a plan that a real conversation wrote.
+function checkedItem({ prompt, text, ...item }) {
+  const { item_key, purpose, title, shot } = item;
+  const refuse = message => { throw new AdcraftError("invalid_arguments", `${item_key} ${message}`); };
+  // Some hosts fill every field, the unused ones with an empty string.
+  if (prompt?.trim()) item.prompt = prompt;
+  if (text?.trim()) item.text = text;
+  if (item.prompt && item.text) refuse("has a prompt and a text. Give only the prompt for a worker to write it, or only the finished text.");
+  if (["script", "note"].includes(purpose)) {
+    if (shot) refuse(`is a ${purpose} with a shot number. Plan each shot as a keyframe and a clip. They stay drafts until adcraft_run starts them.`);
+  } else if (purpose !== "film") {
+    const [phrase] = title.match(postponed) ?? prompt?.match(postponed) ?? [];
+    if (phrase) refuse(`says “${phrase}”. Planning generates nothing, and a worker will later see only this title, prompt and its inputs. ` +
+      "Describe the finished picture, motion or sound in full.");
   }
+  return item;
 }
 
 export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...body }) => {
-  checkPrompts(body.items);
+  body.items = body.items.map(checkedItem);
   const work = await open(ctx, project_id);
   const { project, api, path, signal } = work;
   const state = await projectState(ctx, project);
@@ -244,9 +254,16 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
   const { shot_count, planned_seconds } = data;
-  let summary = !shot_count ? (zh ? "已保存到画布，还没有排镜头。" : "Saved to the canvas. No shots are planned yet. ")
-    : zh ? `已保存分镜，共 ${shot_count} 镜，${planned_seconds} 秒。`
-      : `Storyboard saved. ${shot_count} shot${shot_count === 1 ? "" : "s"}, ${planned_seconds}s. `;
+  const having = (...actions) => body.items.filter((_, index) => actions.includes(data.items[index].action))
+    .map(item => ({ ...item, shot_number: item.shot?.number }));
+  const saved = having("created", "updated");
+  const kept = having("kept_finished");
+  let summary = !saved.length ? (zh ? "画布没有变化，" : "The canvas did not change. ")
+    : shot_count ? (zh ? "已保存分镜，" : "Storyboard saved. ") : zh ? "已保存到画布，" : "Saved to the canvas. ";
+  summary += !shot_count ? (zh ? "还没有排镜头。" : "No shots are planned yet. ")
+    : zh ? `共 ${shot_count} 镜，${planned_seconds} 秒。` : `${shot_count} shot${shot_count === 1 ? "" : "s"}, ${planned_seconds}s. `;
+  if (kept.length) summary += zh ? `${taskTitles(kept, zh)}已有结果，新内容没有写入。用户同意后用 replace_finished 替换。`
+    : `${taskTitles(kept, zh)} already had a result, so the new content was not saved. Use replace_finished once the user agrees. `;
   const steps = next(project, "adcraft_canvas", zh ? "先核对各节点的执行方式，再用 adcraft_run 运行选定的草稿。"
     : "Choose the draft nodes to start with adcraft_run. Check executor overrides first.");
   const target = shot_count && (data.target_seconds ?? (await get(work, "/brief")).target_seconds);
@@ -256,8 +273,7 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, agent, ...bod
       : `The film should last ${target}s, so ${rest > 0 ? rest + "s are missing" : "this is " + -rest + "s too long"}. `;
     steps.unshift(...next(project, "adcraft_plan", zh ? "补齐其余镜头，或调整各镜秒数。" : "Add the other shots or change the shot lengths."));
   }
-  const saved = new Set(data.items.filter(item => ["created", "updated"].includes(item.action)).map(item => item.item_key));
-  const scripts = body.items.filter(item => item.purpose === "script" && item.text && saved.has(item.item_key));
+  const scripts = saved.filter(item => item.purpose === "script" && item.text);
   if (scripts.length) summary += zh ? `${taskTitles(scripts, zh)}按成稿保存（${body.agent.label}），不会再分派。`
     : `${taskTitles(scripts, zh)} was saved as finished text (${body.agent.label}) and will not be delegated. `;
   return {

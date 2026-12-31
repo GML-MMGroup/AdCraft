@@ -149,6 +149,7 @@ test("a prompt that only postpones the work never becomes a worker's instruction
     keyframe("按脚本生成镜1的关键帧规划，保持产品身份。只规划，不生成。"),
     keyframe("仅写入分镜草案，不生成图片。镜头1关键帧描述，使用上传参考图。"),
     keyframe("当前无视频生成器，只登记规划，不生成。"),
+    keyframe("碗中升起热气。不生成关键帧、视频或声音，仅在画布保留分镜画面安排。"),
     keyframe("一碗红亮的燃面。", "镜1关键帧（仅规划）"),
     keyframe("One bowl. Planning only."),
     keyframe("One bowl. Do not generate yet."),
@@ -166,6 +167,51 @@ test("a prompt that only postpones the work never becomes a worker's instruction
   // A planning worker may well be told to write only.
   success("plan", await call("plan", { items: [{ item_key: "script", purpose: "script", title: "Script", prompt: "只规划六镜，不生成。" }] }));
 });
+
+test("a script goes to its worker or is finished, never a placeholder in between", async t => {
+  const { mock, call, takeover } = await connect(t);
+  success("takeover", await takeover());
+  const sent = () => mock.requests.findLast(r => r.path === "/codex/plan").body.items[0];
+  const script = { item_key: "script", purpose: "script", title: "Script", prompt: "Write six shots." };
+  const both = await call("plan", { items: [{ ...script, text: "Waiting for the worker" }] });
+  assert.equal(both.error.code, "invalid_arguments");
+  assert.match(both.error.message, /script has a prompt and a text/);
+  assert.ok(!mock.requests.some(r => r.path === "/codex/plan"));
+  // The desktop app sends unused fields as empty strings.
+  success("plan", await call("plan", { items: [{ ...script, text: "" }] }));
+  assert.deepEqual(sent(), script);
+  success("plan", await call("plan", { items: [{ ...script, prompt: " ", text: "Shot 1. Steam rises." }] }));
+  assert.equal(sent().text, "Shot 1. Steam rises.");
+  assert.ok(!("prompt" in sent()));
+});
+
+test("a shot written as a note is planned as a keyframe and a clip instead", async t => {
+  const { mock, call, takeover } = await connect(t);
+  success("takeover", await takeover());
+  for (const purpose of ["note", "script"]) {
+    const item = { item_key: "shot-1", purpose, title: "Shot 1", prompt: "A bowl from above.", shot: { number: 1, seconds: 5 } };
+    const { error } = await call("plan", { items: [item] });
+    assert.equal(error.code, "invalid_arguments");
+    assert.match(error.message, /shot-1.*keyframe and a clip.*drafts/);
+  }
+  assert.ok(!mock.requests.some(r => r.path === "/codex/plan"));
+});
+
+for (const language of languages) {
+  test("a plan admits which finished work kept its content, in " + language, async t => {
+    const { call, takeover } = await connect(t, language);
+    success("takeover", await takeover());
+    const script = { item_key: "script", purpose: "script", title: "Script", text: "First draft." };
+    success("plan", await call("plan", { items: [script] }));
+    const items = [{ ...script, text: "Second draft." }];
+    let { summary } = success("plan", await call("plan", { items }));
+    assert.match(summary, language === "zh" ? /画布没有变化.*《Script》已有结果，新内容没有写入.*replace_finished/
+      : /did not change.*“Script” already had a result.*not saved.*replace_finished/);
+    assert.doesNotMatch(summary, /已保存|Saved to|成稿|finished text/);
+    ({ summary } = success("plan", await call("plan", { items, replace_finished: true })));
+    assert.match(summary, language === "zh" ? /已保存到画布.*成稿/ : /Saved to the canvas.*finished text/);
+  });
+}
 
 test("the worker's language model is not recorded as the picture's generator", async t => {
   const { mock, call, takeover } = await connect(t);

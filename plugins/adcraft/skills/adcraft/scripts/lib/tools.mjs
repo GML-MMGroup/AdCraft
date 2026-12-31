@@ -72,7 +72,7 @@ const SECONDS = { type: "number", minimum: 0, maximum: 600 };
 const PLAN_ITEM = object({
   item_key: string(60),
   purpose: oneOf("script", "note", "product_main", "product_view", "keyframe", "picture", "clip", "music", "voice", "film"),
-  title: string(200), prompt: string(20000), text: string(60000),
+  title: string(200), prompt: { ...string(20000), minLength: 0 }, text: { ...string(60000), minLength: 0 },
   shot: object({ number: { ...SHOT_NUMBER, maximum: 60 }, seconds: { ...SECONDS, maximum: 60 } }, ["number", "seconds"]),
   aspect_ratio: string(9), seconds: SECONDS, needs_audio: { type: "boolean" }, use_node_id: ID,
   inputs: list(object({ item_key: string(60), node_id: ID, asset_id: ID, version_id: ID, instruction: string(400) }), 20),
