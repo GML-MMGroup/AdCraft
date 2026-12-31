@@ -15,7 +15,7 @@ const { project_id } = example("brief");
 const { abilities, agent_model } = example("session-report.request");
 const takeover = { project_id, abilities, agent_model };
 const agent = example("claim.request").agent;
-const { agent: author, ...plan } = example("plan.request");
+const { agent: author, request_key, ...plan } = example("plan.request");
 const product = plan.items[1];
 const byShot = (n) => ({ shot_number: n });
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -248,6 +248,18 @@ test("a refused result lists every problem, keeps the claim and allows an idempo
   const replay = success("submit", await call("submit", input));
   assert.equal(replay.receipt.replayed, true);
   assert.equal(mock.versions.get(tasks[0].node_id).length, 1);
+});
+
+test("a plan that returns to an earlier prompt changes the canvas again", async t => {
+  const { mock, call } = await begin(t);
+  const [picture] = plan.items.filter(item => item.purpose === "keyframe");
+  const send = async prompt => success("plan", await call("plan", { items: [{ ...picture, item_key: "ocean", inputs: [], prompt }] }));
+  const { node_id } = (await send("Beach at sunrise")).plan.items[0];
+  for (const [prompt, action] of [["Beach at sunset", "updated"], ["Beach at sunrise", "updated"], ["Beach at sunrise", "unchanged"]]) {
+    const result = await send(prompt);
+    assert.equal(result.plan.items[0].action, action);
+    assert.equal(mock.node(node_id).excerpt, prompt);
+  }
 });
 
 test("resending a plan is idempotent and keeps accepted results unless replacement was authorized", async t => {

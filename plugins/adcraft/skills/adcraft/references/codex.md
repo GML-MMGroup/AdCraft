@@ -50,9 +50,9 @@ choices. Never invent brand claims.
 
 ## 2. Put the storyboard on the canvas
 
-Reuse the plan. Otherwise call `adcraft_plan` with stable `item_key` values
-and a `request_key` unique to this content. A 30-second plan might use
-4, 4, 5, 6, 6 and 5 seconds. Pair keyframe and clip by number and length.
+Reuse the plan. Otherwise call `adcraft_plan` with stable `item_key` values.
+A 30-second plan might use 4, 4, 5, 6, 6 and 5 seconds. Pair keyframe and clip
+by number and length.
 
 ```json
 [

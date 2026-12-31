@@ -2,13 +2,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { AdcraftError } from "../errors.mjs";
-import { assertAllowedOrigin } from "../http.mjs";
+import { assertAllowedOrigin, newIdempotencyKey } from "../http.mjs";
 import { sanitizeTitle, taskTitle, taskTitles } from "../title.mjs";
 import { failure } from "../context.mjs";
 import { oneEdit } from "../workflow.mjs";
 import { checkedSession, register, sameModel, sessionIdFor, workerChoice } from "../codex-session.mjs";
 import {
-  checkAgent, currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, sha, taskPath,
+  checkAgent, currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, taskPath,
 } from "../codex-folder.mjs";
 import { capability, guidance } from "./codex-work.mjs";
 import { returnResult } from "../codex-submit.mjs";
@@ -246,7 +246,7 @@ function checkedItem({ prompt, text, ...item }) {
 
 const productPicture = item => ["product_main", "product_view"].includes(item.purpose);
 
-export const plan = oneEdit(async (ctx, { project_id, request_key, writer, ...body }) => {
+export const plan = oneEdit(async (ctx, { project_id, writer, ...body }) => {
   body.items = body.items.map(checkedItem);
   const work = await open(ctx, project_id);
   const { project, api, path, signal } = work;
@@ -259,7 +259,7 @@ export const plan = oneEdit(async (ctx, { project_id, request_key, writer, ...bo
   const report = hasText ? await checkedSession(work) : await readReport(work);
   const zh = report?.language === "zh";
   if (hasText) body.agent = writerOf(report, writer, zh);
-  const json = { request_key: request_key ?? "plan-" + sha(JSON.stringify(body)), ...body };
+  const json = { request_key: newIdempotencyKey("plan"), ...body };
   const { data } = await api.post(path + "/plan", { json, signal });
   const nodes = data.items.map(item => ({ ...item, id: item.node_id }));
   const { shot_count, planned_seconds } = data;

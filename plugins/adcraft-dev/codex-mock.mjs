@@ -221,7 +221,14 @@ async function route(mock, req, res) {
   if (path === "/codex") return send(res, "CodexProjectState", mock.state);
   if (path.startsWith("/codex/sessions")) return sessions(mock, res, method, path.split("/")[3], body);
   if (path === "/codex/brief") return send(res, "CodexProjectBrief", mock.brief);
-  if (path === "/codex/plan") return send(res, "CodexPlanResult", mock.plan(validateWire("CodexPlanRequest", body)));
+  if (path === "/codex/plan") {
+    const plan = validateWire("CodexPlanRequest", body);
+    const saved = mock.planned.get(plan.request_key);
+    if (saved && saved.body !== JSON.stringify(body)) return reject(res, "idempotency_conflict");
+    const result = saved?.result ?? mock.plan(plan);
+    mock.planned.set(plan.request_key, { body: JSON.stringify(body), result });
+    return send(res, "CodexPlanResult", { ...result, replayed: Boolean(saved) });
+  }
   if (path === "/runs") {
     const key = req.headers["idempotency-key"];
     assert.ok(key);

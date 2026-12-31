@@ -60,7 +60,7 @@ test("the workbench accepts wire examples and requires all six abilities and exp
   const example = async name => JSON.parse(await readFile(
     new URL("../fixtures/codex/" + name + ".request.json", import.meta.url)));
   const { session_id, workflow_id, ...report } = await example("session-report");
-  const { agent, ...plan } = await example("plan");
+  const { agent, request_key, ...plan } = await example("plan");
   assert.equal(workflow_id, "adwf_v2_example");
   assert.equal(agent.role, "main");
   assert.equal(agent.model, report.abilities.text.model);

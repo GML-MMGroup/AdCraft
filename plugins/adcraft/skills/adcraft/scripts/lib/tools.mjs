@@ -435,7 +435,7 @@ export const TOOLS = [
     title: "Write the storyboard to the canvas",
     description: "Plan without running. Reuse item_key. Scripts and notes take a worker prompt or finished text (writer is its author). Media need prompts. Keyframes and clips need shot number and seconds. Inputs name item_key, node_id or asset_id with version_id. Ask before replace_finished.",
     properties: {
-      project_id: PROJECT_ID, request_key: ID, target_seconds: SECONDS, aspect_ratio: string(9),
+      project_id: PROJECT_ID, target_seconds: SECONDS, aspect_ratio: string(9),
       items: list(PLAN_ITEM, 80, 1), writer: AGENT, replace_finished: { type: "boolean", default: false },
     },
     required: ["items"], annotations: LOCAL_CHANGE,

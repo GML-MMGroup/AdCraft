@@ -128,14 +128,13 @@ export class Canvas {
       this.items.set(node_id, item);
       return { ...result, action: current ? "updated" : "created" };
     });
-    const replayed = results.every(r => r.action === "unchanged");
-    if (!replayed) this.brief.workflow_revision++;
+    if (results.some(r => r.action !== "unchanged")) this.brief.workflow_revision++;
     const clips = this.brief.nodes.filter(n => n.node_type === "video");
     const planned_seconds = clips.reduce((sum, n) => sum + n.shot_seconds, 0);
     const shot_count = clips.length;
     this.brief.plan = { exists: true, item_count: this.items.size, shot_count, planned_seconds };
     const { workflow_id, workflow_revision, target_seconds } = this.brief;
-    return { workflow_id, workflow_revision, replayed, items: results, shot_count, planned_seconds, target_seconds };
+    return { workflow_id, workflow_revision, replayed: false, items: results, shot_count, planned_seconds, target_seconds };
   }
 
   run({ scope, node_ids }) {
