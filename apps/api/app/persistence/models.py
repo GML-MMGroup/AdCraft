@@ -2743,6 +2743,7 @@ class AgentCanvasEditingExportRow(Base):
     skipped_inputs_json: Mapped[str] = mapped_column(Text, nullable=False)
     bgm_node_id: Mapped[str | None] = mapped_column(Text)
     pending_storage_key: Mapped[str | None] = mapped_column(Text)
+    work_files_json: Mapped[str | None] = mapped_column(Text)
     output_asset_id: Mapped[str | None] = mapped_column(Text)
     error_json: Mapped[str | None] = mapped_column(Text)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

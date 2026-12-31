@@ -26,6 +26,7 @@ from app.schemas.agent_canvas_codex import (
     CodexExecutionMethodV1,
     FilmClipStateV1,
     FilmExportV1,
+    FilmHandCutV1,
     FilmShotV1,
 )
 from app.schemas.agent_canvas_editing import (
@@ -36,8 +37,20 @@ from app.schemas.agent_canvas_editing import (
 )
 from app.schemas.v2_asset_library import AssetVersionMetadataV2
 from app.services.agent_canvas_assets import _asset_summary
-from app.services.agent_canvas_composition_renderer import _audio_trim, _frame_at, _samples
-from app.services.agent_canvas_editing import EditingInputResolver, EditingNodeService
+from app.services.agent_canvas_composition_renderer import (
+    Soundtrack,
+    _audio_trim,
+    _frame_at,
+    native_audio_filters,
+    soundtrack_filters,
+    soundtrack_input,
+)
+from app.services.agent_canvas_editing import (
+    EditingInputResolver,
+    EditingNodeService,
+    validate_editing_asset,
+)
+from app.services.agent_canvas_editor_export_evidence import saved_editor_export, saved_timeline
 from app.services.agent_canvas_film_freshness import clip_submissions
 from app.services.v2_final_composition_renderer import (
     V2MediaProbe,
@@ -72,32 +85,54 @@ def _probe_cached(ffprobe_path: str, path: Path, media_type: str) -> V2MediaProb
     return V2MediaProbe(ffprobe_path=ffprobe_path)(path, media_type)
 
 
+@dataclass(frozen=True)
+class AudioMeasurement:
+    audible: bool = False
+    audible_cut_seconds: float = 0.0
+
+
 @lru_cache(maxsize=256)
-def _audible(ffmpeg: str, path: Path, start: float, end: float | None, volume: float = 1.0) -> bool:
-    """Check the selected portion of a verified content-addressed file."""
-    if volume <= 0 or (end is not None and end <= start):
-        return False
-    command = [
-        ffmpeg,
-        "-nostdin",
-        "-hide_banner",
-        *local_media_input(path),
-        "-map",
-        "0:a:0",
-        "-af",
-        f"{_audio_trim(start, end)},volume={volume:.6f},"
-        "astats=measure_perchannel=none:measure_overall=Peak_level",
-        "-f",
-        "null",
-        "-",
-    ]
+def _measure(
+    ffmpeg: str, path: Path, chain: str | Soundtrack, mix_duration: float | None = None
+) -> AudioMeasurement:
+    """Check the rendered signal and any omitted parts of a mix with one FFmpeg call."""
+    command = [ffmpeg, "-nostdin", "-hide_banner", "-nostats"]
+    before = after = 0.0
+    if isinstance(chain, Soundtrack):
+        command.extend(soundtrack_input(path))
+        chains = {"render": chain.filters}
+        if mix_duration:
+            before = chain.start
+            after = max(0, mix_duration - chain.end)
+            if before:
+                chains["head"] = _audio_trim(0, chain.start)
+            if after:
+                chains["tail"] = _audio_trim(chain.end, None)
+            if before or after:
+                # Measure cuts against the unlooped original, without the timeline fades.
+                command.extend(local_media_input(path))
+    else:
+        command.extend(local_media_input(path))
+        chains = {"render": chain}
+    for label, filters in chains.items():
+        source = "0:a:0" if label == "render" else "1:a:0"
+        stats = f"astats@{label}=measure_perchannel=none:measure_overall=Peak_level"
+        command.extend(["-map", source, "-af", f"{filters},{stats}", "-f", "null", "-"])
     try:
         result = subprocess.run(command, capture_output=True, check=False, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    # Apply the same audibility floor as Codex submission validation after gain.
-    peak = re.search(rb"Peak level dB: (-?\d+(?:\.\d+)?)", result.stderr)
-    return result.returncode == 0 and peak is not None and float(peak[1]) > -70
+        return AudioMeasurement()
+    if result.returncode:
+        return AudioMeasurement()
+    # Named filters report asynchronously. Apply the Codex submission floor to each one.
+    peaks = re.findall(rb"astats@(\w+)[^\r\n]*Peak level dB: (-?\d+(?:\.\d+)?)", result.stderr)
+    audible = {name for name, value in peaks if float(value) > -70}
+    lost = (before if b"head" in audible else 0) + (after if b"tail" in audible else 0)
+    return AudioMeasurement(b"render" in audible, lost)
+
+
+def _audible(ffmpeg: str, path: Path, start: float, end: float | None) -> bool:
+    return _measure(ffmpeg, path, _audio_trim(start, end)).audible
 
 
 class FilmSources:
@@ -280,12 +315,24 @@ class FilmSources:
         node = self.nodes.get(node_id)
         if not node:
             return None
-        if not node.output_asset_version_id:
-            return self.versions.get(node.output_asset_id)
-        version = self._pinned.get(node.output_asset_version_id)
-        if version and version.asset_id == node.output_asset_id and version.status == "ready":
-            return version
-        return None
+        version = (
+            self._pinned.get(node.output_asset_version_id)
+            if node.output_asset_version_id
+            else self.versions.get(node.output_asset_id)
+        )
+        if not version or version.asset_id != node.output_asset_id or version.status != "ready":
+            return None
+        if node.node_type in ("video", "audio"):
+            try:
+                validate_editing_asset(
+                    self.workflow,
+                    self._asset(version.asset_id, node.output_asset_version_id),
+                    node.node_type,
+                    source=node if not self.editor or node_id in self.bindings else None,
+                )
+            except (ValueError, V2PersistenceError):
+                return None
+        return version
 
     def mixed_sound_hashes(self) -> set[str]:
         """A restore gives the same recording a new version ID."""
@@ -436,30 +483,33 @@ class FilmSources:
                     continue
         return 30.0
 
-    def audible(
-        self,
-        version: AssetVersionMetadataV2,
-        entry: EditingVideoEntryV2 | EditingBgmEntryV2 | None = None,
+    def audible(self, version: AssetVersionMetadataV2) -> bool:
+        return _audible(self.ffmpeg, self.path(version), 0.0, version.duration_seconds)
+
+    def native_audible(
+        self, version: AssetVersionMetadataV2, entry: EditingVideoEntryV2, seconds: float
     ) -> bool:
-        if entry is None:
-            return _audible(self.ffmpeg, self.path(version), 0.0, version.duration_seconds)
-        start = entry.trim_start_seconds
-        manifest = self.content.manifest
-        stop = manifest.timeline_duration_seconds
-        limits = [version.duration_seconds, entry.trim_end_seconds]
-        if stop is not None:
-            fps = self._timeline_fps
-            if isinstance(entry, EditingVideoEntryV2):
-                offset = entry.timeline_start_seconds or 0.0
-                if end := entry.trim_end_seconds or version.duration_seconds:
-                    stop = min(stop, offset + end - start)
-                # The renderer cuts native audio at the clip's cumulative frame boundaries.
-                played = _samples(_frame_at(offset, fps), _frame_at(stop, fps), fps) / 48000
-            else:
-                played = _frame_at(stop, fps) / fps
-            limits.append(start + played)
-        end = min((limit for limit in limits if limit is not None), default=None)
-        return _audible(self.ffmpeg, self.path(version), start, end, entry.volume)
+        fps = self._timeline_fps
+        start = entry.timeline_start_seconds or 0.0
+        end = start + seconds
+        stop = min(end, self.content.manifest.timeline_duration_seconds or end)
+        filters = native_audio_filters(entry, _frame_at(start, fps), _frame_at(stop, fps), fps)
+        return bool(filters and _measure(self.ffmpeg, self.path(version), filters).audible)
+
+    def soundtrack(
+        self, version: AssetVersionMetadataV2, entry: EditingBgmEntryV2
+    ) -> AudioMeasurement:
+        length = self.content.manifest.timeline_duration_seconds
+        if not length:
+            return AudioMeasurement()
+        track = soundtrack_filters(entry, length, self._timeline_fps)
+        path = self.path(version)
+        duration = None
+        if self.mixed_sounds and version.metadata.get("codex_contains_version_ids"):
+            duration = version.duration_seconds or self.probe(path, "audio").duration_seconds
+            if not duration:
+                return AudioMeasurement()
+        return _measure(self.ffmpeg, path, track, duration)
 
     def _asset(self, asset_id: str, version_id: str | None = None) -> ProjectAssetSummaryV2:
         version = self._pinned[version_id] if version_id else self.versions[asset_id]
@@ -470,6 +520,64 @@ class FilmSources:
             else None,
             workflow_id=version.source_workflow_id,
         )
+
+    def hand_cut(self) -> FilmHandCutV1 | None:
+        if not self.editor or "cutia_editor_v1" not in self.editor.parameters:
+            return None
+        state = self.editor.parameters["cutia_editor_v1"]
+        baseline = saved_timeline(self.editor)
+        if baseline is not None and state.get("automatic") is True:
+            return None
+        saved = saved_editor_export(self.editor, allow_copy=True)
+        if not saved:
+            return FilmHandCutV1()
+        stale = FilmHandCutV1(export_asset_id=saved.asset_id)
+        manifest = self.content.manifest
+        if (
+            not baseline
+            or saved.has_unexported_changes
+            or baseline["revision"] != manifest.manifest_revision
+        ):
+            return stale
+        # A browser upload identifies the original file, never a subsequent take.
+        version = self._library.find_latest_ready_versions((saved.asset_id,)).get(saved.asset_id)
+        if (
+            not version
+            or version.source_workflow_id != self.workflow_id
+            or version.version_no != 1
+            or version.metadata.get("source_type") != "upload"
+            or not version.mime_type.startswith("video/")
+        ):
+            return stale
+        try:
+            self.path(version)
+        except (OSError, V2PersistenceError):
+            return stale
+        if not self._knows_inputs(baseline["clips"]):
+            return stale
+        return FilmHandCutV1(export_asset_id=saved.asset_id, export_is_current=True)
+
+    def _knows_inputs(self, clips: list[dict]) -> bool:
+        # The baseline includes assembly inputs even if a person removed them from the scene.
+        manifest = self.content.manifest
+        sources = {binding: node for node, binding in self.bindings.items()}
+        expected = {}
+        for entry in (*manifest.video_entries, manifest.bgm):
+            if not entry or not entry.enabled:
+                continue
+            version = (
+                self.version(sources.get(entry.binding_id))
+                if entry.binding_id
+                else self.versions.get(entry.asset_id)
+            )
+            if not version:
+                return False
+            expected[entry.binding_id or entry.asset_id] = (version.asset_id, version.version_id)
+        return len(clips) == len(expected) and expected == {
+            clip["referenceId"]: (clip["assetId"], clip.get("versionId"))
+            for clip in clips
+            if not clip.get("waiting")
+        }
 
     def _is_current(self, export: EditingExportRuntimeV2) -> bool:
         # Resolve using this check's verified versions. The normal export path

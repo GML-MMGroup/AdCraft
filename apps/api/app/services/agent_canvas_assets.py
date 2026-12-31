@@ -448,6 +448,7 @@ class AgentCanvasAssetService:
         require_native_audio: bool = False,
         publication_intent_id: str | None = None,
         before_object_publish: PreparedObjectCallback | None = None,
+        export_files: tuple[Path, Path] | None = None,
         accepted_node_revision: int | None = None,
     ) -> PreparedNodeResultV2:
         """Prepare verified bytes without publishing product Asset metadata."""
@@ -517,6 +518,8 @@ class AgentCanvasAssetService:
         codex = isinstance(task_id, str) and fingerprint == f"codex-task:{task_id}"
         if codex:
             staging = handoff_path(self._data_dir, workflow_id, task_id)
+        elif export_files:
+            staging = export_files[0]
         else:
             staging = (
                 self._data_dir
@@ -546,7 +549,11 @@ class AgentCanvasAssetService:
                 yield
 
         published_storage_key = self._storage.publish_verified_file(
-            staging, checksum, extension, handoff_guard=guard_handoff() if codex else None
+            staging,
+            checksum,
+            extension,
+            handoff_guard=guard_handoff() if codex else None,
+            export_copy=export_files[1] if export_files else None,
         )
         if published_storage_key != storage_key:
             raise V2PersistenceError(

@@ -9,6 +9,7 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 
+from app.core.links import owned_path
 from app.persistence.errors import V2PersistenceError
 from app.services.v2_data_boundary import (
     V2DataBoundaryError,
@@ -30,6 +31,7 @@ class StorageAdapter:
         extension: str,
         *,
         handoff_guard: AbstractContextManager[None] | None = None,
+        export_copy: Path | None = None,
     ) -> str:
         """Publish verified bytes, retaining a guarded handoff until its database commit."""
 
@@ -40,14 +42,18 @@ class StorageAdapter:
                 "v2_storage_content_invalid", "Storage content could not be verified."
             )
         storage_key = self.content_storage_key(expected_sha256, extension)
-        target = self.resolve_local_path(storage_key)
+        target = (
+            owned_path(self._data_dir, *Path(storage_key).parts)
+            if export_copy is not None
+            else self.resolve_local_path(storage_key)
+        )
         target.parent.mkdir(parents=True, exist_ok=True)
         if self.content_exists(storage_key, expected_sha256):
-            if handoff_guard is None:
+            if handoff_guard is None and export_copy is None:
                 source.unlink(missing_ok=True)
             return storage_key
 
-        temporary = (
+        temporary = export_copy or (
             source.with_name(f"{source.name}.{uuid4().hex}.tmp")
             if handoff_guard is not None
             else target.with_name(f".{target.name}.{uuid4().hex}.tmp")
@@ -61,7 +67,7 @@ class StorageAdapter:
                 )
             with handoff_guard or nullcontext():
                 os.replace(temporary, target)
-            if handoff_guard is None:
+            if handoff_guard is None and export_copy is None:
                 source.unlink(missing_ok=True)
         except V2PersistenceError:
             raise
@@ -70,7 +76,8 @@ class StorageAdapter:
                 "v2_storage_publish_failed", "Storage content could not be published."
             ) from error
         finally:
-            temporary.unlink(missing_ok=True)
+            if export_copy is None:
+                temporary.unlink(missing_ok=True)
         return storage_key
 
     @staticmethod

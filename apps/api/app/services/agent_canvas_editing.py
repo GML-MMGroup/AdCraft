@@ -368,7 +368,7 @@ class EditingNodeService:
                 asset = resolve(self._asset_resolver, entry.asset_id)
                 if asset is None:
                     return False
-                _validate_project_asset(workflow.workflow_id, workflow.project_id, asset, kind)
+                validate_editing_asset(workflow, asset, kind)
                 return True
             binding = bindings.get(entry.binding_id)
             # Old databases can contain a saved cut whose edge was deleted.
@@ -436,7 +436,6 @@ class EditingInputResolver:
         manifest: EditingManifestV2,
     ) -> ResolvedEditingInputs:
         """Resolve against the same graph used to read the manifest."""
-        workflow_id = workflow.workflow_id
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
         nodes = {node.node_id: node for node in workflow.nodes}
         planned = nodes[node_id].metadata.get("codex_plan_purpose") == "film"
@@ -478,12 +477,7 @@ class EditingInputResolver:
                     source.output_asset_id if source is not None else entry.asset_id,
                     source.output_asset_version_id if source is not None else None,
                 )
-                _validate_project_asset(
-                    workflow_id,
-                    workflow.project_id,
-                    asset,
-                    "video",
-                )
+                validate_editing_asset(workflow, asset, "video", source=source)
                 playable = _playable_asset(entry, asset, planned)
                 if asset.status != "ready" or not _entry_trim_is_valid(entry, playable):
                     raise ValueError("Editing video input is not available.")
@@ -531,12 +525,7 @@ class EditingInputResolver:
                         source.output_asset_id if source is not None else bgm_entry.asset_id,
                         source.output_asset_version_id if source is not None else None,
                     )
-                    _validate_project_asset(
-                        workflow_id,
-                        workflow.project_id,
-                        asset,
-                        "audio",
-                    )
+                    validate_editing_asset(workflow, asset, "audio", source=source)
                     if asset.status != "ready" or not _entry_trim_is_valid(bgm_entry, asset):
                         raise ValueError("Editing BGM input is not available.")
                     path = self._path_resolver(asset.asset_id, asset.version_id)
@@ -749,18 +738,32 @@ def _required_asset(
     return asset
 
 
-def _validate_project_asset(
-    workflow_id: str,
-    project_id: str,
+def validate_editing_asset(
+    workflow: AgentCanvasWorkflowV2,
     asset: ProjectAssetSummaryV2,
     media_type: str,
+    *,
+    source: CanvasNodeV2 | None = None,
 ) -> None:
     if asset.media_type != media_type:
         raise _error(
             "editing_manifest_invalid",
             f"Editing {media_type} entries must reference {media_type} Assets.",
         )
-    if asset.workflow_id not in {None, workflow_id} and asset.project_id != project_id:
+    # Provider-era copies share the original asset. A binding grants access
+    # only to the immutable take selected on this project's source node.
+    if (
+        source is not None
+        and source.workflow_id == workflow.workflow_id
+        and source.output_asset_id == asset.asset_id
+        and source.output_asset_version_id
+        and source.output_asset_version_id == asset.version_id
+    ):
+        return
+    if (
+        asset.workflow_id not in {None, workflow.workflow_id}
+        and asset.project_id != workflow.project_id
+    ):
         raise _error(
             "editing_manifest_invalid",
             "Editing Asset references must belong to the current Project.",

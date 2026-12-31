@@ -26,7 +26,7 @@ from app.schemas.agent_canvas_editing import (
 from app.services.agent_canvas_codex_plan import apply_plan
 from app.services.agent_canvas_editing import CODEX_CLIP_TOLERANCE
 from app.services.agent_canvas_editing_timeline import TIMELINE_EPSILON
-from app.services.agent_canvas_film_sources import FilmSources
+from app.services.agent_canvas_film_sources import AudioMeasurement, FilmSources
 
 if TYPE_CHECKING:
     from app.api.v2.endpoints.agent_canvas import AgentCanvasRuntime
@@ -186,7 +186,7 @@ def _tolerance(sources: FilmSources) -> float:
     return CODEX_CLIP_TOLERANCE if planned else TIMELINE_EPSILON
 
 
-def _music(sources: FilmSources, shots_with_sound: list[int]) -> FilmSoundV1:
+def _music(sources: FilmSources, shots_with_sound: list[int]) -> tuple[FilmSoundV1, float]:
     entry = sources.content.manifest.bgm
     version = sources.version(sources.track_id)
     if not sources.track_id and entry and entry.asset_id:
@@ -198,12 +198,12 @@ def _music(sources: FilmSources, shots_with_sound: list[int]) -> FilmSoundV1:
             ready = bool(version.duration_seconds) or sources.probe(path, "audio").has_audio
         except (V2PersistenceError, OSError):
             pass
-    on_timeline = bool(
+    measured = AudioMeasurement()
+    if (
         ready
         and entry
         and entry.enabled
         and (not sources.track_id or sources.matches(sources.track_id, entry))
-        and sources.audible(version, entry)
         and (
             version.duration_seconds is None
             or (
@@ -211,17 +211,21 @@ def _music(sources: FilmSources, shots_with_sound: list[int]) -> FilmSoundV1:
                 and (entry.trim_end_seconds or 0) <= version.duration_seconds
             )
         )
-    )
-    return FilmSoundV1(
+    ):
+        measured = sources.soundtrack(version, entry)
+    sound = FilmSoundV1(
         music_node_id=sources.track_id,
         music_ready=ready,
-        music_on_timeline=on_timeline,
+        music_on_timeline=measured.audible,
         shots_with_sound=tuple(shots_with_sound),
-        silent=not shots_with_sound and not on_timeline,
+        silent=not shots_with_sound and not measured.audible,
     )
+    return sound, measured.audible_cut_seconds
 
 
-def _check_sound(sources: FilmSources, sound: FilmSoundV1, problem: _Report) -> None:
+def _check_sound(
+    sources: FilmSources, sound: FilmSoundV1, cut_seconds: float, problem: _Report
+) -> None:
     where = "unfinished, muted, silent or absent from the timeline."
     if sources.track_is_voice:
         if not sound.music_on_timeline:
@@ -231,13 +235,20 @@ def _check_sound(sources: FilmSources, sound: FilmSoundV1, problem: _Report) -> 
 
     if not sources.mixed_sounds:
         return
-    contained = sources.mixed_sound_hashes() if sound.music_on_timeline else set()
+    contained = sources.mixed_sound_hashes() if sound.music_on_timeline or cut_seconds else set()
     track = sources.nodes[sources.track_id].title[:100]
     for node_id, purpose in sources.mixed_sounds.items():
         current = sources.version(node_id)
-        if current and current.sha256 in contained:
-            continue
         title = sources.nodes[node_id].title[:100]
+        if current and current.sha256 in contained:
+            if cut_seconds:
+                problem(
+                    "voice_missing" if purpose == "voice" else "music_missing",
+                    f"The cut removes {cut_seconds:g} seconds of the mix containing audible sound. "
+                    f'The {purpose} "{title}" may be lost. '
+                    "Make the mix as long as the film and use it without trimming.",
+                )
+            continue
         problem(
             "voice_missing" if purpose == "voice" else "music_missing",
             f'The current {purpose} "{title}" is missing from the soundtrack. '
@@ -302,10 +313,8 @@ def _check(sources: FilmSources) -> FilmCheckV1:
         ):
             problem("clip_length_wrong", f"Shot {number} does not use its planned length.", number)
         cuts.append((shot.timeline_start_seconds, number, shot.timeline_seconds))
-        if (
-            shot.clip_has_audio
-            and entry.preserve_native_audio
-            and sources.audible(sources.version(shot.clip_node_id), entry)
+        if shot.clip_has_audio and sources.native_audible(
+            sources.version(shot.clip_node_id), entry, shot.timeline_seconds
         ):
             audible.append(number)
         elif number in sources.required_audio_shots:
@@ -330,8 +339,8 @@ def _check(sources: FilmSources) -> FilmCheckV1:
         or len(entries) != len(cuts)
     ):
         problem("timeline_length_wrong", "The cut does not cover the required film length.")
-    sound = _music(sources, audible)
-    _check_sound(sources, sound, problem)
+    sound, cut_seconds = _music(sources, audible)
+    _check_sound(sources, sound, cut_seconds, problem)
     if sound.silent and not any(p.code == "sound_missing" for p in problems):
         problem(
             "sound_missing",
@@ -339,6 +348,12 @@ def _check(sources: FilmSources) -> FilmCheckV1:
             severity="blocking" if sources.sound_requested else "notice",
         )
 
+    hand_cut = sources.hand_cut()
+    if hand_cut:
+        problem(
+            "timeline_edited_by_hand",
+            "The editor has a hand-made cut. Export it in the editor or restore the automatic timeline.",
+        )
     exporting = sources.exporting()
     export = sources.export()
     if export:
@@ -387,4 +402,5 @@ def _check(sources: FilmSources) -> FilmCheckV1:
         problems=tuple(problems),
         export=export,
         exporting=exporting,
+        hand_cut=hand_cut,
     )

@@ -536,7 +536,7 @@ class AgentCanvasEditingExportRepository:
         return lease.model_copy(update={"heartbeat_at": now, "expires_at": expires_at})
 
     def pin_publication(
-        self, lease: FencedLeaseTokenV2, storage_key: str, *, now: datetime
+        self, lease: FencedLeaseTokenV2, storage_key: str, *, digest: str, now: datetime
     ) -> None:
         # Project deletion scans storage_key columns under the same SQLite write lock.
         export = AgentCanvasEditingExportRow
@@ -551,7 +551,10 @@ class AgentCanvasEditingExportRepository:
                     export.lease_expires_at > now.isoformat(),
                     export.cancel_requested.is_(False),
                 )
-                .values(pending_storage_key=storage_key)
+                .values(
+                    pending_storage_key=storage_key,
+                    work_files_json=func.json_set(export.work_files_json, "$.digest", digest),
+                )
             )
             if changed.rowcount != 1:
                 raise _stale_lease_error()
@@ -799,7 +802,7 @@ class AgentCanvasEditingExportRepository:
         return _runtime(row) if row is not None else None
 
     def list_active(
-        self, *, expired_at: datetime | None = None
+        self, *, expired_at: datetime | None = None, include_unclaimed: bool = False
     ) -> tuple[EditingExportRuntimeV2, ...]:
         query = (
             select(AgentCanvasEditingExportRow)
@@ -807,9 +810,11 @@ class AgentCanvasEditingExportRepository:
             .order_by(AgentCanvasEditingExportRow.created_at.asc())
         )
         if expired_at is not None:
-            query = query.where(
-                AgentCanvasEditingExportRow.lease_expires_at <= expired_at.isoformat()
-            )
+            expires = AgentCanvasEditingExportRow.lease_expires_at
+            available = expires <= expired_at.isoformat()
+            if include_unclaimed:
+                available = available | expires.is_(None)
+            query = query.where(available)
         try:
             with self._database.engine.connect() as connection:
                 rows = connection.execute(query).mappings().all()

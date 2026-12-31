@@ -20,6 +20,7 @@ from app.services.agent_canvas_editing import (
     ResolvedEditingMedia,
 )
 from app.services.agent_canvas_editing_timeline import TIMELINE_EPSILON
+from app.services.agent_canvas_export_files import render_writer
 from app.services.v2_final_composition_renderer import (
     V2MediaProbe,
     V2MediaProbeResult,
@@ -87,13 +88,15 @@ class AgentCanvasCompositionRenderer:
         )
         staging_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            completed = self._runner(
-                command,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=3600,
-            )
+            with render_writer(staging_path) as options:
+                completed = self._runner(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=3600,
+                    **options,
+                )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise _error(
                 "editing_ffmpeg_failed",
@@ -105,7 +108,6 @@ class AgentCanvasCompositionRenderer:
                 _safe_ffmpeg_error(completed.stderr or completed.stdout),
             )
         if cancelled():
-            staging_path.unlink(missing_ok=True)
             raise _error("editing_export_cancelled", "Editing Export was cancelled.")
         rendered = self._probe(staging_path, "video")
         if (
@@ -200,7 +202,7 @@ class AgentCanvasCompositionRenderer:
         for item in inputs.videos:
             command.extend(local_media_input(item.path))
         if inputs.bgm is not None:
-            command.extend(["-stream_loop", "-1", *local_media_input(inputs.bgm.path)])
+            command.extend(soundtrack_input(inputs.bgm.path))
         filters: list[str] = []
         video_inputs: list[str] = []
         audio_inputs: list[str] = []
@@ -263,10 +265,7 @@ class AgentCanvasCompositionRenderer:
                 )
             append_gap(cursor_frame, start_frame)
             piece_index = len(video_inputs)
-            samples = _samples(start_frame, end_frame, fps)
             duration = frames / fps
-            fade_duration = min(duration, entry.transition_duration_seconds)
-            fade_start = duration - fade_duration
             geometry = _geometry_filter(entry.fit_mode, width=width, height=height)
             # Bound the source before extending its last picture. fps selects the
             # picture visible at the in-point even when a still began much earlier.
@@ -284,24 +283,14 @@ class AgentCanvasCompositionRenderer:
                     "format=yuv420p",
                 )
             )
-            if entry.transition == "fade" and fade_duration > 0:
-                video_filters.append(f"fade=t=out:st={fade_start:.6f}:d={fade_duration:.6f}")
+            if fade := _transition_fade(entry, duration):
+                video_filters.append(fade)
             filters.append(f"[{input_index}:v:0]" + ",".join(video_filters) + f"[v{piece_index}]")
-            if probe.has_audio and entry.preserve_native_audio:
-                audio_filters = [
-                    _audio_trim(entry.trim_start_seconds, entry.trim_end_seconds),
-                    "aresample=48000",
-                    "aformat=sample_fmts=fltp:channel_layouts=stereo",
-                    f"apad=whole_len={samples}",
-                    f"atrim=end_sample={samples}",
-                    f"volume={entry.volume:.6f}",
-                ]
-                if entry.transition == "fade" and fade_duration > 0:
-                    audio_filters.append(f"afade=t=out:st={fade_start:.6f}:d={fade_duration:.6f}")
-                filters.append(
-                    f"[{input_index}:a:0]" + ",".join(audio_filters) + f"[a{piece_index}]"
-                )
+            native = native_audio_filters(entry, start_frame, end_frame, fps)
+            if probe.has_audio and native:
+                filters.append(f"[{input_index}:a:0]{native}[a{piece_index}]")
             else:
+                samples = _samples(start_frame, end_frame, fps)
                 filters.append(
                     f"anullsrc=r=48000:cl=stereo,atrim=end_sample={samples}[a{piece_index}]"
                 )
@@ -320,33 +309,8 @@ class AgentCanvasCompositionRenderer:
         )
         audio_label = "[acat]"
         if inputs.bgm is not None:
-            bgm_index = len(probes)
-            bgm_entry = _bgm_entry(inputs.bgm)
-            bgm_duration = total_frames / fps
-            if bgm_entry.trim_end_seconds is not None:
-                bgm_duration = min(
-                    bgm_duration, bgm_entry.trim_end_seconds - bgm_entry.trim_start_seconds
-                )
-            bgm_filters = [
-                _audio_trim(
-                    bgm_entry.trim_start_seconds, bgm_entry.trim_start_seconds + bgm_duration
-                ),
-                f"volume={bgm_entry.volume:.6f}",
-            ]
-            if bgm_entry.fade_in_seconds > 0:
-                bgm_filters.append(f"afade=t=in:st=0:d={bgm_entry.fade_in_seconds:.6f}")
-            if bgm_entry.fade_out_seconds > 0:
-                fade_start = max(bgm_duration - bgm_entry.fade_out_seconds, 0.0)
-                bgm_filters.append(
-                    f"afade=t=out:st={fade_start:.6f}:d={bgm_entry.fade_out_seconds:.6f}"
-                )
-            bgm_filters.extend(
-                (
-                    "aresample=48000",
-                    "aformat=sample_fmts=fltp:channel_layouts=stereo",
-                )
-            )
-            filters.append(f"[{bgm_index}:a:0]" + ",".join(bgm_filters) + "[bgm]")
+            track = soundtrack_filters(_bgm_entry(inputs.bgm), timeline_duration, fps)
+            filters.append(f"[{len(probes)}:a:0]{track.filters}[bgm]")
             filters.append(
                 "[acat][bgm]amix=inputs=2:duration=first:"
                 "dropout_transition=0:normalize=0,"
@@ -478,6 +442,61 @@ def _audio_trim(start: float, end: float | None) -> str:
     if end is not None:
         result += f":end={end:.6f}"
     return f"{result},asetpts=PTS-STARTPTS"
+
+
+def _transition_fade(entry: EditingVideoEntryV2, duration: float) -> str | None:
+    length = min(duration, entry.transition_duration_seconds)
+    if entry.transition == "fade" and length > 0:
+        return f"fade=t=out:st={duration - length:.6f}:d={length:.6f}"
+    return None
+
+
+def native_audio_filters(
+    entry: EditingVideoEntryV2, start_frame: int, end_frame: int, fps: float
+) -> str | None:
+    if not entry.preserve_native_audio or end_frame <= start_frame:
+        return None
+    samples = _samples(start_frame, end_frame, fps)
+    filters = [
+        _audio_trim(entry.trim_start_seconds, entry.trim_end_seconds),
+        "aresample=48000",
+        "aformat=sample_fmts=fltp:channel_layouts=stereo",
+        f"apad=whole_len={samples}",
+        f"atrim=end_sample={samples}",
+        f"volume={entry.volume:.6f}",
+    ]
+    if fade := _transition_fade(entry, (end_frame - start_frame) / fps):
+        filters.append(f"a{fade}")
+    return ",".join(filters)
+
+
+def soundtrack_input(path: Path) -> list[str]:
+    return ["-stream_loop", "-1", *local_media_input(path)]
+
+
+@dataclass(frozen=True)
+class Soundtrack:
+    start: float
+    end: float
+    filters: str
+
+
+def soundtrack_filters(
+    entry: EditingBgmEntryV2, timeline_duration: float, fps: float
+) -> Soundtrack:
+    duration = _frame_at(timeline_duration, fps) / fps
+    start = entry.trim_start_seconds
+    if entry.trim_end_seconds is not None:
+        duration = min(duration, entry.trim_end_seconds - start)
+    end = start + duration
+    filters = [_audio_trim(start, end), f"volume={entry.volume:.6f}"]
+    if entry.fade_in_seconds > 0:
+        filters.append(f"afade=t=in:st=0:d={entry.fade_in_seconds:.6f}")
+    if entry.fade_out_seconds > 0:
+        fade_start = max(duration - entry.fade_out_seconds, 0.0)
+        filters.append(f"afade=t=out:st={fade_start:.6f}:d={entry.fade_out_seconds:.6f}")
+    filters.extend(("aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo"))
+    return Soundtrack(start, end, ",".join(filters))
 
 
 def _geometry_filter(mode: str, *, width: int, height: int) -> str:

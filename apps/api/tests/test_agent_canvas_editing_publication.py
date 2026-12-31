@@ -45,6 +45,7 @@ def test_pending_export_key_migration_round_trip(tmp_path):
                 row[1] for row in db.execute("PRAGMA table_info(agent_canvas_editing_exports)")
             }
         assert ("pending_storage_key" in columns) == (target == AFTER)
+        assert ("work_files_json" in columns) == (target == AFTER)
 
 
 def _cut(canvas, video):

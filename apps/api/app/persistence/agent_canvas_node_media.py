@@ -65,8 +65,8 @@ def has_preview_video(connection: Connection, version_ids: tuple[str, ...]) -> b
 
 def mark_browser_preview(connection: Connection, node: CanvasNodeV2) -> None:
     """The browser uploads the bytes before it saves the rendered timeline."""
-    saved = saved_editor_export(node)
-    if not saved or not saved.video_version_ids:
+    saved = saved_editor_export(node, allow_copy=True)
+    if not saved or not (saved.local_composition or saved.video_version_ids):
         return
     inputs = connection.scalars(
         select(Version.version_id).where(
@@ -74,7 +74,7 @@ def mark_browser_preview(connection: Connection, node: CanvasNodeV2) -> None:
             Version.version_id.in_(saved.video_version_ids),
         )
     ).all()
-    if inputs and has_preview_video(connection, tuple(inputs)):
+    if saved.local_composition or (inputs and has_preview_video(connection, tuple(inputs))):
         connection.execute(
             update(Version)
             .where(
