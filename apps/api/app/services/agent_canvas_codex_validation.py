@@ -321,19 +321,17 @@ def _decode(
 
 
 def _check_frames(settings: Settings, source: list[str], kind: str, problems: _Problems) -> None:
-    # Check visible pixels, including chroma-only differences. Downsample video only
-    # after decoding each frame, to reduce compression noise in still shots.
-    transform = (
-        "format=gbrap,premultiply=inplace=1"
-        if kind == "image"
-        else "scale=w='min(iw,160)':h=-2:flags=area"
-    )
-    filters = [
-        "-map",
-        "0:V:0",
-        "-vf",
-        f"{transform},format=yuv444p,signalstats,metadata=print:file=-",
-    ]
+    # Check visible pixels, including chroma-only differences.
+    graph = "format=gbrap,premultiply=inplace=1,format=yuv444p,signalstats"
+    if kind == "video":
+        # A slow push-in or steam above a dish hardly changes from one frame to the next, so
+        # compare each frame with the first one. A coarse grid averages compression noise and grain.
+        graph = (
+            "scale=w='min(iw,160)':h=-2:flags=area,format=yuv444p,signalstats,"
+            "scale=24:24:flags=area,split[each][all];[all]trim=end_frame=1[first];"
+            "[each][first]psnr"
+        )
+    filters = ["-map", "0:V:0", "-vf", f"{graph},metadata=print:file=-"]
     minima = {}
     varied = moving = False
     for key, value in _decode(settings, source, filters):
@@ -341,8 +339,8 @@ def _check_frames(settings: Settings, source: list[str], kind: str, problems: _P
             minima[key[:1]] = value
         elif key in (b"YMAX", b"UMAX", b"VMAX"):
             varied |= value > minima[key[:1]]
-        elif key in (b"YDIF", b"UDIF", b"VDIF"):
-            moving |= value > 0.25
+        elif key == b"mse_avg":
+            moving |= value > 2.5  # Noise in still pictures stays below, even at low bit rates.
     if not minima:
         problems.append(_problem("media_decode_failed", "decoded frames", 0))
     elif not varied:

@@ -158,6 +158,16 @@ def test_video_decodes_to_the_end_and_requires_moving_visible_content(canvas, me
     assert result["media"]["has_audio"] and result["media"]["frame_rate"] == 20
 
 
+def test_grain_does_not_make_a_still_move_but_faint_steam_does(canvas, media):
+    claim = _open(canvas, "video", parameters={"duration_seconds": 2, "aspect_ratio": "16:9"})
+    still = "smptebars=s=640x360:r=25"
+    grain = media("mp4", f"{still},noise=alls=12:allf=t", seconds=2)
+    _refused(canvas, claim, grain, "video_frozen")
+    # Two neighbouring frames of this clip are almost the same.
+    steam = f"{still}[a];color=white@0.2:s=60x60:r=25,format=rgba[b];[a][b]overlay=300:150-15*t"
+    _accepted(canvas, claim, media("mp4", steam, seconds=2))
+
+
 @pytest.mark.parametrize(
     ("purpose", "seconds"),
     [("clip", 1.5), ("clip", 0.5), ("music", 28.5), ("voice", 28.5)],
