@@ -431,7 +431,7 @@ async function A6(ctx) {
 
 export const cases = { A1, A2, A3, A4, A5, A6 };
 
-export async function scenario(name, stack, project, check) {
+export async function scenario(name, stack, project, check, page) {
   const client = new Client(stack.api);
   const { canvas, seed, before } = await check("Open project and record the original nodes, assets and versions", async () => {
     const canvas = await client.open(project);
@@ -457,6 +457,7 @@ export async function scenario(name, stack, project, check) {
     name === "A4" ? { video: { state: "unavailable", reason: noVideo } } : {},
   ));
   await cases[name]({ client, check, stack });
+  if (page) await check("The canvas page shows the states and versions of the API", () => page(client));
   await check("No new provider sends and sent_under_codex_count is zero", async () => {
     const after = await client.wf("/outside-calls");
     assert.equal(after.sent_under_codex_count, 0);

@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
+import { comparePage } from "./page.mjs";
 import { startStack } from "./stack.mjs";
 import { scenario } from "./scenarios.mjs";
 
 const diagnostic = error => String(error.message || error).split(/\r?\n/).filter(Boolean).slice(0, 6).join(" ").slice(0, 600);
 
-export async function runCase({ name, project, ...options }, emit, launch = startStack) {
+export async function runCase({ name, project, picture, ...options }, emit, launch = startStack) {
   let stack;
   let failed = false;
   async function check(label, work) {
@@ -24,7 +25,8 @@ export async function runCase({ name, project, ...options }, emit, launch = star
   }
   try {
     stack = await check("Start isolated real API and Agent", () => launch(options));
-    await scenario(name, stack, project, check);
+    const page = picture && (client => comparePage(stack.web, client, { root: options.root, picture }));
+    await scenario(name, stack, project, check, page);
   } catch (error) {
     if (!failed) emit({ name, label: "Scenario", ok: false, error: diagnostic(error) });
     failed = true;

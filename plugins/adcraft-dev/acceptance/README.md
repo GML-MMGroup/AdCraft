@@ -8,7 +8,9 @@ node plugins/adcraft-dev/acceptance/acceptance.mjs
 
 The command launches one disposable installation per case in parallel. It prints one line per check and the path to a fresh temporary results directory's `results.json`. Each case has its own network log beside the JSON. Exit code 0 requires all selected checks to pass. A missing route fails the CLI. Failed startups and failed assertions also trigger cleanup.
 
-The harness tests **AdCraft's handling of scripted submissions**. It does not establish Codex's ability to generate images or video, or test the plugin or the browser UI. No model request or interactive login is needed. The API and Agent use real mode. If a built web page exists, the stack serves it on another loopback port.
+The harness tests **AdCraft's handling of scripted submissions**. It does not establish Codex's ability to generate images or video, or test the plugin. No model request or interactive login is needed. The API and Agent use real mode. If a built web page exists, the stack serves it on another loopback port.
+
+After each case a headless browser opens that page. It must show the Codex status bar, and the state and version of every node and the film label must match the API. The results directory keeps a picture of each canvas. This needs `npm run build` and `npx playwright install chromium` in `apps/web`. Otherwise the command prints `SKIP`, and `page_checked` is false in `results.json`.
 
 ## Options
 

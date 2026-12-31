@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { mockEnvironment } from "../mock-stack.mjs";
+import { browserFolder } from "./page.mjs";
 import { cases } from "./scenarios.mjs";
 
 const scope = "AdCraft acceptance with scripted FFmpeg media. This does not test Codex image or video generation.";
@@ -21,9 +22,13 @@ export function options(args) {
   };
 }
 
-async function run(name, config, dir, emit) {
+async function run(name, { browsers, ...config }, dir, emit) {
   const log = join(dir, name + ".jsonl");
   const env = { ...mockEnvironment(dir), ADCRAFT_NETWORK_LOG: log };
+  if (browsers) {
+    env.PLAYWRIGHT_BROWSERS_PATH = browsers;
+    config.picture = join(dir, name + ".png");
+  }
   // Keep TEMP short for Windows media storage. Each worker creates a private stack home.
   env.TMPDIR = env.TEMP = env.TMP = tmpdir();
   const child = fork(new URL("./worker.mjs", import.meta.url), [JSON.stringify({ name, ...config })], {
@@ -59,20 +64,22 @@ async function main(args) {
   const checks = [];
   const start = Date.now();
   console.log(scope);
+  const browsers = browserFolder(config.root);
+  if (!browsers) console.log("SKIP The canvas page. Build apps/web and install its Playwright browser to check it.");
   function emit(row) {
     checks.push(row);
     const metrics = row.measurement;
     const detail = metrics ? [metrics.seconds + "s", metrics.frames + " frames", metrics.fps + " fps"].join(", ") : row.error;
     console.log([row.name, row.ok ? "PASS" : "FAIL", row.label, detail].filter(Boolean).join(" ").replace(/\s+/g, " "));
   }
-  await Promise.all(names.map(name => run(name, config, dir, emit).catch(error => {
+  await Promise.all(names.map(name => run(name, { ...config, browsers }, dir, emit).catch(error => {
     emit({ name, ok: false, label: "Start worker", error: error.message });
   })));
   if ((await stat(process.env.ADCRAFT_NETWORK_LOG)).size) {
     emit({ name: "Supervisor", ok: false, label: "Forbidden network attempt" });
   }
   const ok = checks.every(row => row.ok);
-  await writeFile(output, JSON.stringify({ scope, names, ok, elapsed_ms: Date.now() - start, checks }, null, 2) + "\n");
+  await writeFile(output, JSON.stringify({ scope, names, ok, page_checked: Boolean(browsers), elapsed_ms: Date.now() - start, checks }, null, 2) + "\n");
   console.log("Results " + output);
   return ok ? 0 : 1;
 }
