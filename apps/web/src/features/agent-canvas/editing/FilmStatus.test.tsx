@@ -42,11 +42,15 @@ describe("Editing in a Codex project", () => {
   it.each([true, false])("names a hand-made render, explains the mismatch and opens its editor (zh=%s)", async zh => {
     const hand = { ...completed, state: "preview" as const,
       hand_cut: { export_asset_id: final.export.asset_id, export_is_current: true },
-      problems: [{ code: "timeline_edited_by_hand", severity: "blocking" as const, shot_number: null, message: "Hand." }],
+      problems: ["timeline_edited_by_hand", "export_missing"].map(code => (
+        { code, severity: "blocking" as const, shot_number: null, message: "Hand." })),
     };
     vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValue(hand);
     render(<Canvas zh={zh} />);
-    expect(await screen.findByText(zh ? /你在编辑器里手动改过时间线/ : /timeline was changed by hand/)).toBeTruthy();
+    expect(await screen.findByText(zh ? /你在编辑器里手动改过时间线，并已导出/ : /changed by hand in the editor and exported there/)).toBeTruthy();
+    expect(screen.queryByText(/还没有导出|请在编辑器里导出|not been exported|Export in the editor/)).toBeNull();
+    expect(filmProblems({ ...hand, hand_cut: { export_asset_id: null, export_is_current: false } }, zh))
+      .toEqual([expect.stringMatching(zh ? /请在编辑器里导出/ : /Export in the editor/)]);
     expect(screen.getAllByText(zh ? "手动剪辑，未核对" : "Hand-made cut, not checked")).toHaveLength(2);
     expect(screen.queryByText(/Finished film|^成片$/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: zh ? "打开剪辑编辑器" : "Open editing editor" }));
@@ -176,15 +180,23 @@ describe("Editing in a Codex project", () => {
     const get = vi.spyOn(agentCanvasApi, "getFilm").mockResolvedValueOnce(completed)
       .mockResolvedValue(normalizeFilmCheckV1(incomplete));
     const clip = { ...node, node_type: "video" as const, node_id: "clip", output_asset_version_id: "v1" };
-    const initialProps = { ...workflow, nodes: [node, clip] };
+    const keyframe = { ...clip, node_type: "image" as const, node_id: "keyframe" };
+    const initialProps = { ...workflow, nodes: [node, clip, keyframe] };
     const view = renderHook(current => useFilmChecks(current, true), { initialProps });
     await waitFor(() => expect(view.result.current.checks.get(node.node_id)).toBe(completed));
     view.rerender({ ...initialProps, layout_revision: 10 });
     expect(get).toHaveBeenCalledOnce();
-    view.rerender({ ...initialProps, nodes: [node, { ...clip, output_asset_version_id: "v2" }] });
+    const replaced = { ...clip, output_asset_version_id: "v2" };
+    view.rerender({ ...initialProps, nodes: [node, replaced, keyframe] });
     expect(view.result.current.checks.size).toBe(0);
     await waitFor(() => expect(view.result.current.checks.get(node.node_id)?.state).toBe("incomplete"));
     expect(get).toHaveBeenCalledTimes(2);
+
+    // A new keyframe makes the clip outdated without touching it. Its progress alone changes nothing.
+    view.rerender({ ...initialProps, nodes: [node, replaced, { ...keyframe, status: "working" }] });
+    expect(get).toHaveBeenCalledTimes(2);
+    view.rerender({ ...initialProps, nodes: [node, replaced, { ...keyframe, output_asset_version_id: "v2" }] });
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
   });
 
   it("keeps older imported exports marked as previews without a matching film check", () => {

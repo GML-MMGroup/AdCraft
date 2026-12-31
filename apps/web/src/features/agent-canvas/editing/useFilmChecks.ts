@@ -27,10 +27,12 @@ export function useFilmChecks(workflow: AgentCanvasWorkflowV2 | null, enabled: b
   const [retryNo, setRetryNo] = useState(0);
   const retry = useCallback(() => setRetryNo(n => n + 1), []);
   // A node-only event can arrive before the workflow revision advances.
+  // A new version of a keyframe makes the clip that was made from it outdated.
   const key = useMemo(() => !workflowId ? "" : JSON.stringify([
     workflowId, workflow?.revision, retryNo,
-    workflow?.nodes.filter(node => ["video", "audio", "editing"].includes(node.node_type))
-      .map(node => [node.node_id, node.revision, node.output_asset_version_id, node.status]),
+    workflow?.nodes.map(node => ["video", "audio", "editing"].includes(node.node_type)
+      ? [node.node_id, node.revision, node.output_asset_version_id, node.status]
+      : [node.node_id, node.output_asset_version_id]),
   ]), [workflowId, workflow?.revision, workflow?.nodes, retryNo]);
   const [result, setResult] = useState<{ key: string; checks: Checks }>({ key: "", checks: noChecks });
   const checks = result.key === key ? result.checks : noChecks;

@@ -36,13 +36,18 @@ export function filmProblems(film: FilmCheckV1, zh: boolean): string[] {
   const shot = (n: number) => zh ? `第 ${n} 镜` : `Shot ${n}`;
   const plannedSound = film.problems.some(item => ["music_missing", "voice_missing"].includes(item.code));
   const messages = film.problems.filter(item => {
-    if (film.exporting && (item.code === "export_missing" || item.code === "export_outdated")) return false;
+    // These two are about the automatic timeline, which a hand-made cut does not use.
+    if ((film.exporting || film.hand_cut) && (item.code === "export_missing" || item.code === "export_outdated")) return false;
     // The line about the planned music or voice already explains the silence.
     return item.code !== "sound_missing" || item.shot_number || !plannedSound;
   }).map(({ code, severity, shot_number, message }) => {
     const prefix = shot_number ? shot(shot_number) + " · " : "";
     if (code === "music_missing" && !film.sound.music_ready) {
       return prefix + (zh ? "计划中的音乐还没完成。" : "The planned music is not ready yet.");
+    }
+    if (code === "timeline_edited_by_hand" && film.hand_cut?.export_is_current) {
+      return zh ? "你在编辑器里手动改过时间线，并已导出。AdCraft 没有核对这个版本。"
+        : "The timeline was changed by hand in the editor and exported there. AdCraft has not checked this cut.";
     }
     // A silent film is fine as long as nobody asked for sound.
     if (code === "sound_missing" && severity === "notice") {
