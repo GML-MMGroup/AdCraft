@@ -268,6 +268,7 @@ for (const tool of ["run", "redraw"]) {
     assert.deepEqual(next.arguments.node_ids, [paid]);
     assert.equal(next.arguments.confirm_cost, undefined);
     assert.ok(next.arguments.cost_id);
+    if (tool === "redraw") assert.match(result.summary, /节点已改用新的提示词|already has the new prompt/);
     await call("run", { ...next.arguments, confirm_cost: true, wait_seconds: 0 });
     assert.equal(mock.execution, 1);
     assert.equal(runs(mock)[1].confirm_provider_billing, true);

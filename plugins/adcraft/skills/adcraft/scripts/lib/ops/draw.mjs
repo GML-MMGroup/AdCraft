@@ -1003,6 +1003,32 @@ async function partial(ctx, project, nodes, admitted, error, uncertain) {
   };
 }
 
+/** Undo the edit of a refused replacement. False if the node has changed again or cannot be restored. */
+async function takeBack(ctx, project, { replace, refs }, edited) {
+  const { generation_prompt, parameters, title } = replace;
+  const path = workflowPath(project);
+  try {
+    const api = await ctx.getApi();
+    await mutateWorkflow(api, project.workflow_id, async ({ workflow, etag }) => {
+      checkRevision(workflow, edited);
+      await api.patch(`${path}/nodes/${encodeURIComponent(edited.node_id)}`, {
+        json: { generation_prompt, parameters, title }, ifMatch: etag, signal: ctx.signal,
+      });
+    });
+    for (const ref of refs) {
+      await mutateWorkflow(api, project.workflow_id, async ({ workflow, etag }) => {
+        const added = incoming(workflow, edited.node_id).find(({ source }) =>
+          (source.source_node_id ?? source.source_asset_id) === (ref.node_id ?? ref.asset_id));
+        if (added) await api.request("DELETE", `${path}/bindings/${encodeURIComponent(added.binding_id)}`, { ifMatch: etag, signal: ctx.signal });
+      });
+    }
+    return true;
+  } catch (error) {
+    if (ctx.signal?.aborted) throw error;
+    return false;
+  }
+}
+
 async function generate(ctx, input, project, plan, start) {
   const nodes = [];
   const warnings = plan.warnings;
@@ -1022,8 +1048,15 @@ async function generate(ctx, input, project, plan, start) {
     };
     const { ids, response, executor } = await admit(ctx, project, request, { ...plan, nodes });
     admitted = Boolean(ids?.length);
-    if (response?.data.code === "node_executor_changed" || response?.data.code === "provider_billing_confirmation_required") {
+    const code = response?.data.code;
+    if (code === "node_executor_changed" || code === "provider_billing_confirmation_required") {
       result = response;
+      // The question about costs goes on with the edited node. After a change of executor the user decides anew.
+      if (!(code === "node_executor_changed" && plan.replace && await takeBack(ctx, project, plan, nodes[0]))) {
+        const zh = (await readReport(projectWork(ctx, await ctx.getApi(), project)))?.language === "zh";
+        result.summary += plan.replace ? (zh ? "节点已改用新的提示词。" : " The node already has the new prompt.")
+          : zh ? "新草稿保留在画布上。" : " The new draft stays on the canvas.";
+      }
     } else if (response?.data.cost) {
       result = response;
       const edits = plan.replace ? "The node was updated" : "AdCraft created the drafts";

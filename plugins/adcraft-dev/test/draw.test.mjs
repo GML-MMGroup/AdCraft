@@ -204,6 +204,45 @@ test("a new project of one conversation is not created twice for one approval", 
   assert.equal(new Set(keys).size, 6);
 });
 
+test("a replacement refused by a changed executor leaves the node as it was", async () => {
+  for (const edited of [false, true]) {
+    const original = draft(1, "video", { ...ready, parameters: { duration_seconds: 2 }, title: "Sea" });
+    const { ctx, api, workflow, posts } = setup([original, draft(2, "image", { ...ready, output_asset_id: "asset_2" })]);
+    workflow.assets.push(asset("asset_2"));
+    const before = structuredClone(original);
+    const { post } = api;
+    api.post = async (url, options) => {
+      if (url.endsWith("/bindings")) {
+        const { data } = await post(url, options);
+        workflow.bindings.at(-1).binding_id = "bind_1";
+        return { data: structuredClone(data) };
+      }
+      if (edited) Object.assign(original, { title: "Renamed", revision: original.revision + 1 });
+      throw new AdcraftError("node_executor_changed", "Changed", { status: 409 });
+    };
+    api.request = async (method, url, options) => {
+      assert.deepEqual([method, url, options.ifMatch], ["DELETE", "/api/v2/workflows/wf_1/bindings/bind_1", String(workflow.revision)]);
+      workflow.bindings.length = 0;
+      workflow.revision++;
+    };
+    const args = { ...instant, node_id: "node_1", mode: "replace", instruction: "Night", title: "Dark sea", duration_seconds: 4, references: ["node_2"] };
+    const { data, summary } = await redraw(ctx, userConsent(await redraw(ctx, args)));
+    assert.equal(data.code, "node_executor_changed");
+    assert.match(summary, /Nothing started/);
+    if (edited) {
+      // Somebody else has changed the node since, so its text is theirs to keep.
+      assert.equal(original.title, "Renamed");
+      assert.match(summary, /already has the new prompt/);
+    } else {
+      const { revision, ...rest } = original;
+      assert.deepEqual({ ...rest, revision: before.revision }, before);
+      assert.deepEqual(workflow.bindings, []);
+      assert.doesNotMatch(summary, /new prompt/);
+    }
+    assert.ok(posts.length);
+  }
+});
+
 test("a retry flag that changes nothing cannot buy the same picture twice", async () => {
   const { ctx, posts, workflow } = setup([draft(1, "video"), draft(2, "video")]);
   const args = userConsent(await run(ctx, { all_drafts: true, wait_seconds: 0 }));
