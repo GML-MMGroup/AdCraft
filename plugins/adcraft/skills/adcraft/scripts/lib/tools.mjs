@@ -418,7 +418,7 @@ export const TOOLS = [
   tool({
     name: "adcraft_takeover",
     title: "Check in as the Codex supervisor",
-    description: "Main agent only. Inspect tools and workers without samples. Report six abilities and explain gaps. Set confirm_model_change only after approval, use_codex only if requested here. Give node_id for one Codex node. Read facts, tasks and unsent files.",
+    description: "Main agent only. Inspect tools and workers without samples. Report six abilities and explain gaps. Set confirm_model_change only after approval, use_codex only if requested here. Give node_id for one node only. Read facts, tasks and unsent files.",
     properties: {
       project_id: PROJECT_ID, node_id: ID, use_codex: { type: "boolean", default: false }, open: OPEN,
       confirm_model_change: { type: "boolean", default: false },

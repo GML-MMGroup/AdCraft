@@ -16,11 +16,10 @@ Existing projects keep their setting. A node can have a different setting
 from its project. For a new project, the assistant asks once if you haven't
 specified a choice. Opening the plugin alone never switches a project.
 
-**One node in a provider project.** After you agree, the assistant first calls
-`adcraft_executor` with `project_id`, `node_id` and `executor: "codex"`.
-It then calls `adcraft_takeover` with those same IDs, the session's abilities,
-its worker model report and `use_codex: true`. It runs only that node.
-The project stays on `provider`. Takeover alone cannot change the node.
+**One node in a provider project.** After you agree, the assistant calls
+`adcraft_takeover` with the `node_id`, the session's abilities, its worker
+model report and `use_codex: true`. Only that node changes to Codex, and it
+runs only that node. The project stays on `provider`.
 
 ## Before you install
 
@@ -164,8 +163,9 @@ abilities with `adcraft_status`. The examples below come from one profile.
 2. In a Codex project, `all_drafts` skips the provider overrides named in
    `provider_node_ids`. Each needs a separate run by ID and your explicit
    approval of the cost each time. After consent the assistant can instead
-   switch a node to `inherit` to use Codex. A change during admission stops
-   that request. Check the current settings before retrying.
+   use `adcraft_executor` to set a node to `inherit`, so that it uses Codex.
+   A change during admission stops that request. Check the current settings
+   before retrying.
 3. Workers receive a brief and verified inputs. Only the main agent talks
    to AdCraft. It checks the actual file in the assignment's `out` folder,
    then submits its `file_sha256`, actual maker, tool and review note.
