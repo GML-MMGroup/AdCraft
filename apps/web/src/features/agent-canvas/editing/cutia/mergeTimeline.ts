@@ -58,8 +58,8 @@ function followPictures(
   if (native && !audio.elements.length) tracks.splice(tracks.indexOf(native), 1);
 }
 
-function mediaFor(media: CutiaMedia[], source: CutiaMedia) {
-  const item = media.find(entry => entry.assetId === source.assetId);
+export function mediaFor(media: CutiaMedia[], source: CutiaMedia) {
+  const item = media.find(entry => entry.assetId === source.assetId && entry.versionId === source.versionId);
   if (item) return item;
   const added = { ...source };
   while (media.some(entry => entry.id === added.id)) added.id += "-new";
@@ -72,6 +72,26 @@ function fitMusic<T extends AssemblyTiming>(items: T[], end: number) {
     const duration = Math.min(item.duration, end - item.startTime);
     return { ...item, duration, trimEnd: item.trimEnd + (item.duration - duration) };
   });
+}
+
+// Old saves used binding IDs. Infer a redraw only for a unique pair of unmatched clips.
+export function oldReferences(before: CutiaManifest["clips"], after: CutiaManifest["clips"]) {
+  const ids = new Map<string, string>();
+  if (before === after || before.every(clip => clip.sourceNodeId || clip.referenceId === clip.assetId)) return ids;
+  const added = after.filter(clip => !before.some(old => old.referenceId === clip.referenceId));
+  const removed = before.filter(old => !after.some(clip => clip.referenceId === old.referenceId));
+  const unique = (match: (clip: typeof before[number]) => boolean) => {
+    const candidates = added.filter(match);
+    return candidates.length === 1 && removed.filter(match).length === 1 ? candidates[0] : undefined;
+  };
+  for (const old of before) {
+    if (old.sourceNodeId || old.referenceId === old.assetId) continue;
+    const current = after.find(clip => clip.referenceId === old.referenceId)
+      ?? unique(clip => old.assetId === clip.assetId && old.versionId === clip.versionId)
+      ?? unique(clip => old.assetId === clip.assetId);
+    if (current?.sourceNodeId) ids.set(old.referenceId, current.sourceNodeId);
+  }
+  return ids;
 }
 
 export function mergeTimeline(
@@ -91,7 +111,12 @@ export function mergeTimeline(
   const video = planned.find((track): track is VideoTrack => track.type === "video" && track.isMain)!;
   const original = planned.find((track): track is AudioTrack => track.type === "audio" && track.id === "native-audio");
   const music = planned.find((track): track is AudioTrack => track.type === "audio" && track.id === "bgm");
-  const before = new Map(baseline.timing.map(item => [item.id, item]));
+  const refs = oldReferences(baseline.clips, manifest.clips);
+  const rename = (id: string) => id.replace(/^(video:|audio:)(.+)$/, (_, prefix, ref) => prefix + (refs.get(ref) ?? ref));
+  const before = new Map(baseline.timing.map(item => {
+    const id = rename(item.id);
+    return [id, { ...item, id }];
+  }));
   const after = new Map(manifest.timing.map(item => [item.id, item]));
   let main = scene.tracks.find((track): track is VideoTrack => track.type === "video" && track.isMain);
   if (!main) {
@@ -100,13 +125,17 @@ export function mergeTimeline(
   }
   const selected = new Map<string, string>();
   for (const clip of manifest.clips) {
-    const ref = clip.referenceId;
+    const ref = clip.sourceNodeId ?? clip.referenceId;
     if (clip.waiting) {
       const held = main.elements.find(item => item.id === "video:" + ref);
       if (held) video.elements.push(held);
       continue;
     }
-    const source = sources.find(item => item.assetId === clip.assetId);
+    const source = sources.find(item => item.assetId === clip.assetId && item.versionId === clip.versionId);
+    if (source?.type === "audio") {
+      selected.set(ref, mediaFor(media, source).id);
+      continue;
+    }
     if (source?.type !== "video") continue;
     const item = video.elements.find(element => element.referenceId === ref);
     if (!item) continue;
@@ -118,7 +147,20 @@ export function mergeTimeline(
   }
   for (const { tracks } of project.scenes) for (const track of tracks) {
     identifyPieces([...track.elements].sort((a, b) => a.startTime - b.startTime));
+    if (track.type === "video" && refs.size) for (const transition of track.transitions ?? []) {
+      transition.fromElementId = rename(transition.fromElementId);
+      transition.toElementId = rename(transition.toElementId);
+    }
     for (const element of track.elements) {
+      if (!element.referenceId && element.id.startsWith("bgm:") && "mediaId" in element) {
+        const song = media.find(item => item.id === element.mediaId);
+        const prior = baseline.clips.find(clip => clip.assetId === song?.assetId);
+        element.referenceId = prior?.sourceNodeId ?? prior?.referenceId;
+      }
+      if (element.referenceId && refs.has(element.referenceId)) {
+        element.referenceId = refs.get(element.referenceId);
+        element.id = rename(element.id);
+      }
       const mediaId = element.referenceId && selected.get(element.referenceId);
       if (mediaId && "mediaId" in element) element.mediaId = mediaId;
     }

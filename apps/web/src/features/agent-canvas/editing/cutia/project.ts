@@ -6,7 +6,7 @@ import { canvasNodeDisplayName } from "../../canvas/canvasNodeDisplayName.ts";
 import { normalizeEditingNodeContentV2 } from "../../model/normalizers.ts";
 import { buildEditingInputs } from "../editingModel.ts";
 import { buildPlayableEditingSequence } from "../editingPlayableSequence.ts";
-import { mergeTimeline } from "./mergeTimeline.ts";
+import { mediaFor, mergeTimeline } from "./mergeTimeline.ts";
 
 export type CutiaProject = TProject;
 export interface CutiaMedia {
@@ -30,7 +30,7 @@ export type AssemblyTiming = Pick<TimelineElement, "id" | "startTime" | "duratio
 
 export interface CutiaManifest {
   revision: number;
-  clips: { referenceId: string; assetId: string; versionId?: string; waiting?: true }[];
+  clips: { referenceId: string; sourceNodeId?: string; assetId: string; versionId?: string; waiting?: true }[];
   timing?: AssemblyTiming[];
 }
 
@@ -57,7 +57,9 @@ interface CutiaMediaOptions {
 }
 
 export function cutiaMediaFromAsset(asset: ProjectAssetSummaryV2, options: CutiaMediaOptions = {}): CutiaMedia {
-  const node = options.nodes?.find(candidate => candidate.node_id === asset.source_node_id)
+  const node = options.nodes?.find(candidate => candidate.output_asset_id === asset.asset_id
+    && asset.version_id && candidate.output_asset_version_id === asset.version_id)
+    ?? options.nodes?.find(candidate => candidate.node_id === asset.source_node_id)
     ?? options.nodes?.find(candidate => candidate.output_asset_id === asset.asset_id);
   return {
     id: options.id ?? asset.asset_id, assetId: asset.asset_id, versionId: asset.version_id ?? undefined,
@@ -70,10 +72,22 @@ export function cutiaMediaFromAsset(asset: ProjectAssetSummaryV2, options: Cutia
   };
 }
 
+export function availableCutiaMedia(workflow: AgentCanvasWorkflowV2, current: CutiaMedia[], nodeName: CutiaMediaOptions["nodeName"]) {
+  const media = [...current];
+  for (const asset of workflow.assets) {
+    if (asset.status === "ready") mediaFor(media, cutiaMediaFromAsset(asset, { nodes: workflow.nodes, nodeName }));
+  }
+  return media.slice(current.length);
+}
+
 // The server returns a saved project with sorted fields, so their order must not count as a change.
 function sortFields(_name: string, value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1));
+}
+
+export function savedCutKey(node: CanvasNodeV2) {
+  return JSON.stringify(node.parameters[CUTIA_PROJECT_KEY], sortFields);
 }
 
 export function snapshotKey(snapshot: CutiaSnapshot): string {
@@ -119,7 +133,8 @@ export function savedCutiaState(node: CanvasNodeV2): CutiaSavedState | null {
   const manifest = state.snapshot?.manifest;
   if (!isCutiaSnapshot(state.snapshot) || (manifest !== undefined && (
     !Number.isSafeInteger(manifest?.revision) || !Array.isArray(manifest.clips)
-    || !manifest.clips.every(clip => typeof clip?.referenceId === "string" && typeof clip.assetId === "string")
+    || !manifest.clips.every(clip => typeof clip?.referenceId === "string" && typeof clip.assetId === "string"
+      && (clip.sourceNodeId === undefined || typeof clip.sourceNodeId === "string"))
     || (manifest.timing !== undefined && (!Array.isArray(manifest.timing)
       || !manifest.timing.every(item => typeof item?.id === "string"
         && [item.startTime, item.duration, item.trimStart, item.trimEnd].every(n => Number.isFinite(n) && n >= 0))))
@@ -137,10 +152,18 @@ export function initialCutiaSnapshot(
   if (!saved || (state.automatic === true && node.structured_content?.manifest)) {
     return automaticCutiaSnapshot(workflow, node, nodeName);
   }
+  // A file can also have been placed by hand, independently of its connected shot.
+  const personal = new Set<string>();
+  for (const scene of saved.project.scenes) for (const track of scene.tracks) for (const item of track.elements) {
+    if ("mediaId" in item && !item.referenceId && !item.id.startsWith("bgm:")) personal.add(item.mediaId);
+  }
   const restored = {
     ...saved,
     media: saved.media.map(media => {
-      const asset = workflow.assets.find(candidate => candidate.asset_id === media.assetId);
+      const connected = !personal.has(media.id) && saved.manifest?.clips.some(clip =>
+        clip.assetId === media.assetId && (!clip.versionId || clip.versionId === media.versionId));
+      const asset = workflow.assets.find(candidate => candidate.asset_id === media.assetId && candidate.version_id === media.versionId)
+        ?? ((!media.versionId || connected) && workflow.assets.find(candidate => candidate.asset_id === media.assetId));
       return asset ? cutiaMediaFromAsset(asset, { ...mediaOptions, id: media.id }) : media;
     }),
   };
@@ -165,8 +188,14 @@ function buildSnapshot(
   const sequence = buildPlayableEditingSequence(inputs.videos, content.manifest.timeline_duration_seconds);
   const bgm = inputs.bgm?.entry.enabled && inputs.bgm.asset?.status === "ready" && inputs.bgm.asset.media_url
     ? inputs.bgm : null;
-  const sourceIds = new Set([...inputs.videos.map((input) => input.asset?.asset_id), inputs.bgm?.asset?.asset_id]);
-  const media = workflow.assets.filter((asset) => sourceIds.has(asset.asset_id) && asset.status === "ready" && asset.media_url).map((asset) => cutiaMediaFromAsset(asset, mediaOptions));
+  const sources = new Set([...inputs.videos.map(input => input.asset), inputs.bgm?.asset]);
+  const media: CutiaMedia[] = [];
+  const mediaIds = new Map<ProjectAssetSummaryV2, string>();
+  for (const asset of workflow.assets) {
+    if (sources.has(asset) && asset.status === "ready" && asset.media_url) {
+      mediaIds.set(asset, mediaFor(media, cutiaMediaFromAsset(asset, mediaOptions)).id);
+    }
+  }
   const first = sequence.videos[0]?.asset;
   const resolution = content.manifest.output.resolution?.match(/^(\d+)x(\d+)$/);
   const ratio = content.manifest.output.aspect_ratio?.split(":").map(Number);
@@ -181,21 +210,23 @@ function buildSnapshot(
     const input = sequence.videos.find((candidate) => candidate.referenceId === segment.referenceId);
     if (!input?.asset) return;
     const asset = input.asset;
+    // A redrawn connection gets a new ID. The shot and its split pieces keep theirs.
+    const referenceId = input.node?.node_id ?? input.referenceId;
     const duration = segment.sourceEnd - segment.sourceStart;
     const separateAudio = input.entry.preserve_native_audio && input.entry.volume !== 1;
     const scale = input.entry.fit_mode === "fill" && asset.width && asset.height
       ? Math.max(width / asset.width, height / asset.height) / Math.min(width / asset.width, height / asset.height) : 1;
     const element: VideoElement = {
-      id: `video:${input.referenceId}`, referenceId: input.referenceId, type: "video", name: input.node?.title || asset.display_name,
-      mediaId: asset.asset_id, startTime: segment.timelineStart, duration,
+      id: `video:${referenceId}`, referenceId, type: "video", name: input.node?.title || asset.display_name,
+      mediaId: mediaIds.get(asset)!, startTime: segment.timelineStart, duration,
       trimStart: segment.sourceStart, trimEnd: Math.max(0, (asset.duration_seconds || segment.sourceEnd) - segment.sourceEnd),
       muted: !input.entry.preserve_native_audio || separateAudio,
       transform: { scale, position: { x: 0, y: 0 }, rotate: 0 }, opacity: 1,
     };
     videoTrack.elements.push(element);
     if (separateAudio) nativeAudio.push({
-      id: `audio:${input.referenceId}`, referenceId: input.referenceId, type: "audio", sourceType: "upload", name: element.name,
-      mediaId: asset.asset_id, startTime: element.startTime, duration, trimStart: element.trimStart,
+      id: `audio:${referenceId}`, referenceId, type: "audio", sourceType: "upload", name: element.name,
+      mediaId: element.mediaId, startTime: element.startTime, duration, trimStart: element.trimStart,
       trimEnd: element.trimEnd, volume: input.entry.volume,
     });
   });
@@ -209,7 +240,8 @@ function buildSnapshot(
     while (time < sequence.duration && sourceEnd > sourceStart && elements.length < 1000) {
       const duration = Math.min(sourceEnd - sourceStart, sequence.duration - time);
       elements.push({ id: `bgm:${elements.length}`, name: bgm.asset.display_name, type: "audio", sourceType: "upload",
-        mediaId: bgm.asset.asset_id, startTime: time, duration, trimStart: sourceStart,
+        referenceId: bgm.node?.node_id ?? bgm.referenceId, mediaId: mediaIds.get(bgm.asset)!,
+        startTime: time, duration, trimStart: sourceStart,
         trimEnd: Math.max(0, sourceDuration - sourceStart - duration), volume: bgm.entry.volume });
       time += duration;
       if (bgm.entry.trim_end_seconds !== null) break;
@@ -225,7 +257,7 @@ function buildSnapshot(
   const manifest: Required<CutiaManifest> = {
     revision: content.manifest.manifest_revision,
     clips: [...sequence.videos, bgm]
-      .flatMap(input => input?.asset ? [{ referenceId: input.referenceId,
+      .flatMap(input => input?.asset ? [{ referenceId: input.referenceId, sourceNodeId: input.node?.node_id,
         assetId: input.asset.asset_id, versionId: input.asset.version_id ?? undefined }] : []),
     timing: tracks.flatMap(track => track.elements.map(item => ({
       id: item.id, startTime: item.startTime, duration: item.duration, trimStart: item.trimStart, trimEnd: item.trimEnd,
@@ -241,9 +273,10 @@ function buildSnapshot(
       const prior = restored.manifest?.clips.find(clip => clip.referenceId === referenceId);
       if (!prior) continue;
       manifest.clips.push({ ...prior, waiting: true });
+      const id = prior.sourceNodeId ?? referenceId;
       manifest.timing.push(...(restored.manifest?.timing ?? []).filter(item =>
         referenceId === inputs.bgm?.referenceId ? item.id.startsWith("bgm:")
-          : item.id === `video:${referenceId}` || item.id === `audio:${referenceId}`).map(item => ({ ...item })));
+          : item.id === `video:${id}` || item.id === `audio:${id}`).map(item => ({ ...item })));
     }
     return mergeTimeline(restored, manifest, tracks, media);
   }

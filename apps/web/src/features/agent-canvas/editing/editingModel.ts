@@ -42,6 +42,7 @@ function resolveEntry<TEntry extends EditingVideoEntryV2 | EditingBgmEntryV2>(
   const asset = assetId
     ? workflow.assets.find((candidate) => (
         candidate.asset_id === assetId && candidate.media_type === mediaType
+        && (!node?.output_asset_version_id || candidate.version_id === node.output_asset_version_id)
       )) ?? null
     : null;
   return {

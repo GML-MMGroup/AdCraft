@@ -15,7 +15,7 @@ class SavedEditorExport:
     asset_id: str
     snapshot_digest: str
     has_unexported_changes: bool
-    video_version_ids: tuple[str, ...]
+    video_inputs: tuple[tuple[str, str], ...]
     local_composition: bool
 
     @property
@@ -146,11 +146,15 @@ def saved_editor_export(
             item for item in rendered["scenes"] if item["id"] == rendered["currentSceneId"]
         )
         videos, local = _scene_media(scene, media)
-        video_version_ids = tuple(
-            item["versionId"]
+        video_inputs = tuple(
+            (item["assetId"], item["versionId"])
             for item in rendered["media"]
-            if item["id"] in videos and isinstance(item.get("versionId"), str)
+            if item["id"] in videos
+            and isinstance(item.get("assetId"), str)
+            and isinstance(item.get("versionId"), str)
         )
+        if len(video_inputs) != len(videos):
+            video_inputs = ()
         current = {
             "scenes": [{"id": item["id"], "tracks": item["tracks"]} for item in project["scenes"]],
             "currentSceneId": project["currentSceneId"],
@@ -162,7 +166,7 @@ def saved_editor_export(
         digest = sha256(
             json.dumps(rendered, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
         ).hexdigest()
-        return SavedEditorExport(asset_id, digest, current != rendered, video_version_ids, local)
+        return SavedEditorExport(asset_id, digest, current != rendered, video_inputs, local)
     except (
         KeyError,
         TypeError,

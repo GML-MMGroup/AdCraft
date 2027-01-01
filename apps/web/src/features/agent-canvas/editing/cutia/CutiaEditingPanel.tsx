@@ -10,8 +10,9 @@ import { canvasNodeDisplayName } from "../../canvas/canvasNodeDisplayName.ts";
 import { useCodexCanvas } from "../../codex/context.ts";
 import { AGENT_CANVAS_NODE_LABELS } from "../../model/nodeDefaults.ts";
 import { ExecutionDialog } from "../../settings/ExecutionDialog.tsx";
-import { CUTIA_PROJECT_KEY, automaticCutiaSnapshot, cutiaMediaFromAsset, initialCutiaSnapshot, legacyMigrationNotes, isCutiaSnapshot, savedCutiaState, savedSnapshotKey, snapshotKey, type CutiaSavedState, type CutiaSnapshot } from "./project.ts";
+import { CUTIA_PROJECT_KEY, automaticCutiaSnapshot, availableCutiaMedia, cutiaMediaFromAsset, initialCutiaSnapshot, legacyMigrationNotes, isCutiaSnapshot, savedCutKey, savedCutiaState, savedSnapshotKey, snapshotKey, type CutiaSavedState, type CutiaSnapshot } from "./project.ts";
 import { CUTIA_CHANNEL, isCutiaMessage } from "./protocol.ts";
+import { oldReferences } from "./mergeTimeline.ts";
 import { CutiaSaveQueue } from "./saveQueue.ts";
 import "./cutia-editor.css";
 
@@ -19,7 +20,9 @@ export interface AgentCanvasEditingPanelProps {
   workflow: AgentCanvasWorkflowV2;
   node: CanvasNodeV2;
   omittedNodeIds?: string[];
-  patchNode: (nodeId: string, patch: CanvasNodePatchRequestV2, options?: { coalesce?: boolean; optimistic?: boolean }) => Promise<void>;
+  patchNode: (nodeId: string, patch: CanvasNodePatchRequestV2, options?: {
+    expectedNodeRevision: number; onSaved: (node: CanvasNodeV2) => void; conflictHandling: "caller";
+  }) => Promise<void>;
   onClose: () => void;
   onRevisionConflict?: () => Promise<unknown> | unknown;
   onAddRenderedAssetToCanvas?: (asset: ProjectAssetSummaryV2) => Promise<void> | void;
@@ -28,13 +31,81 @@ export interface AgentCanvasEditingPanelProps {
 
 export function CutiaEditingPanel(props: AgentCanvasEditingPanelProps) {
   const [attempt, setAttempt] = useState(0);
-  const [reset, setReset] = useState<CutiaSavedState>();
+  const [reset, setReset] = useState<CanvasNodeV2>();
   // A new iframe also creates a fresh Cutia singleton, undo history and media cache.
-  return <CutiaSession key={`${props.workflow.workflow_id}:${props.node.node_id}:${attempt}`} {...props} reset={reset}
+  return <OpenCutia key={`${props.workflow.workflow_id}:${props.node.node_id}:${attempt}`} {...props}
+    node={reset && reset.node_id === props.node.node_id && reset.revision >= props.node.revision ? reset : props.node}
     onRetryLoading={state => { setReset(state); setAttempt(value => value + 1); }} />;
 }
 
-function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSavedState; onRetryLoading: (state?: CutiaSavedState) => void }) {
+type SessionProps = AgentCanvasEditingPanelProps & { onRetryLoading: (node?: CanvasNodeV2) => void };
+
+function missingTakes(workflow: AgentCanvasWorkflowV2) {
+  return workflow.nodes.filter(node => node.output_asset_id && node.output_asset_version_id
+    && ["image", "video", "audio"].includes(node.node_type)
+    && !workflow.assets.some(asset => asset.asset_id === node.output_asset_id
+      && asset.version_id === node.output_asset_version_id && asset.media_url));
+}
+
+async function loadTakes(workflowId: string, signal: AbortSignal) {
+  const { value: workflow } = await agentCanvasApi.agentCanvasWorkflowWithEtag(workflowId, { signal });
+  const assets = [...workflow.assets];
+  // The workflow lists the newest file. A copy may still select an earlier take.
+  for (const node of missingTakes(workflow)) {
+    const index = assets.findIndex(asset => asset.version_id === node.output_asset_version_id);
+    const asset = workflow.assets.find(asset => asset.asset_id === node.output_asset_id);
+    if (!asset || assets[index]?.media_url) continue;
+    // A take that cannot be loaded stays missing. It must not keep the person out of the whole cut.
+    const list = await agentCanvasApi.getNodeVersions(workflowId, node.node_id, signal).catch(() => null);
+    const take = list?.versions.find(version => version.asset_id === node.output_asset_id && version.version_id === node.output_asset_version_id);
+    if (!take?.media || !take.content_url) continue;
+    const { width, height, mime_type, duration_seconds } = take.media;
+    assets[index < 0 ? assets.length : index] = { ...asset, version_id: take.version_id, source_node_id: node.node_id,
+      media_url: take.content_url, preview_url: take.preview_url, width, height, mime_type, duration_seconds };
+  }
+  return { ...workflow, assets };
+}
+
+function OpenCutia(props: SessionProps) {
+  const t = useEditingText();
+  // Wait only at startup. Later canvas events must not replace an open editing session.
+  const [opening] = useState(() => missingTakes(props.workflow).length > 0);
+  const [loaded, setLoaded] = useState<AgentCanvasWorkflowV2>();
+  const [failed, setFailed] = useState(false);
+  const workflowId = props.workflow.workflow_id;
+  useEffect(() => {
+    if (!opening) return;
+    const controller = new AbortController();
+    void loadTakes(workflowId, controller.signal).then(value => {
+      if (!controller.signal.aborted) setLoaded(value);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [opening, workflowId]);
+  if (opening && !loaded) return <ExecutionDialog title={t("Editing studio")} onDismiss={props.onClose}>
+    <p>{t(failed ? "The editor could not load. Reopen it to retry." : "Loading media")}</p>
+    {failed && <button type="button" onClick={() => props.onRetryLoading()}>{t("Retry loading")}</button>}
+  </ExecutionDialog>;
+  const node = loaded?.nodes.find(node => node.node_id === props.node.node_id);
+  const sources = new Set(loaded?.bindings.flatMap(({ target_node_id, source }) =>
+    target_node_id === props.node.node_id && source.kind === "node_output" ? [source.source_node_id] : []));
+  const missing = loaded ? missingTakes(loaded).map(node => node.node_id).filter(id => sources.has(id)) : [];
+  return <CutiaSession {...props} workflow={loaded ?? props.workflow} omittedNodeIds={[...props.omittedNodeIds ?? [], ...missing]}
+    node={node && node.revision > props.node.revision ? node : props.node} />;
+}
+
+function losesFootage(saved: CutiaSnapshot, next: CutiaSnapshot, refs: Map<string, string>) {
+  const pictures = (cut: CutiaSnapshot) => {
+    const scene = cut.project.scenes.find(scene => scene.isMain) ?? cut.project.scenes[0];
+    return scene.tracks.find(track => track.type === "video" && track.isMain)?.elements ?? [];
+  };
+  const lengths = new Map(pictures(next).map(item => [item.id, item.duration]));
+  return pictures(saved).some(item => {
+    const ref = item.id.startsWith("video:") && refs.get(item.id.slice(6));
+    return item.type === "video" && (lengths.get(ref ? "video:" + ref : item.id) ?? 0) + 1e-6 < item.duration;
+  });
+}
+
+function CutiaSession(props: SessionProps) {
   const t = useEditingText();
   const { isCodex } = useCodexCanvas();
   const translate = useTranslation();
@@ -49,18 +120,20 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
   const [initial] = useState(() => {
     try {
       const added: string[] = [];
-      const saved = props.reset ?? savedCutiaState(props.node);
-      const snapshot = props.reset?.snapshot ?? initialCutiaSnapshot(props.workflow, props.node, nodeName);
+      const saved = savedCutiaState(props.node);
+      const snapshot = initialCutiaSnapshot(props.workflow, props.node, nodeName);
       const automatic = !saved || saved.automatic === true;
       const fresh = automatic ? snapshot : props.node.structured_content?.manifest
         ? automaticCutiaSnapshot(props.workflow, props.node, nodeName) : null;
       const baseline = saved?.snapshot.manifest?.timing ? saved.snapshot : snapshot;
       const prior = baseline.manifest;
+      const refs = oldReferences(prior?.clips ?? [], snapshot.manifest?.clips ?? []);
       if (prior && prior !== snapshot.manifest) {
+        const known = new Set(prior.clips.map(c => c.sourceNodeId ?? refs.get(c.referenceId) ?? c.referenceId));
         for (const track of snapshot.project.scenes.find(scene => scene.isMain)?.tracks ?? []) {
           if (track.type === "video" && track.isMain) {
             for (const piece of track.elements) {
-              if (piece.id === "video:" + piece.referenceId && !prior.clips.some(c => c.referenceId === piece.referenceId)) added.push(piece.name);
+              if (piece.referenceId && piece.id === "video:" + piece.referenceId && !known.has(piece.referenceId)) added.push(piece.name);
             }
           } else if (track.id === "bgm") {
             const first = track.elements[0];
@@ -75,7 +148,8 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
         && rendered?.snapshotKey === snapshotKey(saved.snapshot)) {
         rendered = { ...rendered, snapshotKey: snapshotKey(snapshot) };
       }
-      return { snapshot, baseline, rendered, automatic, autoKey: fresh && snapshotKey(fresh),
+      return { snapshot, baseline: automatic ? baseline : snapshot, rendered, automatic, autoKey: fresh && snapshotKey(fresh),
+        shortened: !automatic && losesFootage(baseline, snapshot, refs),
         added, notes: legacyMigrationNotes(props.workflow, props.node), error: null };
     } catch (error) {
       return { snapshot: null, baseline: null, added: [], notes: [], error: error instanceof Error ? error.message : "Unable to open the editing project." };
@@ -99,6 +173,7 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
   const snapshot = useRef(initial.snapshot);
   const [automatic, setAutomatic] = useState(!!initial.automatic);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmShorter, setConfirmShorter] = useState(initial.shortened);
   const currentAutomatic = useRef(automatic);
   const savedState = useRef<CutiaSavedState | null>(initial.snapshot
     ? { snapshot: initial.snapshot, automatic, export: initial.rendered } : null);
@@ -107,17 +182,43 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
   const busyRef = useRef(false); busyRef.current = busy || importingMedia;
   const pendingUploads = useRef(0);
   const mounted = useRef(true);
+  const base = useRef(props.node);
+  const [conflict, setConflict] = useState<CanvasNodeV2>();
+  const changed = t("This cut was changed elsewhere.");
+  const checkCut = useCallback((node: CanvasNodeV2, expected = base.current) => {
+    if (node.revision <= base.current.revision) return;
+    if (savedCutKey(node) !== savedCutKey(expected)) {
+      setConflict(node);
+      throw new Error(changed);
+    }
+    base.current = node;
+  }, [changed]);
+
+  const saveCut = useCallback(async (state: CutiaSavedState) => {
+    for (let attempt = 0; ; attempt++) {
+      checkCut(callbacks.current.node);
+      const node = base.current;
+      const parameters = { ...node.parameters, [CUTIA_PROJECT_KEY]: state };
+      try {
+        await callbacks.current.patchNode(node.node_id, { parameters }, {
+          expectedNodeRevision: node.revision, conflictHandling: "caller",
+          // The reply rereads the workflow. A second writer may already have saved.
+          onSaved: saved => checkCut(saved, { ...node, parameters }),
+        });
+        savedState.current = state;
+        return { ...base.current, parameters };
+      } catch (failure) {
+        if (!isV2ApiError(failure) || failure.status !== 412) throw failure;
+        // A rename or a new take can advance the revision without changing the cut.
+        checkCut(await agentCanvasApi.agentCanvasNode(node.workflow_id, node.node_id));
+        if (attempt) throw failure;
+      }
+    }
+  }, [checkCut]);
+
   const queue = useRef<CutiaSaveQueue | null>(null);
   if (!queue.current && initial.baseline) queue.current = new CutiaSaveQueue(initial.baseline, async (next, isAutomatic) => {
-    const { node, patchNode, onRevisionConflict } = callbacks.current;
-    const state = { ...savedState.current, snapshot: next, automatic: isAutomatic };
-    try {
-      await patchNode(node.node_id, { parameters: { ...node.parameters, [CUTIA_PROJECT_KEY]: state } }, { coalesce: true, optimistic: false });
-      savedState.current = state;
-    } catch (failure) {
-      if (isV2ApiError(failure) && failure.status === 409) void onRevisionConflict?.();
-      throw failure;
-    }
+    await saveCut({ ...savedState.current, snapshot: next, automatic: isAutomatic });
   }, (state, failure) => {
     if (!mounted.current) return;
     setSaving(state === "saving");
@@ -147,6 +248,8 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
     setUploadingExport(true);
     await queue.current?.flush();
     if (!pending.asset) {
+      checkCut(await agentCanvasApi.agentCanvasNode(props.workflow.workflow_id, props.node.node_id));
+      if (!mounted.current) return;
       const form = new FormData(); form.append("file", pending.file);
       form.append("metadata", JSON.stringify({ media_type: "video", title: pending.file.name, metadata: { editing_node_id: props.node.node_id, editor: "cutia" } }));
       pending.asset = (await agentCanvasApi.uploadAgentCanvasAsset(props.workflow.workflow_id, form, pending.operationKey)).asset;
@@ -154,13 +257,12 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
     if (!mounted.current) return;
     const state: CutiaSavedState = { snapshot: snapshot.current, automatic: currentAutomatic.current,
       export: { assetId: pending.asset.asset_id, filename: pending.file.name, snapshotKey: pending.key } };
-    await callbacks.current.patchNode(props.node.node_id, { parameters: { ...callbacks.current.node.parameters, [CUTIA_PROJECT_KEY]: state } }, { optimistic: false });
+    await saveCut(state);
     if (!mounted.current) return;
-    savedState.current = state;
     setExportAsset(pending.asset); setExportStale(pending.key !== snapshotKey(snapshot.current)); setBusy(false); setUploadingExport(false); setProgress(1);
     pendingExport.current = null;
     void Promise.resolve(callbacks.current.onAssetsChanged?.()).catch(() => undefined);
-  }, [props.node.node_id, props.workflow.workflow_id]);
+  }, [props.node.node_id, props.workflow.workflow_id, checkCut, saveCut]);
 
   useEffect(() => {
     mounted.current = true;
@@ -193,7 +295,7 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
   }, []);
 
   useEffect(() => {
-    if (!initial.snapshot) return;
+    if (!initial.snapshot || confirmShorter) return;
     let timer: ReturnType<typeof setTimeout>;
     const resetLoadingTimeout = () => {
       clearTimeout(timer);
@@ -258,7 +360,7 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
     };
     window.addEventListener("message", listener);
     return () => { clearTimeout(timer); window.removeEventListener("message", listener); };
-  }, [initial, locale, props.node.node_id, props.workflow.workflow_id, session, post, saveRenderedFile, nodeName]);
+  }, [initial, confirmShorter, locale, props.node.node_id, props.workflow.workflow_id, session, post, saveRenderedFile, nodeName]);
 
   async function restoreAutomatic() {
     if (busy || closing || !isCodex) return;
@@ -267,13 +369,12 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
     post("lock", { busy: true });
     try {
       await queue.current?.flush();
-      const { node, workflow, patchNode } = callbacks.current;
+      const { node, workflow } = callbacks.current;
       const state = { automatic: true, snapshot: automaticCutiaSnapshot(workflow, node, nodeName),
         export: savedState.current?.export };
-      await patchNode(node.node_id, { parameters: { ...node.parameters, [CUTIA_PROJECT_KEY]: state } }, { optimistic: false });
-      if (mounted.current) props.onRetryLoading(state);
+      const saved = await saveCut(state);
+      if (mounted.current) props.onRetryLoading(saved);
     } catch (failure) {
-      if (isV2ApiError(failure) && failure.status === 409) void props.onRevisionConflict?.();
       setClosing(false);
       post("lock", { busy: false });
       setError(failure instanceof Error ? failure.message : t("Could not restore the automatic timeline."));
@@ -294,17 +395,15 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
     } catch (failure) { setError(failure instanceof Error ? failure.message : "Download failed."); }
   }
 
-  const availableMedia = props.workflow.assets
-    .filter(asset => asset.status === "ready" && !snapshot.current?.media.some(media => media.assetId === asset.asset_id))
-    .map(asset => cutiaMediaFromAsset(asset, { nodes: props.workflow.nodes, nodeName }));
+  const availableMedia = availableCutiaMedia(props.workflow, snapshot.current?.media ?? [], nodeName);
   return <section className="cutia-editor-panel" role="dialog" aria-modal="true" aria-label={t("Editing studio")} ref={panel} tabIndex={-1}>
     <header className="cutia-editor-header">
       <div className="cutia-editor-title"><strong>{props.node.title || t("Editing studio")}</strong><span role="status">{error ? t("Action needed") : saving ? t("Saving changes") : loaded ? t("Saved") : loadingMedia || t("Loading editor")}</span></div>
       <div className="cutia-editor-actions">
         {availableMedia.length ? <select aria-label={t("Add project media")} value="" disabled={!loaded || busy || importingMedia || closing} onChange={event => {
-          const media = availableMedia.find(media => media.assetId === event.currentTarget.value);
+          const media = availableMedia.find(media => media.id === event.currentTarget.value);
           if (media) { setImportingMedia(true); post("import-media", { media }); }
-        }}><option value="">{t(importingMedia ? "Loading media" : "Add project media")}</option>{availableMedia.map(media => <option key={media.assetId} value={media.assetId}>{media.name}</option>)}</select> : null}
+        }}><option value="">{t(importingMedia ? "Loading media" : "Add project media")}</option>{availableMedia.map(media => <option key={media.id} value={media.id}>{media.name}</option>)}</select> : null}
         {exportStale ? <span>{t("Changes not exported")}</span> : null}
         {isCodex && !automatic && initial.autoKey && <button type="button" disabled={!loaded || busy || closing || importingMedia || !!error}
           onClick={() => setConfirmReset(true)}>{t("Use the automatic timeline")}</button>}
@@ -317,6 +416,13 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
         <button type="button" className="cutia-close-button" aria-label={t("Close editor")} disabled={busy || closing || importingMedia} onClick={() => { if (!loaded) { props.onClose(); return; } setClosing(true); post("close"); }}>×</button>
       </div>
     </header>
+    {confirmShorter && <ExecutionDialog title={t("Use the shorter cut?")} onDismiss={props.onClose}>
+      <p>{t("Some parts of your saved cut no longer fit. Editing or exporting this shorter cut will replace your saved cut without those parts.")}</p>
+      <footer>
+        <button type="button" onClick={props.onClose}>{t("Close without saving")}</button>
+        <button type="button" onClick={() => setConfirmShorter(false)}>{t("Use the shorter cut")}</button>
+      </footer>
+    </ExecutionDialog>}
     {confirmReset && isCodex && <ExecutionDialog title={t("Use the automatic timeline?")} onDismiss={() => setConfirmReset(false)}>
       <p>{t("This replaces your manual edits with the current assembly. Your previous export is kept.")}</p>
       <footer>
@@ -330,14 +436,28 @@ function CutiaSession(props: AgentCanvasEditingPanelProps & { reset?: CutiaSaved
         : `Added ${initial.added.join(", ")} to the timeline.`}
     </p>}
     {props.omittedNodeIds?.length ? <p className="cutia-editor-notice">{t("Some source videos are not ready and have not been added to this timeline.")}</p> : null}
-    {error ? <div className="cutia-editor-error" role="alert"><span>{error}</span>{loaded ? <><button type="button" disabled={busy} onClick={async () => {
+    {error ? <div className="cutia-editor-error" role="alert"><span>{t(error)}</span>{loaded ? <>
+    {conflict && <button type="button" disabled={busy || closing} onClick={async () => {
+      setClosing(true);
+      // The newer cut is already here, so it opens even if the canvas cannot be refreshed.
+      try { await props.onRevisionConflict?.(); } catch { /* The page reports it. */ }
+      if (mounted.current) props.onRetryLoading(conflict);
+    }}>{t("Load newer cut")}</button>}
+    <button type="button" disabled={busy || closing} onClick={async () => {
       setError(null);
       try {
+        if (conflict) {
+          base.current = conflict;
+          setConflict(undefined);
+          if (!queue.current?.dirty && !pendingExport.current && snapshot.current) {
+            await saveCut({ ...savedState.current, snapshot: snapshot.current, automatic: currentAutomatic.current });
+          }
+        }
         await queue.current?.retry();
         if (pendingExport.current) { setBusy(true); post("lock", { busy: true }); await saveRenderedFile(); }
       } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
       finally { setBusy(false); setUploadingExport(false); post("lock", { busy: false }); }
-    }}>{t(pendingExport.current ? "Retry upload" : queue.current?.dirty ? "Retry saving" : "Dismiss")}</button><button type="button" onClick={props.onClose}>{t("Close without saving")}</button></> : initial.snapshot ? <button type="button" onClick={() => props.onRetryLoading()}>{t("Retry loading")}</button> : null}</div> : null}
-    {initial.snapshot ? <iframe ref={iframe} title={t("Editing studio")} className="cutia-editor-frame" src={`${import.meta.env.BASE_URL}cutia-editor.html#${encodeURIComponent(session)}`} allow="fullscreen; autoplay; clipboard-read; clipboard-write" /> : null}
+    }}>{t(conflict ? "Keep this cut" : pendingExport.current ? "Retry upload" : queue.current?.dirty ? "Retry saving" : "Dismiss")}</button><button type="button" onClick={props.onClose}>{t("Close without saving")}</button></> : initial.snapshot ? <button type="button" onClick={() => props.onRetryLoading()}>{t("Retry loading")}</button> : null}</div> : null}
+    {initial.snapshot && !confirmShorter ? <iframe ref={iframe} title={t("Editing studio")} className="cutia-editor-frame" src={`${import.meta.env.BASE_URL}cutia-editor.html#${encodeURIComponent(session)}`} allow="fullscreen; autoplay; clipboard-read; clipboard-write" /> : null}
   </section>;
 }

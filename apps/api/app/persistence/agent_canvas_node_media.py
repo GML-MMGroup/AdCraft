@@ -64,32 +64,38 @@ def has_preview_video(connection: Connection, version_ids: tuple[str, ...]) -> b
 
 
 def mark_browser_preview(connection: Connection, node: CanvasNodeV2) -> None:
-    """The browser uploads the bytes before it saves the rendered timeline."""
+    """Only the uploading editor can prove the render contains real footage."""
     saved = saved_editor_export(node, allow_copy=True)
-    if not saved or not (saved.local_composition or saved.video_version_ids):
+    if not saved or not (saved.local_composition or saved.video_inputs):
         return
-    inputs = connection.scalars(
-        select(Version.version_id).where(
-            Version.source_workflow_id == node.workflow_id,
-            Version.version_id.in_(saved.video_version_ids),
-        )
-    ).all()
-    if saved.local_composition or (inputs and has_preview_video(connection, tuple(inputs))):
-        connection.execute(
-            update(Version)
-            .where(
-                Version.asset_id == saved.asset_id,
+    target = update(Version).where(
+        Version.asset_id == saved.asset_id,
+        Version.source_workflow_id == node.workflow_id,
+        Version.version_no == 1,
+        Version.mime_type.startswith("video/"),
+        func.json_extract(Version.metadata_json, "$.source_type") == "upload",
+    )
+    metadata = func.json_remove(Version.metadata_json, "$.cutia_pending_editor")
+    versions = tuple(version for _, version in saved.video_inputs)
+    if saved.local_composition or has_preview_video(connection, versions):
+        # Keep the restriction on older exports and on every copy already made.
+        metadata = func.json_set(metadata, "$.codex_preview_only", func.json("true"))
+    else:
+        inputs = connection.execute(
+            select(Version.asset_id, Version.version_id).where(
                 Version.source_workflow_id == node.workflow_id,
-                Version.version_no == 1,
+                Version.version_id.in_(versions),
+                Version.status == "ready",
                 Version.mime_type.startswith("video/"),
-                func.json_extract(Version.metadata_json, "$.source_type") == "upload",
-            )
-            .values(
-                metadata_json=func.json_set(
-                    Version.metadata_json, "$.codex_preview_only", func.json("true")
-                )
             )
         )
+        if set(inputs.tuples()) != set(saved.video_inputs):
+            return
+        target = target.where(
+            func.json_extract(Version.metadata_json, "$.cutia_pending_editor") == node.node_id
+        )
+        metadata = func.json_remove(metadata, "$.codex_preview_only")
+    connection.execute(target.values(metadata_json=metadata))
 
 
 def library_media(connection: Connection, source: RowMapping, title: str) -> dict:

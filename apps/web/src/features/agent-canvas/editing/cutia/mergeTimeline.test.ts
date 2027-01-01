@@ -40,6 +40,52 @@ function timing(snapshot: CutiaSnapshot, trackId = "main-video") {
 }
 
 describe("reconciles the saved browser edit with assembly", () => {
+  it.each(["old save", "new take", "edit while disconnected"])("keeps a split on its shot after a redraw with a shared file (%s)", mode => {
+    const { workflow, node, manifest, save } = assemble();
+    const bind = (shot: string, binding_id: string) => {
+      workflow.bindings.push({ binding_id, target_node_id: node.node_id,
+        source: { kind: "node_output", source_node_id: shot } } as typeof workflow.bindings[number]);
+      return { binding_id, trim_end_seconds: 2, volume: 0.5 };
+    };
+    for (const id of ["source", "copy"]) workflow.nodes.push({ ...node, node_id: id, node_type: "video", output_asset_id: "a" });
+    const copy = bind("copy", "second");
+    manifest.video_entries = [bind("source", "old"), copy];
+    manifest.timeline_duration_seconds = 4;
+    const saved = save();
+    const main = saved.project.scenes[0].tracks[0];
+    if (main.type !== "video") throw new Error("Missing video");
+    const left = main.elements[0];
+    main.elements.splice(1, 0, { ...left, id: "right", startTime: 1, trimStart: 1, duration: 1, opacity: 0.47 });
+    Object.assign(left, { duration: 1, trimEnd: 3 });
+    if (mode === "old save") {
+      workflow.assets.find(asset => asset.asset_id === "a")!.version_id = "now-pinned";
+      saved.manifest!.clips = saved.manifest!.clips.map(({ referenceId, assetId }) => ({ referenceId, assetId }));
+      for (const item of [...saved.manifest!.timing!, ...saved.project.scenes[0].tracks.flatMap(track => track.elements)]) {
+        item.id = item.id.replace(":source", ":old").replace(":copy", ":second");
+        if ("referenceId" in item) item.referenceId = item.referenceId === "source" ? "old" : "second";
+      }
+    }
+    workflow.bindings.pop();
+    if (mode === "edit while disconnected") {
+      manifest.video_entries = [copy];
+      manifest.manifest_revision++;
+      save().project.settings.fps = 25;
+    }
+    if (mode === "new take") workflow.nodes[1].output_asset_id = "b";
+    manifest.video_entries = [bind("source", "new"), copy];
+    manifest.manifest_revision++;
+    const next = save();
+    const source = mode === "new take" ? "b" : "a";
+    expect(next.project.scenes[0].tracks[0].elements).toMatchObject([
+      { mediaId: source, startTime: 0, duration: 1 },
+      { mediaId: source, startTime: 1, duration: 1, opacity: 0.47 },
+      { mediaId: "a", startTime: 2, duration: 2 },
+    ]);
+    expect(next.manifest!.clips[0].referenceId).toBe("new");
+    expect(timing(next, "native-audio")?.map(row => row[1])).toEqual([0, 2]);
+    expect(save()).toEqual(next);
+  });
+
   it("keeps C next to A after deleting B, inserting C and redoing A or C repeatedly", () => {
     const { cut, save, workflow } = assemble();
     const original = save();

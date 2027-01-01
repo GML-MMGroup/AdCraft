@@ -955,7 +955,7 @@ export const v2Api = {
     workflowId: string,
     nodeId: string,
     request: CanvasNodePatchRequestV2,
-    options: { expectedNodeRevision?: number } = {},
+    options: { expectedNodeRevision?: number; conflictHandling?: "caller" } = {},
   ): Promise<V2EtaggedResponse<CanvasMutationResponseV2>> {
     const headers = new Headers();
     if (options.expectedNodeRevision !== undefined) headers.set("If-Match-Node", String(options.expectedNodeRevision));
@@ -963,6 +963,7 @@ export const v2Api = {
       `/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}`,
       { method: "PATCH", headers, body: JSON.stringify(request) },
       normalizeCanvasMutationResponseV2,
+      { conflictHandling: options.conflictHandling },
     );
   },
 

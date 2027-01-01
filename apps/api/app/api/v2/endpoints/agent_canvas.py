@@ -3134,6 +3134,9 @@ async def upload_asset(
     try:
         parsed = ProjectAssetUploadMetadataV2.model_validate_json(metadata)
         runtime.projects.get_workflow(workflow_id)
+        editor = parsed.metadata.get("editing_node_id")
+        if parsed.media_type != "video" or parsed.metadata.get("editor") != "cutia":
+            editor = None
         asset = runtime.assets.upload_bytes(
             workflow_id,
             filename=file.filename or "upload",
@@ -3143,6 +3146,7 @@ async def upload_asset(
             media_type=parsed.media_type,
             idempotency_key=idempotency_key,
             source_semantic_role=parsed.semantic_role,
+            cutia_editor_id=editor if isinstance(editor, str) else None,
         )
         pending_handoff_id = None
         if parsed.semantic_role == "product_main":

@@ -162,9 +162,12 @@ def test_copied_and_damaged_cuts_do_not_disappear_or_break_the_film_check(canvas
     assert not _blocked(_save(canvas, editor, state))["export_is_current"]
 
 
-@pytest.mark.parametrize("video_seconds,preview", [(0, True), (0.4, True), (1, False)])
+@pytest.mark.parametrize(
+    "video_seconds,copy_early,preview",
+    [(0, False, True), (0.4, False, True), (1, False, False), (0, True, True), (1, True, True)],
+)
 def test_browser_stills_and_overlays_through_a_library_copy(
-    canvas, tmp_path, video_seconds, preview
+    canvas, tmp_path, video_seconds, copy_early, preview
 ):
     source, editor = _cut(canvas, make(tmp_path / "source.mp4", seconds=1))
     upload = _upload(canvas, editor, make(tmp_path / "render.mp4", seconds=1, variant=1))
@@ -186,15 +189,27 @@ def test_browser_stills_and_overlays_through_a_library_copy(
         }
     )
     state["export"]["snapshotKey"] = _key(snap)
-    # Returning to automatic keeps the render and its original evidence.
-    _save(
-        canvas,
-        editor,
-        {**_saved(canvas, editor, source, upload), "export": state["export"], "automatic": True},
-    )
+    automatic = {
+        **_saved(canvas, editor, source, upload),
+        "export": state["export"],
+        "automatic": True,
+    }
     other = Canvas(canvas.client, canvas.settings)
     try:
+        if copy_early:
+            revision = _get(canvas, f"/nodes/{editor}")["revision"]
+            _save(canvas, editor, {"snapshot": state["snapshot"]})
+            response = canvas.client.patch(
+                f"{canvas.url}/nodes/{editor}",
+                headers={"If-Match-Node": str(revision)},
+                json={"parameters": {"cutia_editor_v1": state}},
+            )
+            assert response.status_code == 412
+        else:
+            _save(canvas, editor, automatic)
         node = _create(other, "video", "Copy", source_asset_id=upload)
+        if copy_early:
+            _save(canvas, editor, state)
         film = item("film", "film", "clip1")
         target = _ids(_plan(other, dict(clip(1, 1), use_node_id=node), film))["film"]
         check = ok(other.client.post(other.url + "/film/assemble", json={}))["film"]

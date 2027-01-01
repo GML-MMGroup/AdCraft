@@ -3,6 +3,76 @@ import { editingFixture } from "./fixtures.test-support.ts";
 import { CUTIA_PROJECT_KEY, initialCutiaSnapshot, isCutiaSnapshot, legacyMigrationNotes, snapshotKey } from "./project.ts";
 
 describe("Cutia project migration", () => {
+  it("keeps a pinned copy separate from a later take of the same file on both tracks", () => {
+    const { workflow, node } = editingFixture();
+    const manifest = node.structured_content.manifest as { video_entries: unknown[]; bgm: unknown };
+    const owner = { ...node, node_type: "video" as const, node_id: "owner", output_asset_id: "video-1", output_asset_version_id: "red" };
+    workflow.nodes.push(owner, { ...owner, node_id: "copy" });
+    manifest.bgm = null;
+    manifest.video_entries = ["owner", "copy"].map(id => {
+      workflow.bindings.push({ binding_id: id, target_node_id: node.node_id,
+        source: { kind: "node_output", source_node_id: id } } as typeof workflow.bindings[number]);
+      return { binding_id: id, volume: 0.4 };
+    });
+    workflow.assets[0].version_id = "red";
+    const saved = initialCutiaSnapshot(workflow, node);
+    owner.output_asset_version_id = "green";
+    workflow.assets.unshift({ ...workflow.assets[0], version_id: "green", duration_seconds: 4 });
+    for (const automatic of [true, false]) {
+      node.parameters[CUTIA_PROJECT_KEY] = { snapshot: saved, automatic };
+      const cut = initialCutiaSnapshot(workflow, node);
+      expect(cut.manifest?.clips.map(c => c.versionId)).toEqual(["green", "red"]);
+      for (const track of cut.project.scenes[0].tracks) {
+        expect(track.elements.map(el => "mediaId" in el && cut.media.find(m => m.id === el.mediaId)?.url))
+          .toEqual(["/api/v2/assets/video-1/content?v=green", "/api/v2/assets/video-1/content?v=red"]);
+        expect(track.elements.map(el => el.duration)).toEqual([4, 6]);
+      }
+      node.parameters[CUTIA_PROJECT_KEY] = { snapshot: cut };
+      expect(snapshotKey(initialCutiaSnapshot(workflow, node))).toBe(snapshotKey(cut));
+    }
+  });
+
+  it("keeps a personal use of a pinned file when the connected shot is redone", () => {
+    const { workflow, node } = editingFixture();
+    workflow.assets[0].version_id = "old";
+    const saved = initialCutiaSnapshot(workflow, node);
+    const main = saved.project.scenes[0].tracks[0];
+    if (main.type !== "video") throw new Error("Expected video");
+    main.elements.push({ ...main.elements[0], id: "personal", referenceId: undefined, startTime: 3 });
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot: saved };
+    workflow.assets[0].version_id = "new";
+    const cut = initialCutiaSnapshot(workflow, node);
+    expect(cut.project.scenes[0].tracks[0].elements.map(piece =>
+      "mediaId" in piece && cut.media.find(m => m.id === piece.mediaId)?.versionId)).toEqual(["new", "old"]);
+  });
+
+  it.each(["bgm-1", "new-file"])("uses the selected music take after trimming a loop by hand (%s)", assetId => {
+    const { workflow, node } = editingFixture();
+    const music = { ...node, node_id: "song", node_type: "audio" as const,
+      output_asset_id: "bgm-1", output_asset_version_id: "original" };
+    workflow.nodes.push(music);
+    workflow.bindings.push({ binding_id: "link", target_node_id: node.node_id,
+      source: { kind: "node_output", source_node_id: "song" } } as typeof workflow.bindings[number]);
+    (node.structured_content.manifest as { bgm: unknown }).bgm = { binding_id: "link" };
+    workflow.assets[1].version_id = "original";
+    const saved = initialCutiaSnapshot(workflow, node);
+    Object.assign(saved.project.scenes[0].tracks[1].elements[0], { duration: 1, trimEnd: 1, volume: 0.2 });
+    if (assetId === "bgm-1") {
+      // Earlier saves identified the soundtrack only in the manifest.
+      for (const loop of saved.project.scenes[0].tracks[1].elements) delete loop.referenceId;
+      for (const clip of saved.manifest!.clips) delete clip.sourceNodeId;
+    }
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot: saved };
+    workflow.assets.push({ ...workflow.assets[1], asset_id: assetId, version_id: "copy" });
+    music.output_asset_id = assetId;
+    music.output_asset_version_id = "copy";
+    const cut = initialCutiaSnapshot(workflow, node);
+    const loops = cut.project.scenes[0].tracks[1].elements;
+    expect(loops[0]).toMatchObject({ duration: 1, trimEnd: 1, volume: 0.2 });
+    expect(loops.map(loop => "mediaId" in loop && cut.media.find(m => m.id === loop.mediaId)?.versionId))
+      .toEqual(["copy", "copy", "copy"]);
+  });
+
   it("preserves source trims and BGM volume while translating to native Cutia durations", () => {
     const { snapshot } = editingFixture();
     expect(snapshot.project.scenes[0].tracks[0].elements[0]).toMatchObject({ mediaId: "video-1", startTime: 0, duration: 3, trimStart: 2, trimEnd: 1 });

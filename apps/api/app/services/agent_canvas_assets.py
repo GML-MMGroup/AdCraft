@@ -118,6 +118,7 @@ class AgentCanvasAssetService:
         media_type: str,
         idempotency_key: str,
         source_semantic_role: str | None = None,
+        cutia_editor_id: str | None = None,
     ) -> ProjectAssetSummaryV2:
         _validate_upload(media_type, mime_type, content, idempotency_key)
         asset_id = _stable_identifier("asset", workflow_id, idempotency_key)
@@ -148,6 +149,12 @@ class AgentCanvasAssetService:
             if not probe.error and probe.duration_seconds and probe.duration_seconds > 0:
                 duration = probe.duration_seconds
         storage_key = self._storage.content_storage_key(checksum, extension)
+        # The library can copy a render before the editor saves its timeline.
+        pending = (
+            {"codex_preview_only": True, "cutia_pending_editor": cutia_editor_id}
+            if cutia_editor_id
+            else {}
+        )
         version = self._publish_asset_version(
             AssetRecordCreate(
                 asset_id=asset_id,
@@ -169,6 +176,7 @@ class AgentCanvasAssetService:
                     "original_filename": Path(filename).name,
                     "source_type": "upload",
                     "source_semantic_role": source_semantic_role,
+                    **pending,
                 },
             ),
             staging=staging,
