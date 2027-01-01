@@ -298,8 +298,12 @@ def test_recovery_never_follows_a_redirected_job_directory(tmp_path):
     assert not list(external.iterdir())
 
 
-@pytest.mark.parametrize("purge_first", [False, True])
-def test_last_cancel_releases_a_shared_publication(canvas, tmp_path, monkeypatch, purge_first):
+@pytest.mark.parametrize(
+    "first, purge_first", [("cancelled", False), ("cancelled", True), ("completed", True)]
+)
+def test_last_cancel_releases_a_shared_publication(
+    canvas, tmp_path, monkeypatch, first, purge_first
+):
     video = make(tmp_path / "clip.mp4", seconds=1.2)
     _, editor = _cut(canvas, video)
     runtime = canvas.runtime
@@ -328,13 +332,14 @@ def test_last_cancel_releases_a_shared_publication(canvas, tmp_path, monkeypatch
                         prepared.storage_key
                     )
                 )
-                repository.request_cancel(job, now=now)
+                if first == "cancelled":
+                    repository.request_cancel(job, now=now)
             return commit(command)
 
         monkeypatch.setattr(commits, "commit", share_then_cancel)
         runtime.editing_exports.resume(job)
         (path,) = objects
-        assert path.is_file() and repository.get(job).status == "cancelled"
+        assert path.is_file() and repository.get(job).status == first
         assert not ExportFiles(
             canvas.settings.media_data_dir, canvas.workflow_id, job
         ).render.exists()

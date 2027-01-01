@@ -8,17 +8,20 @@ from pathlib import Path
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.database import V2Database
 from app.persistence.project_deletion_repository import storage_key_is_referenced
+from app.services.agent_canvas_export_files import leave_to_exporters
 
 
 def remove_unreferenced_object(database: V2Database, storage_key: str, path: Path) -> bool:
     """Keep the deletion check and unlink serialized with new publication references."""
     with database.engine.connect() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-        if storage_key_is_referenced(connection, storage_key):
-            return False
-        path.unlink(missing_ok=True)
+        referenced = storage_key_is_referenced(connection, storage_key)
+        if referenced:
+            leave_to_exporters(connection, storage_key, path)
+        else:
+            path.unlink(missing_ok=True)
         connection.commit()
-        return True
+        return not referenced
 
 
 class AgentCanvasOrphanObjectCleanup:

@@ -54,6 +54,28 @@ def _identity(path: Path) -> str | None:
     return f"{entry.st_dev}:{entry.st_ino}"
 
 
+def leave_to_exporters(conn: Connection, key: str, path: Path) -> None:
+    """Exporters that still need a published file inherit the proof that it may be removed."""
+    try:
+        identity = _identity(path)
+    except OSError:
+        return
+    if identity:
+        conn.execute(
+            update(Export)
+            .where(Export.pending_storage_key == key)
+            .values(
+                work_files_json=func.json_set(
+                    func.coalesce(Export.work_files_json, "{}"),
+                    "$.digest",
+                    Path(key).stem,
+                    "$.shared_publication",
+                    identity,
+                )
+            )
+        )
+
+
 class ExportFiles:
     def __init__(self, root: Path, workflow_id: str, export_id: str):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", workflow_id) or not re.fullmatch(
@@ -140,21 +162,7 @@ class ExportFiles:
                 ):
                     target.unlink()
                 else:
-                    # The first project can be deleted before the other exporters finish.
-                    # Pass on proof of the published file, keeping each private copy separate.
-                    conn.execute(
-                        update(Export)
-                        .where(Export.pending_storage_key == key)
-                        .values(
-                            work_files_json=func.json_set(
-                                func.coalesce(Export.work_files_json, "{}"),
-                                "$.digest",
-                                digest,
-                                "$.shared_publication",
-                                identity,
-                            )
-                        )
-                    )
+                    leave_to_exporters(conn, key, target)
         if not retry:
             conn.execute(
                 update(Export)
