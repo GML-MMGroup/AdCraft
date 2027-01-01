@@ -454,6 +454,73 @@ describe("reconciles the saved browser edit with assembly", () => {
     expect(snapshotKey(save())).toBe(exported);
   });
 
+  it.each([false, true])("keeps the length of an empty end when a take gets shorter (music=%s)", music => {
+    const { save, manifest } = assemble();
+    if (!music) manifest.bgm = null;
+    manifest.timeline_duration_seconds = 6;
+    Object.assign(save().project.scenes[0].tracks[0].elements[1], { opacity: 0.7 });
+    const [first, second] = manifest.video_entries;
+    const film = () => {
+      manifest.manifest_revision++;
+      const next = save();
+      const { duration } = next.project.metadata;
+      if (music) expect(timing(next, "bgm").map(([, start, length]) => [start, length])).toEqual([[0, duration]]);
+      return [...timing(next).map(([, start]) => start), duration];
+    };
+    second.trim_end_seconds = 1;
+    expect(film()).toEqual([0, 3, 5]);
+    first.trim_end_seconds = 1;
+    expect(film()).toEqual([0, 1, 3]);
+    // The plan closes its holes and keeps the same empty end.
+    const exported = snapshotKey(save());
+    second.timeline_start_seconds = 1;
+    manifest.timeline_duration_seconds = 3;
+    expect(film()).toEqual([0, 1, 3]);
+    expect(snapshotKey(save())).toBe(exported);
+    manifest.timeline_duration_seconds = 5;
+    expect(film()).toEqual([0, 1, 5]);
+    manifest.timeline_duration_seconds = 2.5;
+    expect(film()).toEqual([0, 1, 2.5]);
+    manifest.timeline_duration_seconds = 2;
+    expect(film()).toEqual([0, 1, 2]);
+  });
+
+  it("follows a plan that was closed up and then made longer before the cut was opened again", () => {
+    const { save, cut, manifest } = assemble();
+    manifest.bgm = null;
+    manifest.timeline_duration_seconds = 6;
+    Object.assign(save().project.scenes[0].tracks[0].elements[1], { opacity: 0.7 });
+    cut(["a", 1], ["b", 2]);
+    manifest.timeline_duration_seconds = 5;
+    expect(timing(save(), "timeline-duration")).toEqual([["timeline-tail", 3, 2, 0, 0]]);
+  });
+
+  it("moves an empty end that was made longer by hand with the last picture", () => {
+    const { save, cut, manifest } = assemble();
+    manifest.bgm = null;
+    manifest.timeline_duration_seconds = 6;
+    const tail = save().project.scenes[0].tracks.find(track => track.id === "timeline-duration")!;
+    tail.elements[0].duration = 2.5;
+    manifest.video_entries[1].trim_end_seconds = 1;
+    manifest.manifest_revision++;
+    expect(timing(save(), "timeline-duration")).toEqual([["timeline-tail", 4, 2.5, 0, 0]]);
+    cut(["a", 4], ["b", 3]);
+    expect(timing(save(), "timeline-duration")).toEqual([["timeline-tail", 7, 2.5, 0, 0]]);
+  });
+
+  it("leaves an empty end that was removed by hand out until the plan gets longer", () => {
+    const { save, cut, manifest } = assemble();
+    manifest.bgm = null;
+    manifest.timeline_duration_seconds = 6;
+    save().project.scenes[0].tracks.splice(2, 1);
+    cut(["a", 3], ["b", 1]);
+    manifest.timeline_duration_seconds = 6;
+    expect(save().project.metadata.duration).toBe(4);
+    manifest.timeline_duration_seconds = 7;
+    manifest.manifest_revision++;
+    expect(save().project.metadata.duration).toBe(5);
+  });
+
   it("keeps a pre-manifest edit intact when adopting the new baseline", () => {
     const { save, cut } = assemble();
     const first = save();

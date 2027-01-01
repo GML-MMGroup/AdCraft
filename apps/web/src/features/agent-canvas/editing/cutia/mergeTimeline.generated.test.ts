@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { editingFixture } from "./fixtures.test-support.ts";
-import { CUTIA_PROJECT_KEY, initialCutiaSnapshot, type CutiaSnapshot } from "./project.ts";
+import { CUTIA_PROJECT_KEY, initialCutiaSnapshot, snapshotKey, type CutiaSnapshot } from "./project.ts";
 
 function main(snapshot: CutiaSnapshot) {
   const track = snapshot.project.scenes[0].tracks.find(track => track.type === "video" && track.isMain);
@@ -170,4 +170,66 @@ it.each(Array.from({ length: 384 }, (_, i) => i))("preserves sequence and timing
     expect(item.duration).toBe(expected?.duration);
   }
   verify(resized, replaced);
+});
+
+// A plan keeps its slots and its length when a take changes. The cut shows nothing of what that leaves empty.
+it.each(Array.from({ length: 240 }, (_, i) => i))("follows takes and the planned length for generated cut %i", index => {
+  const pick = randomIndex(7321 + index * 977);
+  const lengths = [5.041667, 3.3, 1.1, 2.2, 0.7, 4.6];
+  const { workflow, node } = editingFixture();
+  const manifest = node.structured_content.manifest as {
+    video_entries: unknown[]; bgm: unknown; timeline_duration_seconds: number; manifest_revision: number;
+  };
+  workflow.assets[1].duration_seconds = 100;
+  const music = pick(2);
+  if (!music) manifest.bgm = null;
+  const shots = Array.from({ length: 1 + pick(4) }, (_, i) => ({ id: String(i), start: 0, length: lengths[pick(6)] }));
+  workflow.assets.push(...shots.map(({ id }) => ({ ...workflow.assets[0], asset_id: id, display_name: id })));
+  const last = shots.at(-1)!;
+  const closeUp = () => shots.reduce((start, shot) => (shot.start = start) + shot.length, 0);
+  let empty = [0, 0.4, 1.3][pick(3)];
+  let extent = closeUp() + empty;
+  function open() {
+    manifest.video_entries = shots.map(({ id, start, length }) =>
+      ({ asset_id: id, timeline_start_seconds: start, trim_end_seconds: length, volume: 0.6 }));
+    manifest.timeline_duration_seconds = extent;
+    manifest.manifest_revision++;
+    const snapshot = initialCutiaSnapshot(workflow, node);
+    node.parameters[CUTIA_PROJECT_KEY] = { snapshot: JSON.parse(JSON.stringify(snapshot)) };
+    return snapshot;
+  }
+  main(open());
+  const saved = node.parameters[CUTIA_PROJECT_KEY] as { snapshot: CutiaSnapshot };
+  Object.assign(main(saved.snapshot)[pick(shots.length)], { opacity: 0.6 });
+  let exported = "";
+  for (let step = 0; step < 7; step++) {
+    const change = pick(4);
+    if (change === 0) {
+      const at = pick(shots.length);
+      shots[at].length = Math.min(lengths[pick(6)], (shots[at + 1]?.start ?? extent) - shots[at].start);
+      empty = Math.min(empty, extent - last.start - last.length);
+    } else if (change === 1) {
+      extent += 0.9;
+      empty += 0.9;
+    } else if (change === 2) {
+      const room = Math.min([0, 0.3][pick(2)], extent - last.start - last.length);
+      extent = last.start + last.length + room;
+      empty = Math.min(empty, room);
+    } else extent = closeUp() + empty;
+    const cut = open();
+    let end = 0;
+    for (const [i, clip] of main(cut).entries()) {
+      expect(clip.id).toBe("video:" + shots[i].id);
+      expect(clip.startTime).toBeCloseTo(end, 6);
+      expect(clip.duration).toBeCloseTo(shots[i].length, 6);
+      end += clip.duration;
+    }
+    expect(main(cut).length).toBe(shots.length);
+    expect(cut.project.metadata.duration).toBeCloseTo(end + empty, 6);
+    const sound = cut.project.scenes[0].tracks.find(track => track.id === "bgm");
+    if (music) expect(sound!.elements.at(-1)!.duration).toBeCloseTo(end + empty, 6);
+    // The film on the page stays the exported one when the plan only closes its holes.
+    if (change === 3 && exported) expect(snapshotKey(cut)).toBe(exported);
+    exported = snapshotKey(cut);
+  }
 });

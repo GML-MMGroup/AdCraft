@@ -81,7 +81,9 @@ export function availableCutiaMedia(workflow: AgentCanvasWorkflowV2, current: Cu
 }
 
 // The server returns a saved project with sorted fields, so their order must not count as a change.
+// Neither must the last digits of added fractions of a second.
 function sortFields(_name: string, value: unknown) {
+  if (typeof value === "number") return Math.round(value * 1e6) / 1e6;
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1));
 }

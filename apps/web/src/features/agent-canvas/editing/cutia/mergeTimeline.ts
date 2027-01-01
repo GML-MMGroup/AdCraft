@@ -71,8 +71,13 @@ function endOf(items: AssemblyTiming[]) {
   return Math.max(0, ...items.map(item => item.startTime + item.duration));
 }
 
+// What a plan leaves empty after its last picture.
+function emptyEnd(timing: AssemblyTiming[]) {
+  return endOf(timing) - endOf(timing.filter(item => item.id.startsWith("video:")));
+}
+
 function fitMusic<T extends AssemblyTiming>(items: T[], end: number) {
-  return items.filter(item => item.startTime < end).map(item => {
+  return items.filter(item => item.startTime < end - 0.001).map(item => {
     const duration = Math.min(item.duration, end - item.startTime);
     return { ...item, duration, trimEnd: item.trimEnd + (item.duration - duration) };
   });
@@ -177,13 +182,16 @@ export function mergeTimeline(
   const previousMusic = baseline.timing.filter(item => item.id.startsWith("bgm:"));
   const loops = bgm?.elements ?? [];
   const previousEnd = endOf(old);
-  // The plan also keeps its length when a take gets shorter. A cut without an empty end
-  // gets one only from a plan that became longer.
-  const emptyEnd = endOf([...loops, ...spacer?.elements ?? []]) > previousEnd + 0.001
-    || endOf(manifest.timing) > endOf(baseline.timing) + 0.001;
-  const resized = !emptyEnd || end !== endOf(video.elements);
+  // A plan keeps its length when a take gets shorter. The cut keeps the length of its empty end
+  // instead. Only a plan that moved its end adds to it.
+  const empty = Math.max(0, endOf([...loops, ...spacer?.elements ?? []]) - previousEnd);
+  const [former, plannedEmpty] = [emptyEnd(baseline.timing), emptyEnd(manifest.timing)];
+  const sameEnd = Math.abs(endOf(manifest.timing) - endOf(baseline.timing)) < 0.001;
+  const added = sameEnd ? 0 : Math.max(0, plannedEmpty - former);
+  const stretched = (spacer?.elements[0]?.duration ?? 0) > (before.get("timeline-tail")?.duration ?? 0) + 0.001;
+  const length = end + (stretched ? empty : Math.min(plannedEmpty, Math.min(empty, former) + added));
   const loopGaps = gaps(loops);
-  const automaticMusic = [previousMusic, fitMusic(previousMusic, previousEnd)].some(sequence => {
+  const automaticMusic = [previousMusic, fitMusic(previousMusic, previousEnd + empty)].some(sequence => {
     const plannedGaps = gaps(sequence);
     return loops.length === sequence.length && loops.every((item, i) => item.id === sequence[i].id && sameTrim(item, sequence[i])
       && loopGaps.get(item.id)?.gap === plannedGaps.get(item.id)?.gap);
@@ -195,7 +203,7 @@ export function mergeTimeline(
     if (source) {
       const mediaId = mediaFor(media, source).id;
       const track = bgm ?? music;
-      track.elements = fitMusic(music.elements, resized ? end : Infinity).map((item, i) => ({
+      track.elements = fitMusic(music.elements, length).map((item, i) => ({
         ...loops[i], ...item, mediaId, volume: loops[i]?.volume ?? loops.at(-1)?.volume ?? item.volume,
       }));
       if (!bgm) scene.tracks.push(track);
@@ -203,11 +211,13 @@ export function mergeTimeline(
   } else if (automaticMusic && bgm && !manifest.timing.some(item => item.id.startsWith("bgm:"))) {
     scene.tracks = scene.tracks.filter(track => track !== bgm);
   }
-  const tail = !resized && planned.find(track => track.id === "timeline-duration");
-  if (spacer?.elements[0] && sameTrim(spacer.elements[0], before.get("timeline-tail"))) {
-    scene.tracks = scene.tracks.filter(track => track !== spacer);
-    if (tail) scene.tracks.push(tail);
-  } else if (tail && !spacer && !before.has("timeline-tail")) scene.tracks.push(tail);
+  const startTime = Math.max(end, endOf(scene.tracks.find(track => track.id === "bgm")?.elements ?? []));
+  const tail = spacer ?? planned.find(track => track.id === "timeline-duration");
+  if (!tail?.elements[0] || length < startTime + 0.001) scene.tracks = scene.tracks.filter(track => track !== spacer);
+  else {
+    Object.assign(tail.elements[0], { startTime, duration: length - startTime });
+    if (!spacer) scene.tracks.push(tail);
+  }
   project.metadata.duration = Math.max(0, ...scene.tracks.map(track => endOf(track.elements)));
   return { ...saved, project, media, manifest };
 }

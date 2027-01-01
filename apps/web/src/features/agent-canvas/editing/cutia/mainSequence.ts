@@ -4,14 +4,17 @@ import type { AssemblyTiming } from "./project.ts";
 type Clip = VideoTrack["elements"][number];
 type Times = Map<string, AssemblyTiming>;
 
+// Sums of fractions of a second differ in their last digits.
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+
 export function sameTrim(a: AssemblyTiming, b?: AssemblyTiming) {
-  return !!b && a.trimStart === b.trimStart && a.trimEnd === b.trimEnd && a.duration === b.duration;
+  return !!b && near(a.trimStart, b.trimStart) && near(a.trimEnd, b.trimEnd) && near(a.duration, b.duration);
 }
 
 export function gaps(items: AssemblyTiming[]) {
   let end = 0;
   return new Map(items.map((item, i) => {
-    const gap = Math.max(0, item.startTime - end);
+    const gap = Math.max(0, Math.round((item.startTime - end) * 1e9) / 1e9);
     end = item.startTime + item.duration;
     return [item.id, { gap, previous: items[i - 1]?.id, index: i }];
   }));

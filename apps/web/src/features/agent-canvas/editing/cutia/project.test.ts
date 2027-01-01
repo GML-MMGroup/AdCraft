@@ -143,8 +143,11 @@ describe("Cutia project migration", () => {
     snapshot.project.settings.fps = 25;
     node.parameters[CUTIA_PROJECT_KEY] = { snapshot };
     workflow.assets.push({ ...workflow.assets[0], asset_id: "second", version_id: "s1" });
-    const manifest = node.structured_content.manifest as { video_entries: unknown[]; manifest_revision: number };
+    const manifest = node.structured_content.manifest as {
+      video_entries: unknown[]; manifest_revision: number; timeline_duration_seconds: number;
+    };
     manifest.manifest_revision++;
+    manifest.timeline_duration_seconds = planned + 2;
     manifest.video_entries.push({ asset_id: "second", timeline_start_seconds: planned, trim_end_seconds: 2, volume: 0.3 });
     const next = initialCutiaSnapshot(workflow, node);
     const tracks = next.project.scenes[0].tracks;
