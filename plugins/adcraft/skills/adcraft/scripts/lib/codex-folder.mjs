@@ -256,16 +256,17 @@ export async function prepare(work, id, agent, takeOver, ownFile = false) {
   const content = { ...directions, inputs: references, output, scope };
   const shot = task.shot_number ? " · Shot " + task.shot_number : "";
   const heading = "# " + sanitizeTitle(task.title, 118 - shot.length) + shot;
-  await publish(join(folder, "brief.md"), heading + "\n\n" + JSON.stringify(content, publicField, 2) + "\n");
+  const rules = record.own_file
+    ? "Do not generate, delegate, upload or call AdCraft. The main agent must review the exact file the user named."
+    : record.agent.role === "main" ? "Do not delegate. The main agent must carry out and review this assignment."
+      : instructions(task, folder, record.ability_tool, task.kind === "video" && record.local_editor);
+  // The main agent may shorten the prompt it passes on. Here the worker still finds every rule.
+  await publish(join(folder, "brief.md"), [heading, rules, JSON.stringify(content, publicField, 2)].join("\n\n") + "\n");
   await saveClaim(work, { ...record, verified: true });
   const files = await outputFiles(folder);
   return {
     task_id: id, node_id: task.node_id, shot_number: task.shot_number, input_version: record.input_version,
-    folder, out, files, replayed, output, agent: record.agent,
-    subagent_prompt: record.own_file
-      ? "Do not generate, delegate, upload or call AdCraft. The main agent must review the exact file the user named."
-      : record.agent.role === "main" ? "Do not delegate. The main agent must carry out and review this assignment."
-        : instructions(task, folder, record.ability_tool, task.kind === "video" && record.local_editor),
+    folder, out, files, replayed, output, agent: record.agent, subagent_prompt: rules,
   };
 }
 

@@ -216,13 +216,16 @@ test("wait immediately delegates work back to this session, including after clai
 
 test("the folder contains the pinned input, brief and out; a changed input is never delegated", async t => {
   const { call, mock, tasks } = await begin(t, [product, { ...product, item_key: "extra" }]);
-  const { folder } = await claim(call, tasks[0]);
+  const { folder, subagent_prompt } = await claim(call, tasks[0]);
   const names = await readdir(folder, { recursive: true });
   assert.ok(names.includes("brief.md") && names.includes("out"));
   const files = names.filter(name => name.endsWith(".png"));
   assert.equal(files.length, 1);
   assert.deepEqual(await readFile(join(folder, files[0])), media.image);
-  assert.match(await readFile(join(folder, "brief.md"), "utf8"), /三联截图/);
+  const brief = await readFile(join(folder, "brief.md"), "utf8");
+  assert.match(brief, /三联截图/);
+  // Main agents often pass on a shorter prompt. Its rules must not get lost that way.
+  assert.ok(brief.includes(subagent_prompt));
   mock.corruptInput = true;
   const invalid = await call("claim", { task_ids: [tasks[1].task_id], ...agent });
   assert.ok(!invalid.claims?.length);
