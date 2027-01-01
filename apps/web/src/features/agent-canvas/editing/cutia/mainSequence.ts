@@ -48,20 +48,20 @@ export function placeSequence(main: VideoTrack, planned: Clip[], before: Times, 
   const previous = gaps(saved);
   const baseline = gaps([...before.values()].filter(item => item.id.startsWith("video:")));
   const plan = gaps(planned);
-  const edited = saved.length !== baseline.size || saved.some((clip, i) => {
-    const prior = baseline.get(clip.id);
-    return prior?.index !== i || prior.gap !== previous.get(clip.id)?.gap || !sameTrim(clip, before.get(clip.id));
-  });
+  // A hole that closed by itself is no change by hand. Any other distance is.
+  const moved = (id: string) => {
+    const { gap } = previous.get(id)!;
+    return gap !== 0 && gap !== baseline.get(id)?.gap;
+  };
+  const edited = saved.length !== baseline.size || saved.some((clip, i) =>
+    baseline.get(clip.id)?.index !== i || moved(clip.id) || !sameTrim(clip, before.get(clip.id)));
   const counts = new Map<string, number>();
   for (const item of saved) counts.set(shot(item), (counts.get(shot(item)) ?? 0) + 1);
   const pieces = saved.filter((item, i) => {
     const id = shot(item);
     const prior = before.get(id);
-    if (!prior || after.has(id) || counts.get(id)! > 1 || item.id !== id || !unmodified(item, prior)) return true;
+    if (!prior || after.has(id) || counts.get(id)! > 1 || item.id !== id || moved(id) || !unmodified(item, prior)) return true;
     const rank = baseline.get(id)!;
-    // A hole that closed by itself is no change by hand. Any other distance is.
-    const { gap } = previous.get(item.id)!;
-    if (gap && gap !== rank.gap) return true;
     if (rank.previous === (i ? shot(saved[i - 1]) : undefined)) return false;
     return saved.some((other, j) => {
       const peer = baseline.get(shot(other));
@@ -127,7 +127,7 @@ export function placeSequence(main: VideoTrack, planned: Clip[], before: Times, 
     if (automatic && target && target.previous === (left && shot(left))) {
       // The plan leaves a shot in its slot when the one before it gets shorter or goes away.
       // Only a gap that the plan moved the shot for belongs to the cut.
-      gap = prior?.startTime === next?.startTime ? Math.min(target.gap, baseline.get(id)!.gap) : target.gap;
+      gap = prior?.startTime === next?.startTime ? Math.min(target.gap, baseline.get(id)!.gap, old!.gap) : target.gap;
     }
     placed.startTime = end + gap;
     end = placed.startTime + placed.duration;

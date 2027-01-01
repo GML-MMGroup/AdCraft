@@ -399,6 +399,25 @@ describe("reconciles the saved browser edit with assembly", () => {
     expect(snapshotKey(save())).toBe(exported);
   });
 
+  it("still follows the plan after a hole was closed", () => {
+    const { save, manifest } = assemble();
+    Object.assign(save().project.scenes[0].tracks[0].elements[1], { opacity: 0.62 });
+    const [first, second] = manifest.video_entries;
+    const starts = () => {
+      manifest.manifest_revision++;
+      return timing(save()).map(([, start]) => start);
+    };
+    first.trim_end_seconds = 2;
+    expect(starts()).toEqual([0, 2]);
+    // Another shorter take does not open it again. A new place in the plan does.
+    first.trim_end_seconds = 1;
+    expect(starts()).toEqual([0, 1]);
+    second.timeline_start_seconds = 2;
+    expect(starts()).toEqual([0, 2]);
+    first.trim_end_seconds = 0.5;
+    expect(starts()).toEqual([0, 1.5]);
+  });
+
   it("removes an untouched shot with the plan although the hole before it was closed", () => {
     const { save, cut, manifest } = assemble();
     save();
