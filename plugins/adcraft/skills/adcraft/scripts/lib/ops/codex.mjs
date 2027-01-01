@@ -420,9 +420,12 @@ export async function claim(ctx, { project_id, task_ids, take_over, own_file = f
     }
   }
   const zh = (await readReport(work))?.language === "zh";
+  const count = claims.length;
+  const delegate = role !== "main" && !own_file;
+  const summary = zh ? `已准备 ${count} 项任务。请先检查已有文件${delegate ? "，再把任务自带的提示词原样交给子代理" : ""}。`
+    : `${count} assignment${count === 1 ? "" : "s"} prepared. Check existing files first.${delegate ? " Give each worker its prompt unchanged." : ""}`;
   return {
-    summary: zh ? `已准备 ${claims.length} 项任务。请先检查已有文件。`
-      : `${claims.length} assignment${claims.length === 1 ? "" : "s"} prepared. Check existing files before delegating.`,
+    summary: count ? summary : zh ? "没有领取到任务。" : "No assignment was prepared.",
     data: {
       state: !problems.length ? "ready" : claims.length ? "partial" : "failed", project: work.project, claims, problems,
       nodes: claims.map(c => ({ id: c.node_id, shot_number: c.shot_number, status: "working" })),

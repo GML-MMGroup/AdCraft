@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import test from "node:test";
 
 import { checkedSession, createIdentity, endSessions, register } from "../../adcraft/skills/adcraft/scripts/lib/codex-session.mjs";
@@ -103,10 +103,12 @@ async function claim(call, task) {
   const response = await call("claim", { task_ids: [task.task_id], ...agent, role: task.kind });
   const [work] = success("claim", response).claims;
   assert.equal(work.task_id, task.task_id);
+  assert.match(response.summary, /^已准备 1 项任务。.*原样交给子代理。$/);
   assert.equal(work.output.media_type, task.kind);
   assert.match(work.subagent_prompt, /AdCraft/i);
   assert.match(work.subagent_prompt, /provider|服务商/i);
   assert.ok(work.subagent_prompt.includes(work.folder));
+  assert.match(work.subagent_prompt, /missing, stop and report/);
   return work;
 }
 
@@ -231,6 +233,25 @@ test("the folder contains the pinned input, brief and out; a changed input is ne
   assert.equal(repeated.ok, false);
   assert.equal((await call("submit", { ...bad, task_id: tasks[0].task_id })).ok, false);
   assert.equal(mock.submissions.length, 0);
+});
+
+test("a work folder has a short name that says which shot it is for", async t => {
+  // Models copy these paths by hand and mixed up two long hashes.
+  const { mock, call, tasks } = await begin(t, [product, { ...plan.items[2], inputs: [] }]);
+  const shot = tasks.find(task => task.shot_number);
+  const other = tasks.find(task => !task.shot_number);
+  const { folder } = await claim(call, shot);
+  const name = path => relative(join(mock.stateDir, "codex"), path).replaceAll("\\", "/");
+  assert.match(name(folder), /^[0-9a-f]{8}\/shot-1-image-[0-9a-f]{8}$/);
+  assert.match(name((await claim(call, other)).folder), /^[0-9a-f]{8}\/image-[0-9a-f]{8}$/);
+  // Nobody passes on work that the main agent does itself, or that nobody got.
+  const unknown = await call("claim", { task_ids: ["cxt_x", "cxt_y"], ...agent });
+  assert.equal(unknown.summary, "没有领取到任务。");
+  // A new number in the plan does not move work that has begun.
+  mock.tasks.find(task => task.task_id === shot.task_id).shot_number = 2;
+  assert.equal((await claim(call, shot)).folder, folder);
+  success("report", await call("report", { task_id: shot.task_id, stage: "release" }));
+  assert.equal((await claim(call, shot)).folder, folder);
 });
 
 test("a cancelled task with a refused file is never offered for resubmission", async t => {
