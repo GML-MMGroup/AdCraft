@@ -113,6 +113,26 @@ test("work the user cancelled is not offered again", async t => {
   }
 });
 
+// The input of this shot keeps an earlier result, so only the run of the shot itself says that it was cancelled.
+test("a shot the user cancelled before its turn is not offered again either", async t => {
+  const { mock, ok, finish, task } = await setup(t, [keyframe(1), clip(1)]);
+  await ok("run", { node_ids: ["node_key_1"] });
+  await finish("key_1");
+  await ok("run", { node_ids: ["node_key_1", "node_clip_1"] });
+  for (const { task_id } of [task("key_1"), task("clip_1")]) await ok("cancel", { task_id });
+  // On a real server the clip waits for the new keyframe and never gets a task.
+  mock.tasks = mock.tasks.filter(item => item.node_id !== "node_clip_1");
+  mock.early.set("node_clip_1", { execution_id: "exec_2", status: "cancelled", error: null });
+  for (const [tool, args] of [["tasks"], ["canvas"], ["takeover", report]]) {
+    const result = await ok(tool, args);
+    assert.deepEqual(steps(result).filter(([name]) => name === "adcraft_run"), [], tool);
+  }
+  const asked = await ok("takeover", { ...report, node_id: "node_clip_1" });
+  assert.match(asked.pending.question, /《Motion 1》.*已被取消.*要重新开始吗/);
+  assert.deepEqual(steps(asked), [["adcraft_run", { node_ids: ["node_clip_1"] }]]);
+  assert.match(asked.next[0].why, /用户同意后/);
+});
+
 for (const language of ["zh", "en"]) {
   test("only the user starts cancelled work again, also through a shot that needs it, in " + language, async t => {
     const { mock, ok, task } = await setup(t, [keyframe(1), clip(1), keyframe(2)], { language });

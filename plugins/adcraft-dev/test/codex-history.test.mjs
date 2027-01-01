@@ -110,6 +110,16 @@ for (const [view, args] of Object.entries(views)) {
 }
 
 for (const view of ["canvas", "wait"]) {
+  test(view + " does not call a redo ready that was cancelled before it had a task", async t => {
+    const { mock, call, attempt } = await setup(t);
+    attempt("succeeded");
+    mock.early.set(node_id, { execution_id: "exec_9", status: "cancelled", error: null });
+    const result = success(view, await call(view, views[view]));
+    assert.match(result.summary, /^第 3 镜重做已取消，仍显示第 1 版。/);
+    assert.equal(result.nodes[0].status, "cancelled");
+    assert.ok(!result.next?.some(step => step.tool === "adcraft_save"));
+  });
+
   test(view + " describes blocked, failed, cancelled and finished work in Chinese", async t => {
     const { call, attempt } = await setup(t);
     for (const [status, expected, reason] of [

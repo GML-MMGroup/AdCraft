@@ -4,7 +4,7 @@ import { assertAllowedOrigin } from "../http.mjs";
 import { previewFor } from "../media.mjs";
 import { resolveProject } from "./projects.mjs";
 
-const workflowPath = (project) => `/api/v2/workflows/${encodeURIComponent(project.workflow_id)}`;
+export const workflowPath = (project) => `/api/v2/workflows/${encodeURIComponent(project.workflow_id)}`;
 const legacy = new WeakSet();
 
 export function updateRequired() {

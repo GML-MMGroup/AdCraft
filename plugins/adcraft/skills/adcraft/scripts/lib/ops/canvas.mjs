@@ -197,7 +197,8 @@ export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = fa
         result.stage = task.stage;
       }
       // A run can also stop before it opens a task. An earlier task then does not explain the state.
-      const ended = task?.execution_id === node.latest_attempt?.execution_id ? task : null;
+      const attempt = node.latest_attempt;
+      const ended = task?.execution_id === attempt?.execution_id ? task : attempt;
       if (stopped(ended?.status) && !rewritten(node, state)) result.status = ended.status;
       if (result.status === "failed" || result.status === "blocked") {
         result.error = cleanMessage((ended?.error ?? attemptError(node, live))?.message) ||

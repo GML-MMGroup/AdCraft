@@ -10,10 +10,10 @@ import { checkedSession, register, sameModel, sessionIdFor, workerChoice } from 
 import {
   checkAgent, credit, currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, taskPath,
 } from "../codex-folder.mjs";
-import { restartQuestion } from "./canvas.mjs";
+import { restartQuestion, wasCancelled } from "./canvas.mjs";
 import { capability, guidance } from "./codex-work.mjs";
 import { returnResult } from "../codex-submit.mjs";
-import { changeNodeExecutor, changeProjectExecutor, projectState, updateRequired } from "./executor.mjs";
+import { changeNodeExecutor, changeProjectExecutor, projectState, updateRequired, workflowPath } from "./executor.mjs";
 import { projectForStatus, remember, resolveProject, showCanvas } from "./projects.mjs";
 
 async function open(ctx, projectId, { select = true } = {}) {
@@ -80,15 +80,20 @@ function planFilm(project, { language, target_seconds: length, materials }) {
 const checkFilm = (project, zh) => next(project, "adcraft_film",
   zh ? "检查镜头是否齐全、声音是否完整、时长是否符合计划。" : "Check shot coverage, sound and length.");
 
+// A node can be cancelled before it has a task. Only the canvas knows that.
+async function cancelledNodes({ api, project, signal }) {
+  const { data } = await api.get(workflowPath(project), { signal });
+  return new Set(data.nodes.filter(wasCancelled).map(node => node.node_id));
+}
+
 // What the conversation can do by itself once no task is open. Nothing if every remaining node has stopped.
-function nextProjectStep(project, brief, tasks, abilities) {
+function nextProjectStep(project, brief, tasks, abilities, cancelled) {
   const zh = brief.language === "zh";
   if (!brief.plan.exists) return planFilm(project, brief);
-  const last = new Map(tasks.map(task => [task.node_id, task]));
   const unfinished = brief.nodes.filter(node => !node.has_result && node.node_type !== "editing");
   // Nothing that depends on a stopped node can start. The loop visits ids it adds itself.
-  const stopped = new Set(unfinished.filter(({ node_id, status }) => status === "failed" ||
-    last.get(node_id)?.status === "cancelled").map(node => node.node_id));
+  const stopped = new Set(unfinished.filter(({ node_id, status }) => status === "failed" || cancelled.has(node_id))
+    .map(node => node.node_id));
   for (const id of stopped) {
     for (const node of unfinished) if (node.input_node_ids.includes(id)) stopped.add(node.node_id);
   }
@@ -188,13 +193,13 @@ export async function takeover(ctx, input) {
   ctx.session.accepted++;
   const zh = brief.language === "zh";
   let { summary, ...action } = await guidance(work, current, queued, recovery, session, brief);
-  if (!action.next.length && !node) {
-    action.next = nextProjectStep(project, brief, current, abilities);
+  const cancelled = action.next.length ? null : await cancelledNodes(work);
+  if (cancelled && !node) {
+    action.next = nextProjectStep(project, brief, current, abilities, cancelled);
     if (!action.next.length) action.next = checkFilm(project, zh);
-  }
-  if (!action.next.length && node?.status === "draft" && !node.has_result && node.node_type !== "editing") {
+  } else if (cancelled && node.status === "draft" && !node.has_result && node.node_type !== "editing") {
     let why = zh ? "只运行这个 Codex 节点。" : "Start just this Codex node.";
-    if (current.some(task => task.status === "cancelled")) {
+    if (cancelled.has(node.node_id)) {
       const question = restartQuestion([node], zh);
       summary += (zh ? "" : " ") + question;
       Object.assign(action, { state: "needs_input", pending: { question } });
@@ -380,7 +385,8 @@ export async function tasks(ctx, { project_id, shot_number, node_id, status = "a
   }));
   const { summary, ...action } = await guidance(work, current, queued, recovery, report);
   if (!action.next.length && action.state === "ready" && !shot_number && !node_id) {
-    action.next = nextProjectStep(project, await get(work, "/brief"), current, report?.abilities);
+    const [brief, cancelled] = await Promise.all([get(work, "/brief"), cancelledNodes(work)]);
+    action.next = nextProjectStep(project, brief, current, report?.abilities, cancelled);
   }
   return { summary, data: { ...action, project, tasks, queued, recovery, nodes, warnings: [] } };
 }

@@ -39,7 +39,8 @@ export class Canvas {
   /** Inputs a user connected on the canvas, by node. A plan never removes them. */
   drawn = new Map();
   linked = new Map();
-  skipped = new Map();
+  // Runs that ended before they had a task.
+  early = new Map();
   bytes = new Map([[upload.version_id, media.image]]);
   execution = 0;
 
@@ -65,9 +66,9 @@ export class Canvas {
     const nodes = this.brief.nodes.map(({ node_id, executor }) => {
       // A run that waits for its input or lost it has no task. An older one is history.
       const queued = this.queued.find(q => q.node_id === node_id) ?? null;
-      const skipped = this.skipped.has(node_id);
-      const task = queued || skipped ? null : this.latest(node_id);
-      const status = skipped ? "blocked" : task?.status;
+      const early = this.early.get(node_id);
+      const task = queued || early ? null : this.latest(node_id);
+      const status = early?.status === "skipped_dependency" ? "blocked" : (early ?? task)?.status;
       if (status) counts[status] = (counts[status] ?? 0) + 1;
       return {
         node_id, executor, executor_source: this.choices.has(node_id) ? "node" : "project",
@@ -102,8 +103,7 @@ export class Canvas {
   }
 
   attempt(id) {
-    if (this.skipped.has(id)) return { execution_id: this.skipped.get(id), status: "skipped_dependency",
-      error: { code: "skipped_dependency", message: "A required input ended without a usable result." } };
+    if (this.early.has(id)) return this.early.get(id);
     const task = this.latest(id);
     if (!task || isOpen(task) || this.queued.some(q => q.node_id === id)) return null;
     return { execution_id: task.execution_id, status: task.status === "blocked" ? "failed" : task.status, error: task.error };
@@ -152,7 +152,7 @@ export class Canvas {
     for (const node of selected) {
       node.status = "working";
       const { node_id, title, shot_number, node_type } = node;
-      this.skipped.delete(node_id);
+      this.early.delete(node_id);
       if (node.executor === "provider") {
         providers.push(node_id);
         continue;
@@ -176,7 +176,8 @@ export class Canvas {
     for (const id of ended) {
       for (const { node_id } of this.queued.filter(q => q.waiting_for_node_ids.includes(id))) {
         this.queued = this.queued.filter(q => q.node_id !== node_id);
-        this.skipped.set(node_id, "exec_" + this.execution);
+        this.early.set(node_id, { execution_id: "exec_" + this.execution, status: "skipped_dependency",
+          error: { code: "skipped_dependency", message: "A required input ended without a usable result." } });
         this.node(node_id).status = "draft";
         ended.add(node_id);
       }
