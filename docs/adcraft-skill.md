@@ -155,8 +155,9 @@ abilities with `adcraft_status`. The examples below come from one profile.
 ### Follow the canvas
 
 1. The main agent puts a storyboard on the canvas with `adcraft_plan`.
-   AdCraft credits text supplied in that plan to the main agent or to the
-   worker named in `writer`. A delegated script has its own task and maker.
+   A script supplied as text counts as finished, so `writer` has to name who
+   wrote it, the main agent or a worker. A script still to be written gets a
+   `prompt` instead, with its own task and maker.
    A 30-second cut could use six shots of 4, 4, 5, 6, 6 and 5 seconds.
    Once you authorise the full job, it makes routine choices like lighting
    and framing without asking again about settled details.

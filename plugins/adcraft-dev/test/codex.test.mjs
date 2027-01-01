@@ -92,7 +92,7 @@ async function begin(t, items = [product], report = takeover) {
   assert.match(JSON.stringify(started), /通感转译/);
   assert.match(JSON.stringify(started), /选择一个广告概念/);
   assert.match(JSON.stringify(started), /version_upload_1/);
-  success("plan", await call("plan", { ...plan, items }));
+  success("plan", await call("plan", { ...plan, items, writer: author }));
   const run = success("run", await call("run", { all_drafts: true, wait_seconds: 1 }));
   assert.equal(run.next[0].tool, "adcraft_claim");
   const { tasks, queued } = success("tasks", await call("tasks"));

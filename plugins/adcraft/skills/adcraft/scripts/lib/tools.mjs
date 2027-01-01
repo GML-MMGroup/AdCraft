@@ -61,7 +61,7 @@ const ID = string();
 const SHOT_NUMBER = { type: "integer", minimum: 1, maximum: 200 };
 const AGENT = object({
   role: oneOf("main", "planning", "storyboard", "image", "video", "audio", "review", "other"),
-  label: string(80), model: { ...string(), minLength: 0 },
+  label: { ...string(80), minLength: 0 }, model: { ...string(), minLength: 0 },
 }, ["role", "label"]);
 const ABILITY = object({
   state: oneOf("available", "unavailable", "unknown"), tool: string(), model: string(),
@@ -433,7 +433,7 @@ export const TOOLS = [
   tool({
     name: "adcraft_plan",
     title: "Write the storyboard to the canvas",
-    description: "Plan without running. Reuse item_key. Scripts and notes take a worker prompt or finished text (writer is its author). Media need prompts. Keyframes and clips need shot number and seconds. Inputs name item_key, node_id or asset_id with version_id. Ask before replace_finished.",
+    description: "Plan without running. Reuse item_key. Scripts and notes take a worker prompt, or finished text with its author in writer. Media need prompts. Keyframes and clips need shot number and seconds. Inputs name item_key, node_id or asset_id with version_id. Ask before replace_finished.",
     properties: {
       project_id: PROJECT_ID, target_seconds: SECONDS, aspect_ratio: string(9),
       items: list(PLAN_ITEM, 80, 1), writer: AGENT, replace_finished: { type: "boolean", default: false },

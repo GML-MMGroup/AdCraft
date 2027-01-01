@@ -228,20 +228,26 @@ function writerOf({ abilities, agent_model: { used } }, agent, zh) {
 
 // Asked for one picture first, conversations wrote "planning only, do not generate" into the prompts of the other shots.
 // That is a clause of its own. Within a sentence the same words can describe the picture.
-const mark = "[\\n，。；、：！？（）【】,.;:!?()\\[\\]—–-]";
+const mark = "[\\n，。；、：！？（）【】,.;:!?()/\\[\\]—–-]";
 const now = "(?:本镜|本轮|本次|当前|目前|暂时?|先)*";
-const postponed = new RegExp(`(?<=^|${mark}\\s*)(?:` + [
+const postponing = (en, zh) => new RegExp(`(?<=^|${mark}\\s*)(?:` + [
   now + "[仅只](?:做|写入?|登记|保留)?[^，。；、,.;]{0,8}(?:规划|草案|登记|排片)",
-  now + "不(?:要)?生成(?:(?:关键帧|图片|图像|画面|视频|声音|音频|音乐)[、和或及]?)*",
+  now + `不(?:要)?生成(?:这[张个段条]|该|本)?(?:(?:${zh})[、和或及]?)*`,
   "(?:(?:this is|for|a|storyboard|shot|keyframe|clip) )*(?:plan|planned|planning|draft|placeholder) only",
-  "(?:do not|don't|not) generated?(?: yet| now)?",
+  `(?:do not|don't|not) generated?(?: (?:this|the) (?:${en}))?(?: yet| now)?`,
 ].join("|") + `)(?=\\s*(?:${mark}|$))`, "iu");
+const pictures = ["image|picture|photo|frame|keyframe|shot|clip|video", "关键帧|图片|图像|画面|视频"];
+const postponedPicture = postponing(...pictures);
+// "No music" postpones a track. In the prompt of a clip it describes the clip.
+const postponedSound = postponing(pictures[0] + "|sound|audio|music|track|voice", pictures[1] + "|声音|音频|音乐|配音");
 
-const unwritten = new RegExp("^[\\s（(\\[【]*(?:" + [
-  "(?:(?:the )?(?:script|text|copy)(?: is|:)? )?(?:pending|tbd|todo|placeholder|to be (?:written|added|provided)" +
-    "|waiting for (?:the |a )?(?:final |finished )?(?:script|text|copy|worker|writer|planner|subagent))\\b",
-  "(?:脚本|文案)?[:：]?\\s*(?:等待(?:脚本|文案|子代理|撰写|生成)|待(?:写|定|补|撰写|生成|子代理)|占位|将?由.{0,6}代理)",
-].join("|") + ").{0,40}$", "iu");
+// A whole script that only says it is missing. Within a longer line the same words can be good copy.
+const label = "(?:(?:the )?(?:script|text|copy|脚本|文案)(?: is|[:：])?\\s*)?";
+const absent = "pending|tbd|todo|placeholder|not (?:written|finished|ready)(?: yet)?|to be (?:written|added|provided)" +
+  "|[尚还]?(?:未|没有?)(?:完成|写[完好]?|撰写|生成)|待(?:写|定|补充?|完成|撰写|生成)|占位";
+const expected = "(?:waiting for|to be written by|等待|待|将?由)[^\\n，。；、！？,;!?]{0,30}?" +
+  "(?:script|text|copy|worker|writer|planner|subagent|脚本|文案|子代理)[^\\n，。；、！？,.;!?]{0,20}";
+const unwritten = new RegExp(`^[\\s（(\\[【]*${label}(?:${absent}|${expected})[\\s。.）)\\]】]*$`, "iu");
 
 // Each refusal answers a plan that a real conversation wrote.
 function checkedItem({ prompt, text, ...item }) {
@@ -255,6 +261,7 @@ function checkedItem({ prompt, text, ...item }) {
   if (["script", "note"].includes(purpose)) {
     if (shot) refuse(`is a ${purpose} with a shot number. Plan each shot as a keyframe and a clip. They stay drafts until adcraft_run starts them.`);
   } else if (purpose !== "film") {
+    const postponed = ["music", "voice"].includes(purpose) ? postponedSound : postponedPicture;
     const [phrase] = title.match(postponed) ?? prompt?.match(postponed) ?? [];
     if (phrase) refuse(`says “${phrase}”. Planning generates nothing, and a worker will later see only this title, prompt and its inputs. ` +
       "Describe the finished picture, motion or sound in full.");
@@ -266,6 +273,12 @@ const productPicture = item => ["product_main", "product_view"].includes(item.pu
 
 export const plan = oneEdit(async (ctx, { project_id, writer, ...body }) => {
   body.items = body.items.map(checkedItem);
+  // Conversations also put a note or the worker's instruction here. Naming an author is a deliberate statement.
+  const unsigned = !writer && body.items.find(item => item.purpose === "script" && item.text);
+  if (unsigned) {
+    throw new AdcraftError("invalid_arguments", `${unsigned.item_key} has a text but no writer. A text is saved as the finished script and ` +
+      "no worker will write it. Name in writer who wrote it. If it is not written yet, give only the prompt for a worker.");
+  }
   const work = await open(ctx, project_id);
   const { project, api, path, signal } = work;
   const state = await projectState(ctx, project);
@@ -355,13 +368,14 @@ export async function tasks(ctx, { project_id, shot_number, node_id, status = "a
       if (!timeout.aborted || work.signal.aborted) throw error;
     }
   }
-  if (status === "open") current = current.filter(isOpen);
+  // Ended work can stay out of the list, but the next step has to respect it.
+  const shown = status === "open" ? current.filter(isOpen) : current;
   // History is capped. Keep older nodes' current assignments visible and actionable too.
-  const listed = new Map([...history, ...current].map(task => [task.task_id, task]));
+  const listed = new Map([...history, ...shown].map(task => [task.task_id, task]));
   const tasks = [...listed.values()].map(compact);
   const report = await readReport(work);
   const recovery = report ? await recover(work, current) : [];
-  const nodes = [...current, ...queued.map(t => ({ ...t, status: "queued" }))].map(t => ({
+  const nodes = [...shown, ...queued.map(t => ({ ...t, status: "queued" }))].map(t => ({
     id: t.node_id, title: t.title, shot_number: t.shot_number, status: t.status === "claimed" ? "working" : t.status,
   }));
   const { summary, ...action } = await guidance(work, current, queued, recovery, report);

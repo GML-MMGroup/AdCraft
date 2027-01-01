@@ -205,7 +205,7 @@ test("a new project of one conversation is not created twice for one approval", 
 });
 
 test("a replacement refused by a changed executor leaves the node as it was", async () => {
-  for (const edited of [false, true]) {
+  for (const edited of [null, { title: "Renamed" }, { generation_prompt: "Storm" }]) {
     const original = draft(1, "video", { ...ready, parameters: { duration_seconds: 2 }, title: "Sea" });
     const { ctx, api, workflow, posts } = setup([original, draft(2, "image", { ...ready, output_asset_id: "asset_2" })]);
     workflow.assets.push(asset("asset_2"));
@@ -217,7 +217,7 @@ test("a replacement refused by a changed executor leaves the node as it was", as
         workflow.bindings.at(-1).binding_id = "bind_1";
         return { data: structuredClone(data) };
       }
-      if (edited) Object.assign(original, { title: "Renamed", revision: original.revision + 1 });
+      if (edited) Object.assign(original, edited, { revision: original.revision + 1 });
       throw new AdcraftError("node_executor_changed", "Changed", { status: 409 });
     };
     api.request = async (method, url, options) => {
@@ -229,15 +229,18 @@ test("a replacement refused by a changed executor leaves the node as it was", as
     const { data, summary } = await redraw(ctx, userConsent(await redraw(ctx, args)));
     assert.equal(data.code, "node_executor_changed");
     assert.match(summary, /Nothing started/);
+    // The answer shows the node as it is now.
+    const { title, generation_prompt } = original;
+    assert.deepEqual(data.nodes.map(node => [node.title, node.prompt]), [[title, generation_prompt]]);
     if (edited) {
       // Somebody else has changed the node since, so its text is theirs to keep.
-      assert.equal(original.title, "Renamed");
-      assert.match(summary, /already has the new prompt/);
+      assert.deepEqual([title, generation_prompt], [edited.title ?? "Dark sea", edited.generation_prompt ?? "Night"]);
+      assert.match(summary, edited.title ? /already has the new prompt/ : /edited meanwhile/);
     } else {
       const { revision, ...rest } = original;
       assert.deepEqual({ ...rest, revision: before.revision }, before);
       assert.deepEqual(workflow.bindings, []);
-      assert.doesNotMatch(summary, /new prompt/);
+      assert.doesNotMatch(summary, /new prompt|meanwhile/);
     }
     assert.ok(posts.length);
   }

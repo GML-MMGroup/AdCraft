@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
+import { isLanguageModel } from "../../adcraft/skills/adcraft/scripts/lib/codex-session.mjs";
 import { codexMock, media } from "../codex-mock.mjs";
 import { example } from "../codex-schema.mjs";
 import { success } from "../harness.mjs";
@@ -14,6 +15,7 @@ const { abilities, agent_model } = example("session-report.request");
 const agent = example("claim.request").agent;
 const model = "GPT 6.3 Astra";
 const languages = ["zh", "en"];
+const writer = { role: "main", label: "Main agent" };
 const picture = { item_key: "bowl", purpose: "product_main", title: "Bowl", prompt: "One bowl.",
   inputs: [{ node_id: "node_upload" }] };
 const shot = (number, seconds) => [
@@ -57,6 +59,7 @@ test("a contradictory or missing model names the exact field to correct", async 
     [{ requested: model, available: [model], reason: "The user chose it." }, /GPT 6\.3 Astra is listed as available.*used/],
     [{ requested: model, available: ["gpt-6.2-sol"] }, /GPT 6\.3 Astra is not listed in available.*reason/],
     [{ requested: model, used: model, available: ["gpt-6.2-sol"] }, /GPT 6\.3 Astra is not listed in available.*leave used out/],
+    [{ requested: model, used: model, available: [] }, /GPT 6\.3 Astra is not listed in available.*leave used out/],
     [{ requested: model, available: [model, "gpt-6.2-sol"], used: "gpt-6.2-sol" }, /used differs from the requested model/],
   ]) {
     const { error } = await takeover({ agent_model: report });
@@ -108,7 +111,11 @@ for (const language of languages) {
     assert.deepEqual(result.next.map(step => step.tool), ["adcraft_plan", "adcraft_canvas"]);
 
     const script = { item_key: "script", purpose: "script", title: "Script", text: "Ask a worker to write six shots." };
-    result = success("plan", await call("plan", { items: [script, ...shot(2, 5), ...shot(3, 20)] }));
+    const items = [script, ...shot(2, 5), ...shot(3, 20)];
+    const unsigned = await call("plan", { items });
+    assert.equal(unsigned.error.code, "invalid_arguments");
+    assert.match(unsigned.error.message, /script has a text but no writer.*give only the prompt for a worker/);
+    result = success("plan", await call("plan", { items, writer }));
     assert.match(result.summary, language === "zh" ? /《Script》.*成稿.*不会再分派/ : /“Script”.*finished text.*not be delegated/);
     assert.doesNotMatch(result.summary, language === "zh" ? /还差|多出/ : /missing|too long/);
     assert.deepEqual(result.next.map(step => step.tool), ["adcraft_canvas"]);
@@ -142,7 +149,7 @@ test("a finished script credits the worker who wrote it, with the agreed model",
   assert.deepEqual(sent(), [{ ...planner, model: agent_model.used }]);
   assert.match(result.summary, /《Script》.*成稿.*Planner/);
   // Another title does not make the supervisor the author.
-  const renamed = { items: [{ ...script, title: "Final script" }], replace_finished: true };
+  const renamed = { items: [{ ...script, title: "Final script" }], writer, replace_finished: true };
   assert.doesNotMatch(success("plan", await call("plan", renamed)).summary, /主代理|执笔/);
   success("plan", await call("plan", { items: [{ ...script, item_key: "intro" }], writer: { role: "planning", label: "none", model: "" } }));
   assert.deepEqual(sent().at(-1), { role: "planning", label: "文案子代理", model: agent_model.used });
@@ -163,6 +170,9 @@ test("a prompt that only postpones the work never becomes a worker's instruction
     keyframe("One bowl. Planning only."),
     keyframe("One bowl. Do not generate yet."),
     keyframe("One bowl.", "Shot 1 (draft only)"),
+    keyframe("A bowl on the table. Do not generate this image yet."),
+    keyframe("咖啡杯。本次先不生成这张图片。"),
+    { ...keyframe("轻柔钢琴。本次先不生成这段音乐。"), purpose: "music", shot: undefined },
   ]) {
     const { error } = await call("plan", { items: [item] });
     assert.equal(error.code, "invalid_arguments", item.prompt);
@@ -178,6 +188,9 @@ test("a prompt that only postpones the work never becomes a worker's instruction
     "一张极简海报，本次不生成任何文字。",
     "放映员只看排片表，随即关灯。",
   ]) success("plan", await call("plan", { items: [keyframe(prompt)] }));
+  for (const prompt of ["热气升起，镜头缓推，不生成音乐。", "Steam rises. Do not generate the music."]) {
+    success("plan", await call("plan", { items: [{ ...keyframe(prompt), item_key: "clip-1", purpose: "clip" }] }));
+  }
   // A planning worker may well be told to write only.
   success("plan", await call("plan", { items: [{ item_key: "script", purpose: "script", title: "Script", prompt: "只规划六镜，不生成。" }] }));
 });
@@ -192,17 +205,18 @@ test("a script goes to its worker or is finished, never a placeholder in between
   assert.match(both.error.message, /script has a prompt and a text/);
   const { prompt, ...finished } = script;
   for (const text of ["Waiting for the script.", "Script pending.", "To be written by the planner", "TBD", "等待脚本", "（待撰写）",
-    "脚本：待子代理完成", "由文案子代理撰写"]) {
-    assert.match((await call("plan", { items: [{ ...finished, text }] })).error.message, /script.*not written yet.*prompt/, text);
+    "脚本：待子代理完成", "由文案子代理撰写", "脚本尚未完成。", "等待 GPT 6.3 Astra 产出完整分镜脚本", "The script is not finished yet."]) {
+    assert.match((await call("plan", { items: [{ ...finished, text }], writer })).error.message, /script.*not written yet.*prompt/, text);
   }
   assert.ok(!mock.requests.some(r => r.path === "/codex/plan"));
-  for (const text of ["等待，是一碗面的开始。", "由老师傅完成的一碗面。", "Waiting for the first bite.", "To be or not to be.", "走！"]) {
-    success("plan", await call("plan", { items: [{ ...finished, text }], replace_finished: true }));
+  for (const text of ["等待，是一碗面的开始。", "由老师傅完成的一碗面。", "Waiting for the first bite.", "To be or not to be.", "走！",
+    "Waiting for the script to change? Write your own.", "待定，是我给未来的答案。", "未完成的旅程"]) {
+    success("plan", await call("plan", { items: [{ ...finished, text }], writer, replace_finished: true }));
   }
   // The desktop app sends unused fields as empty strings.
   success("plan", await call("plan", { items: [{ ...script, text: "" }] }));
   assert.deepEqual(sent(), script);
-  success("plan", await call("plan", { items: [{ ...script, prompt: " ", text: "Shot 1. Steam rises." }] }));
+  success("plan", await call("plan", { items: [{ ...script, prompt: " ", text: "Shot 1. Steam rises." }], writer }));
   assert.equal(sent().text, "Shot 1. Steam rises.");
   assert.ok(!("prompt" in sent()));
 });
@@ -224,13 +238,13 @@ for (const language of languages) {
     const { call, takeover } = await connect(t, language);
     success("takeover", await takeover());
     const script = { item_key: "script", purpose: "script", title: "Script", text: "First draft." };
-    success("plan", await call("plan", { items: [script] }));
+    success("plan", await call("plan", { items: [script], writer }));
     const items = [{ ...script, text: "Second draft." }];
-    let { summary } = success("plan", await call("plan", { items }));
+    let { summary } = success("plan", await call("plan", { items, writer }));
     assert.match(summary, language === "zh" ? /画布没有变化.*《Script》已有结果，新内容没有写入.*replace_finished/
       : /did not change.*“Script” already had a result.*not saved.*replace_finished/);
     assert.doesNotMatch(summary, /已保存|Saved to|成稿|finished text/);
-    ({ summary } = success("plan", await call("plan", { items, replace_finished: true })));
+    ({ summary } = success("plan", await call("plan", { items, writer, replace_finished: true })));
     assert.match(summary, language === "zh" ? /已保存到画布.*成稿/ : /Saved to the canvas.*finished text/);
   });
 }
@@ -317,27 +331,34 @@ test("a credit names the tool and the worker, whatever fills the other fields", 
   const { task_id } = mock.latest("node_bowl");
   const { claims: [{ out }] } = success("claim", await call("claim", { task_ids: [task_id], ...agent, label: "Main agent" }));
   const work = { task_id, ...await handIn(out), method: "native_tool", review_note: "One complete bowl." };
-  for (const tool of ["", "none", agent.model, abilities.text.model]) {
+  for (const tool of ["", "none", agent.model, abilities.text.model, "gpt-3.5-turbo"]) {
     const { error } = await call("submit", { ...work, tool, agent });
     assert.match(error.message, /tool that made the result.*image_gen\.imagegen/, tool);
   }
-  success("submit", await call("submit", { ...work, tool: abilities.image.tool, agent: { ...agent, label: "none", model: "" } }));
+  success("submit", await call("submit", { ...work, tool: abilities.image.tool, agent: { ...agent, label: "", model: "" } }));
   assert.deepEqual(mock.submissions.at(-1).execution.agent, { role: "image", label: "图片子代理", model: agent.model });
 });
 
-test("a chosen model that left the list is not assigned again without a question", async t => {
-  const { mock, call, takeover } = await connect(t);
-  success("takeover", await takeover({ agent_model: { requested: model, used: model, available: [model, "gpt-6.2-sol"] } }));
-  success("plan", await call("plan", { items: [picture] }));
-  success("run", await call("run", { all_drafts: true, wait_seconds: 0 }));
-  const again = success("takeover", await takeover({ agent_model: { available: ["gpt-6.2-sol"] } }));
-  assert.equal(again.state, "needs_input");
-  assert.match(again.pending.question, /改用哪个模型/);
-  const { task_id } = mock.latest("node_bowl");
-  const refused = await call("claim", { task_ids: [task_id], ...agent, model });
-  assert.match(JSON.stringify(refused), /codex_model_changed/);
-  assert.equal(mock.latest("node_bowl").status, "waiting");
+test("a language model is told apart from a generator by its name", () => {
+  const names = ["GPT 6.3 Astra", "gpt-4o", "o4-mini", "gpt-image-1", "gpt-4o-mini-tts", "image_gen__imagegen", "sora-3"];
+  assert.deepEqual(names.filter(isLanguageModel), ["GPT 6.3 Astra", "gpt-4o", "o4-mini"]);
 });
+
+for (const available of [["gpt-6.2-sol"], []]) {
+  test(`a chosen model that left a list of ${available.length} is not assigned again without a question`, async t => {
+    const { mock, call, takeover } = await connect(t);
+    success("takeover", await takeover({ agent_model: { requested: model, used: model, available: [model, "gpt-6.2-sol"] } }));
+    success("plan", await call("plan", { items: [picture] }));
+    success("run", await call("run", { all_drafts: true, wait_seconds: 0 }));
+    const again = success("takeover", await takeover({ agent_model: { available } }));
+    assert.equal(again.state, "needs_input");
+    assert.match(again.pending.question, /改用哪个模型/);
+    const { task_id } = mock.latest("node_bowl");
+    const refused = await call("claim", { task_ids: [task_id], ...agent, model });
+    assert.match(JSON.stringify(refused), /codex_model_changed/);
+    assert.equal(mock.latest("node_bowl").status, "waiting");
+  });
+}
 
 test("a script is saved from its reviewed file or from its text", async t => {
   const { mock, call, takeover } = await connect(t);

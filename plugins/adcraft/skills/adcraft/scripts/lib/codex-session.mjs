@@ -64,13 +64,15 @@ export async function endSessions() {
 // People write "GPT 6.3 Astra" where the host lists "gpt-6.3-astra".
 const modelName = name => name?.trim().toLowerCase().replace(/[\s_-]+/g, "-");
 export const sameModel = (one, other) => modelName(one) === modelName(other);
+// It can call a generator but is none itself. gpt-image-1 would be.
+export const isLanguageModel = name => /^(?:gpt-?|o)\d(?!.*(?:image|audio|tts|video))/.test(modelName(name));
 
 export function workerChoice(previous, reported) {
   const { requested, used, reason, available } = reported;
   const listed = model => available?.find(name => sameModel(name, model));
   if (previous && !requested?.trim() && !used?.trim()) {
     // The agreed model can leave the list later. Then only the user can choose another one.
-    if (previous.used && available?.length && !listed(previous.used)) {
+    if (previous.used && available && !listed(previous.used)) {
       return { selection: { requested: previous.used, available, reason: previous.used + " is no longer listed." } };
     }
     return { selection: { ...previous, available: available ?? previous.available } };
@@ -84,7 +86,7 @@ export function workerChoice(previous, reported) {
     if (name) throw invalid(`${requested} is listed as available. Report it as used, or take it off the list and give the reason.`);
     if (!reason?.trim()) throw missing(requested);
   }
-  if (used?.trim() && available?.length && !listed(used)) throw missing(used);
+  if (used?.trim() && available && !listed(used)) throw missing(used);
   if (requested && used?.trim() && !sameModel(used, requested) && !reason?.trim()) {
     throw invalid("Explain why used differs from the requested model. Ask before using another model.");
   }

@@ -63,7 +63,7 @@ by number and length.
 
 Use real node IDs or pin both `asset_id` and `version_id`. Connect every
 product picture to the user's uploads, or it shows an invented product.
-Name the author of completed `text` in `writer` if a worker wrote it. To
+Name the author of completed `text` in `writer`. To
 delegate a script, give a `prompt`, run the node, then plan shots from the
 result. Link the clips and planned sound to one `film`. Planning runs nothing,
 so describe the finished picture, motion or sound in every prompt, even for

@@ -20,7 +20,7 @@ async function setup(t, { language = "en", report = {}, items = [shot] } = {}) {
   mock.brief.language = language;
   const call = await mock.connect();
   const connected = success("takeover", await call("takeover", { project_id, abilities, agent_model, ...report }));
-  const planned = success("plan", await call("plan", { items }));
+  const planned = success("plan", await call("plan", { items, writer: plan.agent }));
   const run = success("run", await call("run", { all_drafts: true }));
   assert.ok(mock.tasks.length, "A prompted draft should open an assignment");
   const task_id = mock.tasks[0].task_id;

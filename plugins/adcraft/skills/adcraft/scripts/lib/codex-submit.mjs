@@ -4,7 +4,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 
 import { checkAgent, credit, currentClaim, localEditor, readReport, saveClaim, sha, taskPath, unnamed } from "./codex-folder.mjs";
-import { sameModel } from "./codex-session.mjs";
+import { isLanguageModel, sameModel } from "./codex-session.mjs";
 import { taskTitle } from "./title.mjs";
 import { publicField } from "./context.mjs";
 import { AdcraftError } from "./errors.mjs";
@@ -104,7 +104,7 @@ export async function returnResult(ctx, work, input) {
   // A language model that calls a tool does not make the picture or sound.
   const { used, requested, available } = report?.agent_model ?? {};
   const writers = [agent.model, report?.abilities?.text?.model, used, requested, ...available ?? []].filter(Boolean);
-  const writes = name => writers.some(writer => sameModel(writer, name));
+  const writes = name => isLanguageModel(name) || writers.some(writer => sameModel(writer, name));
   if (["local_composition", "native_tool"].includes(method) && (!tool || writes(tool))) {
     const known = method === "native_tool" && record.ability_tool;
     invalid("Name the tool that made the result, not a language model." + (known ? " This session reported " + known + "." : ""));

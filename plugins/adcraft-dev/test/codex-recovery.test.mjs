@@ -103,6 +103,9 @@ test("work the user cancelled is not offered again", async t => {
   const runs = async tool => steps(await ok(tool)).filter(([name]) => name === "adcraft_run");
   assert.deepEqual(await runs("tasks"), []);
   assert.deepEqual(await runs("canvas"), []);
+  const open = await ok("tasks", { status: "open" });
+  assert.deepEqual([open.tasks, open.nodes, steps(open)], [[], [], []]);
+  assert.match(open.summary, /已取消/);
   assert.equal(shown(await ok("canvas"), "clip_1").status, "blocked");
   await ok("plan", { items: [keyframe(1), clip(1), keyframe(2)] });
   for (const tool of ["tasks", "canvas"]) {

@@ -969,7 +969,7 @@ async function partial(ctx, project, nodes, admitted, error, uncertain) {
   const workflow = await ctx.getApi().then((api) => loadWorkflow(api, project.workflow_id))
     .then((current) => current.workflow).catch(() => null);
   const endpoints = await ctx.getEndpoints().catch(() => null);
-  const summary = summarizeNodes(workflow ?? { nodes }, null, { nodeIds: ids, endpoints });
+  const summary = summarizeNodes(workflow ?? { nodes }, null, { nodeIds: ids, endpoints, includePrompts: true });
   const problem = failure(error).error;
   const warnings = [problem.message];
   if (workflow) {
@@ -1051,12 +1051,26 @@ async function generate(ctx, input, project, plan, start) {
     const code = response?.data.code;
     if (code === "node_executor_changed" || code === "provider_billing_confirmation_required") {
       result = response;
+      const api = await ctx.getApi();
+      const zh = (await readReport(projectWork(ctx, api, project)))?.language === "zh";
+      let note = plan.replace ? (zh ? "节点已改用新的提示词。" : " The node already has the new prompt.")
+        : zh ? "新草稿保留在画布上。" : " The new draft stays on the canvas.";
       // The question about costs goes on with the edited node. After a change of executor the user decides anew.
-      if (!(code === "node_executor_changed" && plan.replace && await takeBack(ctx, project, plan, nodes[0]))) {
-        const zh = (await readReport(projectWork(ctx, await ctx.getApi(), project)))?.language === "zh";
-        result.summary += plan.replace ? (zh ? "节点已改用新的提示词。" : " The node already has the new prompt.")
-          : zh ? "新草稿保留在画布上。" : " The new draft stays on the canvas.";
+      if (code === "node_executor_changed" && plan.replace) {
+        const [edited] = nodes;
+        const restored = await takeBack(ctx, project, plan, edited);
+        const node = await loadWorkflow(api, project.workflow_id)
+          .then(({ workflow }) => requiredNode(workflow, edited.node_id)).catch(() => null);
+        if (node) {
+          const now = { title: sanitizeTitle(node.title), prompt: node.generation_prompt };
+          result.data.nodes = result.data.nodes.map(item => item.id === node.node_id ? { ...item, ...now } : item);
+        }
+        if (restored) note = "";
+        else if (node?.generation_prompt !== edited.generation_prompt) {
+          note = zh ? "节点同时被改动过，请先核对它现在的提示词。" : " The node was edited meanwhile. Check its current prompt first.";
+        }
       }
+      result.summary += note;
     } else if (response?.data.cost) {
       result = response;
       const edits = plan.replace ? "The node was updated" : "AdCraft created the drafts";
