@@ -2,10 +2,20 @@ import type { TimelineElement, VideoTrack } from "../../../../../vendor/cutia/sr
 import type { AssemblyTiming } from "./project.ts";
 
 type Clip = VideoTrack["elements"][number];
-type Times = Map<string, AssemblyTiming>;
+type Plan = Map<string, AssemblyTiming>;
 
 // Sums of fractions of a second differ in their last digits.
 const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+
+export type Times = Record<"startTime" | "duration" | "trimStart" | "trimEnd", number>;
+
+/** Keep the digits of the saved cut. Otherwise a current export would look outdated. */
+export function keepDigits(item: Times, saved?: Times) {
+  if (!saved) return;
+  for (const key of ["startTime", "duration", "trimStart", "trimEnd"] as const) {
+    if (near(item[key], saved[key])) item[key] = saved[key];
+  }
+}
 
 export function sameTrim(a: AssemblyTiming, b?: AssemblyTiming) {
   return !!b && near(a.trimStart, b.trimStart) && near(a.trimEnd, b.trimEnd) && near(a.duration, b.duration);
@@ -46,7 +56,7 @@ function unmodified(clip: Clip, original: AssemblyTiming) {
 
 const shot = (item: Clip) => item.referenceId ? "video:" + item.referenceId : "";
 
-export function placeSequence(main: VideoTrack, planned: Clip[], before: Times, after: Times, lengths: Map<string, number | undefined>) {
+export function placeSequence(main: VideoTrack, planned: Clip[], before: Plan, after: Plan, lengths: Map<string, number | undefined>) {
   const saved = [...main.elements].sort((a, b) => a.startTime - b.startTime);
   const previous = gaps(saved);
   const baseline = gaps([...before.values()].filter(item => item.id.startsWith("video:")));

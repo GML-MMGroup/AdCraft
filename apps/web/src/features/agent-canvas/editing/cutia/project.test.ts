@@ -131,6 +131,10 @@ describe("Cutia project migration", () => {
       { referenceId: "bgm-1", assetId: "bgm-1" },
     ] });
     expect(JSON.parse(snapshotKey(next)).media[0].versionId).toBe("v2");
+    // The film check compares these numbers with the saved cut.
+    const clip = next.project.scenes[0].tracks[0].elements[0];
+    clip.duration = 73 / 30;
+    expect(JSON.parse(snapshotKey(next)).scenes[0].tracks[0].elements[0].duration).toBe(clip.duration);
   });
 
   it.each([5, 2])("places a new shot planned at %i directly after a manual cut", planned => {

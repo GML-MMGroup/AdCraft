@@ -508,6 +508,43 @@ describe("reconciles the saved browser edit with assembly", () => {
     expect(timing(save(), "timeline-duration")).toEqual([["timeline-tail", 7, 2.5, 0, 0]]);
   });
 
+  it.each(["longer before", "longer after", "shorter before", "shorter after"])(
+    "keeps an end that was made %s a shorter take, also when the longer take returns", change => {
+      const { save, manifest } = assemble();
+      manifest.bgm = null;
+      manifest.timeline_duration_seconds = 6;
+      const length = change.startsWith("longer") ? 1.9 : 0.4;
+      save();
+      const edit = () => {
+        const tail = save().project.scenes[0].tracks.find(track => track.id === "timeline-duration")!;
+        tail.elements[0].duration = length;
+      };
+      const end = (seconds: number) => {
+        manifest.video_entries[1].trim_end_seconds = seconds;
+        manifest.manifest_revision++;
+        return timing(save(), "timeline-duration").map(([, start, duration]) => [start, duration]);
+      };
+      if (change.endsWith("after")) expect(end(1)).toEqual([[4, 1]]);
+      edit();
+      for (const seconds of [0.5, 2, 1, 2]) expect(end(seconds)).toEqual([[3 + seconds, length]]);
+      // Once it is removed, the cut follows the plan again.
+      save().project.scenes[0].tracks.splice(2, 1);
+      expect(end(1)).toEqual([]);
+      manifest.timeline_duration_seconds = 7;
+      for (const seconds of [1, 0.5]) expect(end(seconds)).toEqual([[3 + seconds, 1]]);
+    });
+
+  it("adds to an end that was made shorter by hand when the plan gets longer", () => {
+    const { save, manifest } = assemble();
+    manifest.bgm = null;
+    manifest.timeline_duration_seconds = 6;
+    const tail = save().project.scenes[0].tracks.find(track => track.id === "timeline-duration")!;
+    tail.elements[0].duration = 0.5;
+    manifest.timeline_duration_seconds = 7;
+    manifest.manifest_revision++;
+    expect(timing(save(), "timeline-duration").map(([, start, duration]) => [start, duration])).toEqual([[5, 1.5]]);
+  });
+
   it("leaves an empty end that was removed by hand out until the plan gets longer", () => {
     const { save, cut, manifest } = assemble();
     manifest.bgm = null;

@@ -1,6 +1,6 @@
 import type { AudioElement, AudioTrack, TimelineElement, TimelineTrack, VideoTrack } from "../../../../../vendor/cutia/src/types/timeline";
 import type { AssemblyTiming, CutiaManifest, CutiaMedia, CutiaSnapshot } from "./project.ts";
-import { gaps, identifyPieces, placeSequence, sameTrim } from "./mainSequence.ts";
+import { gaps, identifyPieces, keepDigits, placeSequence, sameTrim, type Times } from "./mainSequence.ts";
 
 type Clip = VideoTrack["elements"][number];
 
@@ -175,6 +175,8 @@ export function mergeTimeline(
     }
   }
 
+  const times = new Map<string, Times>();
+  for (const track of scene.tracks) for (const item of track.elements) times.set(item.id, { ...item });
   const { saved: old, end } = placeSequence(main, video.elements.sort((a, b) => a.startTime - b.startTime), before, after,
     new Map(media.map(item => [item.id, item.duration])));
   const bgm = scene.tracks.find((track): track is AudioTrack => track.id === "bgm" && track.type === "audio");
@@ -188,8 +190,9 @@ export function mergeTimeline(
   const [former, plannedEmpty] = [emptyEnd(baseline.timing), emptyEnd(manifest.timing)];
   const sameEnd = Math.abs(endOf(manifest.timing) - endOf(baseline.timing)) < 0.001;
   const added = sameEnd ? 0 : Math.max(0, plannedEmpty - former);
-  const stretched = (spacer?.elements[0]?.duration ?? 0) > (before.get("timeline-tail")?.duration ?? 0) + 0.001;
+  const stretched = spacer && endOf(spacer.elements) > (baseline.length ?? endOf(baseline.timing)) + 0.001;
   const length = end + (stretched ? empty : Math.min(plannedEmpty, Math.min(empty, former) + added));
+  manifest.length = stretched ? 0 : length;
   const loopGaps = gaps(loops);
   const automaticMusic = [previousMusic, fitMusic(previousMusic, previousEnd + empty)].some(sequence => {
     const plannedGaps = gaps(sequence);
@@ -218,6 +221,7 @@ export function mergeTimeline(
     Object.assign(tail.elements[0], { startTime, duration: length - startTime });
     if (!spacer) scene.tracks.push(tail);
   }
+  for (const track of scene.tracks) for (const item of track.elements) keepDigits(item, times.get(item.id));
   project.metadata.duration = Math.max(0, ...scene.tracks.map(track => endOf(track.elements)));
   return { ...saved, project, media, manifest };
 }

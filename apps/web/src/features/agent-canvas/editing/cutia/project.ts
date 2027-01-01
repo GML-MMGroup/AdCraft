@@ -32,6 +32,8 @@ export interface CutiaManifest {
   revision: number;
   clips: { referenceId: string; sourceNodeId?: string; assetId: string; versionId?: string; waiting?: true }[];
   timing?: AssemblyTiming[];
+  // The length that assembly gave the cut, or zero once somebody made the empty end longer.
+  length?: number;
 }
 
 export interface CutiaSnapshot {
@@ -81,9 +83,7 @@ export function availableCutiaMedia(workflow: AgentCanvasWorkflowV2, current: Cu
 }
 
 // The server returns a saved project with sorted fields, so their order must not count as a change.
-// Neither must the last digits of added fractions of a second.
 function sortFields(_name: string, value: unknown) {
-  if (typeof value === "number") return Math.round(value * 1e6) / 1e6;
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : 1));
 }
@@ -140,6 +140,7 @@ export function savedCutiaState(node: CanvasNodeV2): CutiaSavedState | null {
     || (manifest.timing !== undefined && (!Array.isArray(manifest.timing)
       || !manifest.timing.every(item => typeof item?.id === "string"
         && [item.startTime, item.duration, item.trimStart, item.trimEnd].every(n => Number.isFinite(n) && n >= 0))))
+    || !(manifest.length === undefined || manifest.length >= 0)
   ))) throw new Error("The saved editing project could not be read.");
   return state;
 }
@@ -265,6 +266,7 @@ function buildSnapshot(
       id: item.id, startTime: item.startTime, duration: item.duration, trimStart: item.trimStart, trimEnd: item.trimEnd,
       ...(item.type === "video" && { scale: item.transform.scale, muted: item.muted }),
     }))),
+    length: sequence.duration,
   };
   if (restored) {
     // An enabled source can be temporarily unavailable while being replaced.
