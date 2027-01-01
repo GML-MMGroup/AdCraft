@@ -1,4 +1,18 @@
-import type { AgentCanvasWorkflowV2, CanvasNodeV2 } from "../../../types-v2.ts";
+import type { AgentCanvasWorkflowV2, CanvasNodeV2, CanvasRunRequestV2 } from "../../../types-v2.ts";
+
+/** What a confirmed run will receive. The server refuses the run if any of it has changed. */
+export function connectedInputs(workflow: AgentCanvasWorkflowV2, nodeId: string) {
+  const inputs: NonNullable<CanvasRunRequestV2["expected_inputs"]> = {};
+  for (const { binding_id, enabled, source, target_node_id } of workflow.bindings) {
+    if (!enabled || target_node_id !== nodeId) continue;
+    if (source.kind === "image_asset") inputs[binding_id] = [null, source.source_asset_version_id ?? null];
+    else {
+      const from = workflow.nodes.find(item => item.node_id === source.source_node_id);
+      if (from) inputs[binding_id] = [from.revision, from.output_asset_version_id ?? null];
+    }
+  }
+  return inputs;
+}
 
 export function paidRunKey(workflow: AgentCanvasWorkflowV2, node: CanvasNodeV2, settings: unknown[]) {
   const version = (id: string | null) => workflow.assets.find(asset => asset.asset_id === id)?.version_id;

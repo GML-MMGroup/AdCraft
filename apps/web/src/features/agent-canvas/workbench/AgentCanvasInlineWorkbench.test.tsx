@@ -358,7 +358,7 @@ describe("AgentCanvasInlineWorkbench", () => {
       expect(onRun).toHaveBeenCalledTimes(count - 1);
       fireEvent.click(screen.getByRole("button", { name: "Allow provider charges" }));
       await waitFor(() => expect(onRun).toHaveBeenCalledTimes(count));
-      expect(onRun).toHaveBeenLastCalledWith(expect.objectContaining({ node_id: node.node_id }), "provider", true);
+      expect(onRun).toHaveBeenLastCalledWith(expect.objectContaining({ node_id: node.node_id }), "provider", {});
     }
   });
 
@@ -400,7 +400,7 @@ describe("AgentCanvasInlineWorkbench", () => {
       panel.ask();
       fireEvent.click(panel.approve());
       await waitFor(() => expect(panel.onRun).toHaveBeenCalledOnce());
-      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 2 }), "provider", true);
+      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 2 }), "provider", expect.any(Object));
     });
 
     it.each(["image", "script", "text", "audio"] as const)("closes on a distant prompt edit in a %s node", type => {
@@ -476,7 +476,7 @@ describe("AgentCanvasInlineWorkbench", () => {
       panel.ask();
       fireEvent.click(panel.approve());
       await waitFor(() => expect(panel.onRun).toHaveBeenCalledOnce());
-      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 1 }), "provider", true);
+      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 1 }), "provider", { [replaced.bindings[0].binding_id]: [null, "replacement"] });
     });
 
     it("finishes saving a local prompt before asking and runs that acknowledged revision without another patch", async () => {
@@ -495,8 +495,26 @@ describe("AgentCanvasInlineWorkbench", () => {
       panel.rerender({ node: saved, workflow: makeReferenceWorkflow(saved) });
       fireEvent.click(panel.approve());
       await waitFor(() => expect(panel.onRun).toHaveBeenCalledOnce());
-      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 2, generation_prompt: "New prompt" }), "provider", true);
+      expect(panel.onRun).toHaveBeenCalledWith(expect.objectContaining({ revision: 2, generation_prompt: "New prompt" }), "provider", expect.any(Object));
       expect(panel.patchNode).toHaveBeenCalledOnce();
+    });
+
+    it("names the inputs it showed and asks again if the server finds newer ones", async () => {
+      const node = makeNode("video");
+      const workflow = makeTextReferenceWorkflow(node);
+      Object.assign(workflow.nodes[0], { revision: 7, output_asset_version_id: null });
+      const panel = paidWorkbench(node, workflow);
+      const refresh = vi.fn();
+      panel.rerender({ onWorkflowRefresh: refresh });
+      // Another tab changed the script, and this page has not heard of it yet.
+      panel.onRun.mockRejectedValueOnce(new V2ApiError({ status: 412, code: "node_revision_conflict", message: "Changed", details: {}, payload: {} }));
+      panel.ask();
+      fireEvent.click(panel.approve());
+      await waitFor(() => expect(screen.getByText(/changed.*Nothing started/)).toBeTruthy());
+      expect(panel.onRun).toHaveBeenCalledWith(expect.anything(), "provider", { [workflow.bindings[0].binding_id]: [7, null] });
+      expect(refresh).toHaveBeenCalledOnce();
+      panel.ask();
+      expect(panel.approve()).toBeTruthy();
     });
 
     it("consumes each answer once, including when another question for the same node opens", async () => {

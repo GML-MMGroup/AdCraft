@@ -220,6 +220,8 @@ class CanvasRunRequestV2(_RuntimeModel):
     expected_node_revisions: dict[str, int] = Field(default_factory=dict)
     require_executor: GenerationExecutorV1 | None = None
     confirm_provider_billing: StrictBool = False
+    # What the user saw before confirming, as the revision and version of each connected input.
+    expected_inputs: dict[str, tuple[int | None, str | None]] | None = None
 
     @model_validator(mode="after")
     def validate_scope(self) -> "CanvasRunRequestV2":

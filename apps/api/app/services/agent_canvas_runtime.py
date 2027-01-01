@@ -236,6 +236,11 @@ class AgentCanvasRunService:
                     "node_revision_conflict",
                     "The selected Node changed before Run. Review its latest version.",
                 )
+        if request.expected_inputs not in (None, _connected_inputs(workflow, request.node_ids)):
+            raise _run_error(
+                "node_revision_conflict",
+                "An input changed before Run. Review it and confirm again.",
+            )
         requested = (
             tuple(nodes.values())
             if request.scope == "all_drafts"
@@ -2869,9 +2874,27 @@ def _parameter_snapshot_prompt_authority(
     return node.model_copy(update={"revision": projection.revision})
 
 
+def _connected_inputs(
+    workflow: AgentCanvasWorkflowV2, node_ids: tuple[str, ...]
+) -> dict[str, tuple[int | None, str | None]]:
+    nodes = {node.node_id: node for node in workflow.nodes}
+    inputs = {}
+    for binding in workflow.bindings:
+        if not binding.enabled or binding.target_node_id not in node_ids:
+            continue
+        source = binding.source
+        if source.kind == "image_asset":
+            inputs[binding.binding_id] = (None, source.source_asset_version_id)
+        elif node := nodes.get(source.source_node_id):
+            inputs[binding.binding_id] = (node.revision, node.output_asset_version_id)
+    return inputs
+
+
 def _fingerprint(request: CanvasRunRequestV2) -> str:
     # Preserve the replay identities of older requests that omitted these fields.
     exclude = {"expected_node_revisions"} if not request.expected_node_revisions else set()
+    if request.expected_inputs is None:
+        exclude.add("expected_inputs")
     if request.require_executor is None:
         exclude.add("require_executor")
     if not request.confirm_provider_billing:

@@ -101,6 +101,51 @@ def test_project_switch_after_preflight_does_not_admit_retained_provider_pins(
     assert media[2] == ["submit"] * (2 * number)
 
 
+def test_consent_covers_the_inputs_that_the_user_saw(media):
+    client, wf, path = project(media)
+    paid = pin(client, path, create_node(client, wf, "image"))
+    set_executor(client, wf)
+    text = {"node_type": "text", "creative_role": "general_text", "parameters": {}}
+    script = create_node(
+        client, wf, "image", **text, structured_content={"content": "The sky is blue."}
+    )
+    bound = client.post(
+        f"{path}/bindings",
+        headers={"If-Match": client.get(path).headers["etag"]},
+        json={
+            "source": {"kind": "node_output", "source_node_id": script},
+            "target_node_id": paid,
+            "input_role": "text_context",
+        },
+    )
+    assert bound.status_code == 201, bound.text
+    (binding,) = bound.json()["workflow"]["bindings"]
+
+    def seen():
+        source = client.get(f"{path}/nodes/{script}").json()
+        return {binding["binding_id"]: [source["revision"], source["output_asset_version_id"]]}
+
+    def confirmed(key, inputs):
+        fields = {"key": key, "confirm_provider_billing": True, "expected_inputs": inputs}
+        return run(client, path, [paid], "provider", **fields)
+
+    question = seen()
+    client.patch(
+        f"{path}/nodes/{script}",
+        headers={"If-Match": client.get(path).headers["etag"]},
+        json={"structured_content": {"content": "The sky is red."}},
+    ).raise_for_status()
+    # Without a connection the question would have listed no inputs at all.
+    for key, inputs in (("changed", question), ("connected", {})):
+        refused = confirmed(key, inputs)
+        assert refused.status_code == 412, refused.text
+        assert refused.json()["detail"]["code"] == "node_revision_conflict"
+    assert not media[2]
+    accepted = confirmed("current", seen())
+    assert accepted.status_code == 202, accepted.text
+    assert media[2] == ["submit"]
+
+
 def test_consent_before_provider_validation(settings):
     with TestClient(create_app(replace(settings, image_generation_model=""))) as client:
         wf = create_project(client)

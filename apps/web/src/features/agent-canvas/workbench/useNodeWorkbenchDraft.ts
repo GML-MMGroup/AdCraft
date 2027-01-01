@@ -14,7 +14,7 @@ import { nodeRunActivity } from "../model/nodeRunActivity.ts";
 import { canvasAuthoringErrorMessage } from "../canvas/canvasErrorMessage.ts";
 import type { AgentCanvasInlineWorkbenchProps } from "./workbenchTypes.ts";
 import { useNodePromptAutosave } from "./useNodePromptAutosave.ts";
-import { nodeDraftExpectedRevision, paidRunKey } from "./nodeDraftRevision.ts";
+import { connectedInputs, nodeDraftExpectedRevision, paidRunKey } from "./nodeDraftRevision.ts";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import { useUiLocale } from "../../../i18n/locale.tsx";
 import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
@@ -45,6 +45,12 @@ function errorState(error: unknown): { message: string; action: WorkbenchErrorAc
         ? "sync_models"
         : null;
   return { message: canvasAuthoringErrorMessage(error), action };
+}
+
+interface PaidRunQuestion {
+  node: CanvasNodeV2;
+  key: string;
+  inputs: ReturnType<typeof connectedInputs>;
 }
 
 function structuredText(node: CanvasNodeV2): string {
@@ -83,7 +89,7 @@ export function useNodeWorkbenchDraft({
   const { usesCodex, active, entry } = useCodexNode(node.node_id);
   const { isCodex, executorStatus, settingsPending } = useCodexCanvas();
   const t = useTranslation();
-  const [question, setQuestion] = useState<{ node: CanvasNodeV2; key: string } | null>(null);
+  const [question, setQuestion] = useState<PaidRunQuestion | null>(null);
   const liveQuestion = useRef(question);
   const waitingFrom = useRef<number | null>(null);
   const [expired, setExpired] = useState(false);
@@ -314,7 +320,7 @@ export function useNodeWorkbenchDraft({
   }, [question, confirmingRun, node.revision, node.node_id, ready, needsBilling, dismiss]);
   useLayoutEffect(() => () => { liveQuestion.current = null; }, []);
 
-  const run = async (confirmed?: CanvasNodeV2) => {
+  const run = async (confirmed?: PaidRunQuestion) => {
     if (settingsPending || executorStatus !== "ready" || runInFlightRef.current || runPending || acceptedRunActive) return;
     setExpired(false);
     if (canAutosavePrompt && !prompt.trim()) {
@@ -331,7 +337,7 @@ export function useNodeWorkbenchDraft({
         } else if (promptAutosave.hasPending && !(await promptAutosave.flush())) return;
         const saved = draftBaseRef.current;
         if (saved.node_id !== node.node_id || saved.workflow_id !== workflow.workflow_id) return;
-        const quote = { node: structuredClone(saved), key: keyFor(saved) };
+        const quote = { node: structuredClone(saved), key: keyFor(saved), inputs: connectedInputs(workflow, saved.node_id) };
         // A patch can return before the new workflow reaches this component.
         waitingFrom.current = saved.revision > node.revision ? node.revision : null;
         liveQuestion.current = quote;
@@ -341,7 +347,7 @@ export function useNodeWorkbenchDraft({
       }
       return;
     }
-    const releasePreparation = onRunStart?.(confirmed ?? node);
+    const releasePreparation = onRunStart?.(confirmed?.node ?? node);
     if (onRunStart && !releasePreparation) return;
     runInFlightRef.current = true;
     setRunning(true);
@@ -349,7 +355,15 @@ export function useNodeWorkbenchDraft({
     setErrorAction(null);
     try {
       if (confirmed) {
-        await perform(() => onRun(confirmed, "provider", true));
+        await perform(async () => {
+          try {
+            await onRun(confirmed.node, "provider", confirmed.inputs);
+          } catch (runError) {
+            if (!isV2ApiError(runError) || runError.status !== 412) throw runError;
+            setExpired(true);
+            await onWorkflowRefresh?.();
+          }
+        });
         return;
       }
       if (canAutosavePrompt && !(await promptAutosave.flush())) return;
@@ -450,7 +464,7 @@ export function useNodeWorkbenchDraft({
     confirmRun: () => {
       if (!question || liveQuestion.current !== question || !confirmingRun) return;
       dismiss();
-      void run(question.node);
+      void run(question);
     },
     saveImageToLibrary,
   };

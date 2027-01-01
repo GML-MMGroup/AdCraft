@@ -58,7 +58,6 @@ import type {
   CanvasConnectionPolicyV2,
   CanvasLayoutPositionV2,
   CanvasNodeV2,
-  GenerationExecutorV1,
   CanvasPositionV2,
   CanvasRuntimeEventV2,
   NodeRuntimeV2,
@@ -187,6 +186,7 @@ import {
 } from "./workflowRefreshReveal.ts";
 import { useAgentCanvasHistoryKeyboard } from "./history/useAgentCanvasHistoryKeyboard.ts";
 import { useAgentCanvasSession } from "./session/useAgentCanvasSession.ts";
+import type { AgentCanvasInlineWorkbenchProps } from "./workbench/workbenchTypes.ts";
 import { projectRemakeReferences } from "./remake/projectRemakeReferences";
 import { ScenePromptFailureNoticeHost } from "./notifications/ScenePromptFailureNoticeHost.tsx";
 
@@ -320,11 +320,11 @@ export function AgentCanvasPage() {
     runNode: submitNode,
     beginNodeRun,
   } = live.actions;
-  const runNode = useCallback(async (node: CanvasNodeV2, requireExecutor: GenerationExecutorV1, confirmProviderBilling?: true) => {
+  const runNode = useCallback<AgentCanvasInlineWorkbenchProps["onRun"]>(async (node, requireExecutor, confirmedInputs) => {
     if (!executorsReady) return;
     await submitNode(node, {
       requireExecutor,
-      ...(isCodex && requireExecutor === "provider" && confirmProviderBilling && { confirmProviderBilling }),
+      ...(isCodex && requireExecutor === "provider" && confirmedInputs && { confirmedInputs }),
     });
     // A dependency queue has no task event until its inputs become ready.
     if (requireExecutor === "codex") refreshCodex();

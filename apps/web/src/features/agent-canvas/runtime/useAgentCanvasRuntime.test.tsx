@@ -254,13 +254,14 @@ describe("useAgentCanvasRuntime", () => {
     const active = { ...workflow, nodes: [node] };
     const callbacks = { applyWorkflow: vi.fn(), mergePublishedAsset: vi.fn(), mergeNode: vi.fn() };
     const { result } = renderHook(() => useAgentCanvasRuntime(active, callbacks));
-    await result.current.actions.runNode(node, { requireExecutor: "provider", confirmProviderBilling: true });
+    await result.current.actions.runNode(node, { requireExecutor: "provider", confirmedInputs: { b: [3, "v2"] } });
     expect(api.runAgentCanvas.mock.calls[0][1]).toMatchObject({
-      require_executor: "provider", confirm_provider_billing: true,
+      require_executor: "provider", confirm_provider_billing: true, expected_inputs: { b: [3, "v2"] },
       source_action: status === "failed" ? "retry_failed" : "node_run",
     });
     await result.current.actions.runAll();
     expect(api.runAgentCanvas.mock.calls[1][1]).not.toHaveProperty("confirm_provider_billing");
+    expect(api.runAgentCanvas.mock.calls[1][1]).not.toHaveProperty("expected_inputs");
   });
 
   it("queues only the segment drafts and keeps the same operation on admission retry", async () => {
