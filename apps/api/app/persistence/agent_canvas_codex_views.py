@@ -212,7 +212,7 @@ def project_state(
         rewritten = False
         if node_id in queue:
             status = None
-        elif node.node_type in ("script", "text") and status not in CODEX_OPEN_TASK_STATUSES:
+        elif node.node_type in ("script", "text") and not (task and task.finished_at is None):
             # A new title or prompt also renews the node, but brings no result.
             changed = written.get(node_id)
             rewritten = bool(
