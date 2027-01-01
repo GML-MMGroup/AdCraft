@@ -298,6 +298,65 @@ def test_disconnect_before_first_assembly_does_not_play_the_track(project, tmp_p
     assert _stored(runtime, wf, ids["film"])["bgm"] is None
 
 
+def test_a_longer_take_keeps_the_next_slot_free_for_undo(cut, project, tmp_path):
+    client, runtime, wf, ids, url = cut
+    editor = ids["film"]
+    original = _stored(runtime, wf, editor)
+    original["video_entries"][0].update(trim_start_seconds=1, trim_end_seconds=None)
+    ok(_patch(client, url, editor, original))
+    _publish(runtime, wf, ids["clip-1"], _clip(project[3], tmp_path, 3))
+    fitted = _stored(runtime, wf, editor)
+    assert fitted["video_entries"][0]["trim_end_seconds"] == 2
+    for shot in ("clip-2", "clip-1"):
+        path = f"{url}/nodes/{ids[shot]}"
+        ok(client.delete(path, headers=_headers(client, url)))
+        ok(client.post(path + "/restore", headers=_headers(client, url), json={}))
+        restored = _manifest(_workflow(client, url)[0], ids)
+        assert restored["video_entries"] == fitted["video_entries"]
+        assert restored["timeline_duration_seconds"] == 3
+
+
+def test_a_short_take_only_borrows_the_trim_until_the_author_edits_that_entry(project, tmp_path):
+    client, runtime, wf, settings = project
+    url = f"/api/v2/workflows/{wf}"
+    ids = _plan(client, wf, [1, 1])
+    editor, last = ids["film"], ids["clip-2"]
+    short = _publish(runtime, wf, last, _clip(settings, tmp_path, 0.5, fps=30))
+    long = _clip(settings, tmp_path, 2)
+    _publish(runtime, wf, ids["clip-1"], long)
+    original = _publish(runtime, wf, last, long)
+    _assemble(client, wf)
+    cut = _stored(runtime, wf, editor)
+    for entry in cut["video_entries"]:
+        entry.update(trim_start_seconds=0.5, trim_end_seconds=1.5, volume=0.51)
+    ok(_patch(client, url, editor, cut))
+
+    def restore(take):
+        path = f"{url}/nodes/{last}/versions"
+        versions = ok(client.get(path))["versions"]
+        current = next(v["version_id"] for v in versions if v["is_current"])
+        ok(
+            client.post(
+                f"{path}/{take.version_id}/restore", json={"expected_current_version_id": current}
+            )
+        )
+        return _manifest(_workflow(client, url)[0], ids)
+
+    fitted = restore(short)
+    first, second = fitted["video_entries"]
+    assert (second["trim_start_seconds"], second["trim_end_seconds"]) == (0, 0.5)
+    first["volume"] = 0.7
+    ok(_patch(client, url, editor, fitted))
+    restored = restore(original)
+    assert restored["video_entries"] == [first, cut["video_entries"][1]]
+    assert "timeline_gap" not in _problems(_get(client, wf))
+
+    edited = restore(short)
+    edited["video_entries"][1]["volume"] = 0.8
+    ok(_patch(client, url, editor, edited))
+    assert restore(original)["video_entries"] == edited["video_entries"]
+
+
 def test_reconnecting_shortened_footage_after_an_edit(cut, project, tmp_path):
     client, runtime, wf, ids, url = cut
     editor = ids["film"]

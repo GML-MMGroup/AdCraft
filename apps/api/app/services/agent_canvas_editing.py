@@ -32,6 +32,7 @@ from app.schemas.agent_canvas_editing import (
 from app.services.agent_canvas_editing_timeline import CODEX_CLIP_TOLERANCE as CODEX_CLIP_TOLERANCE
 from app.services.agent_canvas_editing_timeline import (
     fit_manifest,
+    metadata_after_edit,
     normalize_manifest,
     playable_duration,
 )
@@ -167,7 +168,7 @@ class EditingNodeService:
             update={
                 "structured_content": updated_content.model_dump(mode="json"),
                 "metadata": {
-                    **node.metadata,
+                    **metadata_after_edit(node, current.manifest, updated_manifest),
                     **(
                         {DEFAULT_EXPORT_INTENT: False}
                         if not automatic_default and DEFAULT_EXPORT_INTENT in node.metadata

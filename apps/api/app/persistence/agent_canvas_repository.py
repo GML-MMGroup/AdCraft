@@ -84,7 +84,7 @@ from app.schemas.agent_canvas_prompt_assertion import (
     safe_prompt_assertion_metadata,
 )
 from app.schemas.agent_canvas_editing import EditingNodeContentV2
-from app.services.agent_canvas_editing_timeline import playable_duration, reconcile_editing_sources
+from app.services.agent_canvas_editing_timeline import reconcile_editing_sources
 from app.schemas.v2_persistence import V2EventInsert
 from app.schemas.workflow_v2_projects import ProjectCreate
 from app.services.agent_canvas_requirements import (
@@ -3564,10 +3564,6 @@ def _editing_media(
             durations[key] = duration
         if previous and source_id == previous[0] and previous[1] in lengths:
             prior[key] = lengths[previous[1]]
-    if editor.metadata.get("codex_plan_purpose") == "film":
-        for entry in manifest.video_entries:
-            if entry.source_key in durations:
-                durations[entry.source_key] = playable_duration(entry, durations[entry.source_key])
     return assets, durations, prior
 
 

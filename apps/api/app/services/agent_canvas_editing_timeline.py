@@ -42,26 +42,32 @@ def fit_manifest(
     *,
     previous_durations: Mapping[SourceKey, float] | None = None,
     returning: Collection[SourceKey] = (),
+    refitting: Collection[SourceKey] = (),
+    reserved_starts: Collection[float] = (),
 ) -> EditingManifestV2:
     """Fit a cut after a media change. Missing durations belong to pending inputs."""
     previous = previous_durations or {}
     extent = manifest.timeline_duration_seconds
     placed = is_arranged(manifest)
+    boundaries = set(reserved_starts)
+    if extent is not None:
+        boundaries.add(extent)
+    boundaries.update(
+        e.timeline_start_seconds
+        for e in manifest.video_entries
+        if e.enabled and e.timeline_start_seconds is not None
+    )
 
-    def slot_end(entry, start, old, duration):
-        """A longer take keeps its open end where it fits. Otherwise it stops at the next clip."""
+    def slot_end(entry, start, end, duration):
+        """Keep a replacement inside the space left by the other shots."""
         position = entry.timeline_start_seconds
-        if position is None or entry.source_key in returning:
-            return old
-        limits = [
-            e.timeline_start_seconds
-            for e in manifest.video_entries
-            if e.enabled and (e.timeline_start_seconds or 0) > position + TIMELINE_EPSILON
-        ]
-        room = min((*limits, *(() if extent is None else (extent,))), default=math.inf) - position
-        if duration - start <= room + TIMELINE_EPSILON:
-            return None
-        return round(start + room, 12) if room > TIMELINE_EPSILON else old
+        if position is None:
+            return end
+        limits = (t for t in boundaries if t > position + TIMELINE_EPSILON)
+        room = min(limits, default=math.inf) - position
+        if (end or duration) - start <= room + TIMELINE_EPSILON:
+            return end
+        return round(start + room, 12)
 
     def fit_trim(entry):
         duration = source_durations.get(entry.source_key)
@@ -69,18 +75,19 @@ def fit_manifest(
             return entry
         start, end = entry.trim_start_seconds, entry.trim_end_seconds
         old = previous.get(entry.source_key)
-        if (
-            placed
-            and isinstance(entry, EditingVideoEntryV2)
-            and end is None
-            and old
-            and start < old < duration
-        ):
-            end = slot_end(entry, start, old, duration)
-        if start >= duration or (end is not None and end > duration + TIMELINE_EPSILON):
+        short = start >= duration or (end is not None and end > duration + TIMELINE_EPSILON)
+        if short:
             if end is not None:
                 end = min(duration, round(end - start, 12))
             start = 0.0
+        # Undo restores the original trim even when the current take has not changed.
+        needs_fit = short or entry.source_key in refitting or entry.source_key in returning
+        if (
+            placed
+            and isinstance(entry, EditingVideoEntryV2)
+            and (needs_fit or (old and old < duration))
+        ):
+            end = slot_end(entry, start, end, duration)
         if (start, end) == (entry.trim_start_seconds, entry.trim_end_seconds):
             return entry
         return entry.model_copy(update={"trim_start_seconds": start, "trim_end_seconds": end})
@@ -149,6 +156,21 @@ def fit_manifest(
     )
 
 
+def metadata_after_edit(
+    node: CanvasNodeV2, current: EditingManifestV2, updated: EditingManifestV2
+) -> dict:
+    """A change to a fitted entry replaces its saved cut, even if only the gain changed."""
+    detached = node.metadata.get("_detached_editing_inputs", {})
+    if not (trims := detached.get("trims")):
+        return node.metadata
+    kept = {
+        key: trims[key]
+        for entry in updated.video_entries
+        if (key := entry.binding_id or entry.asset_id) in trims and entry in current.video_entries
+    }
+    return {**node.metadata, "_detached_editing_inputs": {**detached, "trims": kept}}
+
+
 def reconcile_editing_sources(
     editor: CanvasNodeV2,
     bindings: Collection[CanvasBindingV2],
@@ -198,8 +220,13 @@ def reconcile_editing_sources(
     }
     aliases.discard(None)
     returning = set()
+    refitting = set()
 
     def current(entry):
+        # Detach the author's cut, not the temporary trim of the current take.
+        if trim := detached.get("trims", {}).get(entry.binding_id or entry.asset_id):
+            entry = entry.model_copy(update=trim)
+            refitting.add(entry.source_key)
         if entry.asset_id in by_asset and entry.asset_id not in sources:
             return entry.model_copy(
                 update={"asset_id": None, "binding_id": by_asset[entry.asset_id]}
@@ -268,18 +295,40 @@ def reconcile_editing_sources(
 
     kept = tuple(e for e in videos if available(e))
     bgm = next((e for e in sounds if available(e)), None)
+    durations = dict(source_durations)
+    if editor.metadata.get("codex_plan_purpose") == "film":
+        for entry in kept:
+            if entry.source_key in durations:
+                durations[entry.source_key] = playable_duration(entry, durations[entry.source_key])
     fitted = fit_manifest(
         manifest.model_copy(update={"video_entries": kept, "bgm": bgm}),
-        source_durations,
+        durations,
         previous_durations=previous,
         returning=returning,
+        refitting=refitting,
+        reserved_starts={
+            e.timeline_start_seconds
+            for e in videos
+            if e.enabled and e.timeline_start_seconds is not None and not available(e)
+        },
     )
+    trims = {
+        original.binding_id or original.asset_id: {
+            "trim_start_seconds": original.trim_start_seconds,
+            "trim_end_seconds": original.trim_end_seconds,
+        }
+        for original, shown in zip(kept, fitted.video_entries, strict=True)
+        if original.timeline_start_seconds is not None
+        and (original.trim_start_seconds, original.trim_end_seconds)
+        != (shown.trim_start_seconds, shown.trim_end_seconds)
+    }
     missing = [[i, e.model_dump(mode="json")] for i, e in enumerate(videos) if not available(e)]
     missing_sounds = [e.model_dump(mode="json") for e in sounds if not available(e)]
     disconnected = {k: node for k, node in sources.items() if node not in live}
-    if missing or missing_sounds or disconnected:
+    if missing or missing_sounds or disconnected or trims:
         hidden_ids = {e.binding_id for e in videos if e.binding_id and not available(e)}
         metadata["_detached_editing_inputs"] = {
+            "trims": trims,
             "videos": missing,
             "sounds": missing_sounds,
             "sources": disconnected,

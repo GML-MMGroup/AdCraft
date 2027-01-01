@@ -83,6 +83,16 @@ def test_a_new_take_is_cut_only_where_its_slot_ends(starts, extent, old, new, en
     assert fitted.timeline_duration_seconds == extent
 
 
+def test_shortening_past_an_open_in_point_does_not_move_the_next_shots():
+    cut = _cut(0, 1, 2, extent=3, trim_start_seconds=2)
+    a, b, c = (entry.source_key for entry in cut.video_entries)
+    fitted = fit_manifest(cut, {a: 2, b: 1, c: 1}, previous_durations={a: 3})
+    first, *rest = fitted.video_entries
+    assert (first.trim_start_seconds, first.trim_end_seconds) == (0, 1)
+    assert rest == list(cut.video_entries[1:])
+    assert fitted.timeline_duration_seconds == 3
+
+
 def _assert_cut(manifest, lengths):
     extent = manifest["timeline_duration_seconds"]
     cursor = footage = spaces = 0.0
