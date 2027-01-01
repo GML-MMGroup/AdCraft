@@ -534,6 +534,59 @@ describe("reconciles the saved browser edit with assembly", () => {
       for (const seconds of [1, 0.5]) expect(end(seconds)).toEqual([[3 + seconds, 1]]);
     });
 
+  describe("with an end that was made longer by hand", () => {
+    function film() {
+      const { save, manifest } = assemble();
+      const { bgm } = manifest;
+      manifest.bgm = null;
+      manifest.timeline_duration_seconds = 6;
+      const tail = () => save().project.scenes[0].tracks.find(track => track.id === "timeline-duration")!.elements[0];
+      tail().duration = 1.9;
+      // The length of the last shot and of the whole plan gives the end of the music and of the cut.
+      const plan = (seconds: number, length = 6) => {
+        manifest.video_entries[1].trim_end_seconds = seconds;
+        manifest.timeline_duration_seconds = length;
+        manifest.manifest_revision++;
+        const next = save();
+        const sound = next.project.scenes[0].tracks.find(track => track.id === "bgm")?.elements.at(-1);
+        return [sound ? sound.startTime + sound.duration : 0, next.project.metadata.duration].map(time => Number(time.toFixed(6)));
+      };
+      return { save, plan, tail, play: () => { manifest.bgm = bgm; }, stop: () => { manifest.bgm = null; } };
+    }
+
+    it("keeps it while music covers it after a shorter take", () => {
+      const { plan, play, stop } = film();
+      play();
+      for (const [seconds, music, end] of [[2, 6, 6.9], [1, 5.9, 5.9], [0.5, 5.4, 5.4], [2, 6, 6.9], [1, 5.9, 5.9]]) {
+        expect(plan(seconds)).toEqual([music, end]);
+      }
+      stop();
+      for (const seconds of [1, 2]) expect(plan(seconds)).toEqual([0, 4.9 + seconds]);
+    });
+
+    it("keeps it through a plan with a longer end", () => {
+      const { plan } = film();
+      for (const length of [6, 8, 6]) expect(plan(2, length)).toEqual([0, 6.9]);
+    });
+
+    it.each([[1.4, 1.4], [0.4, 1.4]])("takes over what is left after it was made %s seconds long", (length, later) => {
+      const { plan, tail } = film();
+      plan(1);
+      tail().duration = length;
+      expect(plan(2)).toEqual([0, 5 + length]);
+      expect(plan(2, 7)).toEqual([0, 5 + later]);
+    });
+
+    it("follows the plan again once it was removed under music", () => {
+      const { save, plan, play } = film();
+      play();
+      expect(plan(2)).toEqual([6, 6.9]);
+      save().project.scenes[0].tracks.splice(2, 1);
+      expect(plan(1)).toEqual([5, 5]);
+      expect(plan(1, 7)).toEqual([6, 6]);
+    });
+  });
+
   it("adds to an end that was made shorter by hand when the plan gets longer", () => {
     const { save, manifest } = assemble();
     manifest.bgm = null;

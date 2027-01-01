@@ -6,7 +6,7 @@ import { canvasNodeDisplayName } from "../../canvas/canvasNodeDisplayName.ts";
 import { normalizeEditingNodeContentV2 } from "../../model/normalizers.ts";
 import { buildEditingInputs } from "../editingModel.ts";
 import { buildPlayableEditingSequence } from "../editingPlayableSequence.ts";
-import { mediaFor, mergeTimeline } from "./mergeTimeline.ts";
+import { emptyTail, mediaFor, mergeTimeline } from "./mergeTimeline.ts";
 
 export type CutiaProject = TProject;
 export interface CutiaMedia {
@@ -32,7 +32,7 @@ export interface CutiaManifest {
   revision: number;
   clips: { referenceId: string; sourceNodeId?: string; assetId: string; versionId?: string; waiting?: true }[];
   timing?: AssemblyTiming[];
-  // The length that assembly gave the cut, or zero once somebody made the empty end longer.
+  // The length of the cut without what somebody added to its empty end.
   length?: number;
 }
 
@@ -252,11 +252,8 @@ function buildSnapshot(
     }
     tracks.push({ id: "bgm", name: "BGM", type: "audio", muted: false, elements });
   }
-  // Cutia derives duration from its elements. Preserve an existing empty tail as
-  // an editable, transparent spacer instead of silently shortening the film.
   const lastEnd = Math.max(0, ...tracks.flatMap(track => track.elements.map(element => element.startTime + element.duration)));
-  if (sequence.duration > lastEnd + 0.001) tracks.push({ id: "timeline-duration", type: "text", name: "Timeline duration", hidden: true,
-    elements: [{ type: "text", fontSize: 15, fontFamily: "Arial", color: "#ffffff", backgroundColor: "transparent", textAlign: "center", fontWeight: "normal", fontStyle: "normal", textDecoration: "none", trimStart: 0, trimEnd: 0, transform: { scale: 1, position: { x: 0, y: 0 }, rotate: 0 }, id: "timeline-tail", name: "Empty tail", content: "", startTime: lastEnd, duration: sequence.duration - lastEnd, opacity: 0 }] });
+  if (sequence.duration > lastEnd + 0.001) tracks.push(emptyTail(lastEnd, sequence.duration - lastEnd));
   const manifest: Required<CutiaManifest> = {
     revision: content.manifest.manifest_revision,
     clips: [...sequence.videos, bgm]

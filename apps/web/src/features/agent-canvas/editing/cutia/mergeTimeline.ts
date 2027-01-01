@@ -1,4 +1,4 @@
-import type { AudioElement, AudioTrack, TimelineElement, TimelineTrack, VideoTrack } from "../../../../../vendor/cutia/src/types/timeline";
+import type { AudioElement, AudioTrack, TextTrack, TimelineElement, TimelineTrack, VideoTrack } from "../../../../../vendor/cutia/src/types/timeline";
 import type { AssemblyTiming, CutiaManifest, CutiaMedia, CutiaSnapshot } from "./project.ts";
 import { gaps, identifyPieces, keepDigits, placeSequence, sameTrim, type Times } from "./mainSequence.ts";
 
@@ -69,6 +69,13 @@ export function mediaFor(media: CutiaMedia[], source: CutiaMedia) {
 
 function endOf(items: AssemblyTiming[]) {
   return Math.max(0, ...items.map(item => item.startTime + item.duration));
+}
+
+// Cutia derives duration from its elements. Preserve an existing empty tail as
+// an editable, transparent spacer instead of silently shortening the film.
+export function emptyTail(startTime: number, duration: number): TextTrack {
+  return { id: "timeline-duration", type: "text", name: "Timeline duration", hidden: true,
+    elements: [{ type: "text", fontSize: 15, fontFamily: "Arial", color: "#ffffff", backgroundColor: "transparent", textAlign: "center", fontWeight: "normal", fontStyle: "normal", textDecoration: "none", trimStart: 0, trimEnd: 0, transform: { scale: 1, position: { x: 0, y: 0 }, rotate: 0 }, id: "timeline-tail", name: "Empty tail", content: "", startTime, duration, opacity: 0 }] };
 }
 
 // What a plan leaves empty after its last picture.
@@ -183,16 +190,9 @@ export function mergeTimeline(
   const spacer = scene.tracks.find(track => track.id === "timeline-duration");
   const previousMusic = baseline.timing.filter(item => item.id.startsWith("bgm:"));
   const loops = bgm?.elements ?? [];
+  const space = spacer?.elements ?? [];
   const previousEnd = endOf(old);
-  // A plan keeps its length when a take gets shorter. The cut keeps the length of its empty end
-  // instead. Only a plan that moved its end adds to it.
-  const empty = Math.max(0, endOf([...loops, ...spacer?.elements ?? []]) - previousEnd);
-  const [former, plannedEmpty] = [emptyEnd(baseline.timing), emptyEnd(manifest.timing)];
-  const sameEnd = Math.abs(endOf(manifest.timing) - endOf(baseline.timing)) < 0.001;
-  const added = sameEnd ? 0 : Math.max(0, plannedEmpty - former);
-  const stretched = spacer && endOf(spacer.elements) > (baseline.length ?? endOf(baseline.timing)) + 0.001;
-  const length = end + (stretched ? empty : Math.min(plannedEmpty, Math.min(empty, former) + added));
-  manifest.length = stretched ? 0 : length;
+  const empty = Math.max(0, endOf([...loops, ...space]) - previousEnd);
   const loopGaps = gaps(loops);
   const automaticMusic = [previousMusic, fitMusic(previousMusic, previousEnd + empty)].some(sequence => {
     const plannedGaps = gaps(sequence);
@@ -200,6 +200,16 @@ export function mergeTimeline(
       && loopGaps.get(item.id)?.gap === plannedGaps.get(item.id)?.gap);
   });
   followPictures(scene.tracks, old, main, before, after, original, automaticMusic);
+
+  // A plan keeps its length when a take gets shorter. The cut keeps the length of its empty end
+  // instead. Only a plan that moved its end adds to it. An end that somebody made longer stays.
+  const given = baseline.length ?? endOf(baseline.timing);
+  const [former, next] = [emptyEnd(baseline.timing), emptyEnd(manifest.timing)];
+  const stretched = endOf(automaticMusic ? [...loops, ...space] : space) > given + 0.001;
+  const moved = Math.abs(endOf(manifest.timing) - endOf(baseline.timing)) > 0.001;
+  const added = moved && !stretched ? Math.max(0, next - former) : 0;
+  manifest.length = end + Math.min(next, Math.min(empty, former, Math.max(0, given - previousEnd)) + added);
+  const length = stretched ? end + empty : manifest.length;
 
   if (automaticMusic && music) {
     const source = sources.find(item => item.type === "audio");
@@ -215,11 +225,11 @@ export function mergeTimeline(
     scene.tracks = scene.tracks.filter(track => track !== bgm);
   }
   const startTime = Math.max(end, endOf(scene.tracks.find(track => track.id === "bgm")?.elements ?? []));
-  const tail = spacer ?? planned.find(track => track.id === "timeline-duration");
-  if (!tail?.elements[0] || length < startTime + 0.001) scene.tracks = scene.tracks.filter(track => track !== spacer);
+  const room = length - startTime;
+  if (space[0] && room > 0.001) Object.assign(space[0], { startTime, duration: room });
   else {
-    Object.assign(tail.elements[0], { startTime, duration: length - startTime });
-    if (!spacer) scene.tracks.push(tail);
+    scene.tracks = scene.tracks.filter(track => track !== spacer);
+    if (room > 0.001) scene.tracks.push(emptyTail(startTime, room));
   }
   for (const track of scene.tracks) for (const item of track.elements) keepDigits(item, times.get(item.id));
   project.metadata.duration = Math.max(0, ...scene.tracks.map(track => endOf(track.elements)));
