@@ -70,8 +70,11 @@ function launch(command, args, { env, platform, spawnImpl, signal }) {
   });
 }
 
-/** Failure to open a browser must never undo a successful operation on a project. */
-export async function openBrowser(value, { env = process.env, platform = process.platform, spawnImpl = spawn, signal, mcp = false } = {}) {
+/**
+ * Failure to open a browser must never undo a successful operation on a project.
+ * Windows closes what an MCP server starts together with its chat. Such a server passes windowsTask.
+ */
+export async function openBrowser(value, { env = process.env, platform = process.platform, spawnImpl = spawn, signal, windowsTask } = {}) {
   let url;
   try {
     url = new URL(value);
@@ -88,8 +91,7 @@ export async function openBrowser(value, { env = process.env, platform = process
   }
 
   try {
-    if (platform === "win32" && mcp) {
-      const { windowsTask } = await import("./stack.mjs");
+    if (platform === "win32" && windowsTask) {
       const opened = await windowsTask({ page: url.href, env }, { signal });
       if (opened) return opened;
       return { opened: false, reason: "Windows could close the browser with this chat. Open the link manually." };

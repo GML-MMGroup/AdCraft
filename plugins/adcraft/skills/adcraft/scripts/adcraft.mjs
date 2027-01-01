@@ -12,6 +12,9 @@ if (args[0] === "mcp") {
   const write = process.stdout.write.bind(process.stdout);
   process.stdout.write = process.stderr.write.bind(process.stderr);
   const { serve } = await import("./lib/mcp.mjs");
+  // An update can remove these files while the conversation is open. A module that fails reports it when called.
+  const { loadOperations } = await import("./lib/tools.mjs");
+  await loadOperations().catch(() => {});
   serve(write);
 } else {
   const { runCli } = await import("./lib/cli.mjs");

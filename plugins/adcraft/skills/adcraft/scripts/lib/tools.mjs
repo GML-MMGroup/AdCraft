@@ -85,7 +85,13 @@ const LAUNCHES = { readOnlyHint: false, destructiveHint: false, idempotentHint: 
 /** These can send the user's prompt and references to the configured model provider. */
 const GENERATES = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
-const operation = (module, name) => async (ctx, input) => (await import(`./ops/${module}.mjs`))[name](ctx, input);
+const modules = new Set();
+const load = module => import(`./ops/${module}.mjs`);
+const operation = (module, name) => {
+  modules.add(module);
+  return async (ctx, input) => (await load(module))[name](ctx, input);
+};
+export const loadOperations = () => Promise.all([...modules].map(load));
 
 // A single request timeout is insufficient for a batch of downloads or polling and preview.
 // Leave time for the reply and stop outstanding HTTP work when the call expires.

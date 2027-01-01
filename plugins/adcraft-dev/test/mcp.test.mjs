@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -69,12 +69,12 @@ const stub = `
   };
 `;
 
-async function server(t, { mock = false, env = {} } = {}) {
+async function server(t, { mock = false, env = {}, entry = fileURLToPath(script) } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "adcraft-mcp-"));
   const args = ["--import", guard.href];
   if (mock) args.push("--import", "data:text/javascript," + encodeURIComponent(stub));
   const start = performance.now();
-  const child = spawn(process.execPath, [...args, fileURLToPath(script), "mcp"], {
+  const child = spawn(process.execPath, [...args, entry, "mcp"], {
     cwd: dir, windowsHide: true, env: {
       ...process.env, CLAUDE_PROJECT_DIR: "", ADCRAFT_NO_BROWSER: "1",
       ADCRAFT_URL: process.env.ADCRAFT_TEST_URL || "http://127.0.0.1:1",
@@ -178,6 +178,25 @@ test("March 2025 batches combine asynchronous replies and exclude notifications"
 test("future handshake clients get the latest handshake revision", { timeout: 4000 }, async (t) => {
   const p = await server(t);
   assert.equal((await p.initialize("2099-01-01")).protocolVersion, "2025-11-25");
+  await p.close();
+});
+
+// Codex empties the folder of the old version when it installs a new one, even while conversations use it.
+test("an open conversation keeps its tools after an update removed the plugin's files", { timeout: 8000 }, async (t) => {
+  const copy = await mkdtemp(join(tmpdir(), "adcraft-update-"));
+  t.after(() => rm(copy, { recursive: true, force: true }));
+  await cp(new URL(".", script), copy, { recursive: true });
+  const p = await server(t, { entry: join(copy, "adcraft.mjs") });
+  await p.initialize();
+  await rm(join(copy, "lib"), { recursive: true });
+  const project_id = "proj_1";
+  const calls = { status: {}, projects: {}, draw: { project_id, prompt: "x" }, canvas: { project_id }, save: { project_id },
+    chat: { project_id, message: "x" }, tasks: { project_id }, film: { project_id }, export: { project_id } };
+  for (const [id, [verb, args]] of Object.entries(calls).entries()) {
+    p.send(id + 1, "tools/call", { name: "adcraft_" + verb, arguments: args });
+    const { ok, error } = body(await p.read());
+    assert.ok(ok || !["internal_error", "invalid_arguments"].includes(error.code), verb + " " + error?.code);
+  }
   await p.close();
 });
 

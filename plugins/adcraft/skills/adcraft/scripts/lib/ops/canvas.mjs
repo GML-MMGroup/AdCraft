@@ -6,6 +6,7 @@ import { AdcraftError, toAdcraftError } from "../errors.mjs";
 import { previewFor } from "../media.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
 import { describeAttempts, openWork, stopReason, stopped } from "./codex-work.mjs";
+import { readDirector } from "./director.mjs";
 import { projectWork, readReport } from "../codex-folder.mjs";
 import { taskTitle, taskTitles } from "../title.mjs";
 import { checkFilm, executorFor, filmGuidance, projectState, updateRequired, usesCodex } from "./executor.mjs";
@@ -517,7 +518,7 @@ async function poll(ctx, project, { nodeIds, turnId, director, canvasView, waitS
   checkCancelled(ctx);
   const start = Date.now();
   const deadline = start + waitSeconds * 1000;
-  const read = director && (await import("./director.mjs")).readDirector;
+  const read = director && readDirector;
   const watchNodes = !turnId || nodeIds?.length;
   const observed = new Set();
   for (let attempt = 0; ; attempt++) {

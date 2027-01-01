@@ -2,9 +2,10 @@ import { openBrowser as launch } from "./browser.mjs";
 import { loadConfig } from "./config.mjs";
 import { AdcraftError, toAdcraftError } from "./errors.mjs";
 import { ApiClient } from "./http.mjs";
+import { findEndpoints as locate, windowsTask } from "./stack.mjs";
 import { createStateStore, StateStore } from "./state.mjs";
 
-export const VERSION = "1.0.0";
+export const VERSION = "1.1.0";
 
 export function success({ summary, data }) {
   return { ok: data?.state !== "failed", summary, ...data };
@@ -66,10 +67,7 @@ class IsolatedState extends StateStore {
   }
 }
 
-async function discover(ctx) {
-  const { findEndpoints } = await import("./stack.mjs");
-  return findEndpoints(ctx, { includeMode: true });
-}
+const discover = (ctx) => locate(ctx, { includeMode: true });
 
 // A cancelled caller leaves the shared health check running only if another call still needs it.
 async function probe(ctx, signal, findEndpoints) {
@@ -112,7 +110,7 @@ export async function createSession({
       },
       async openBrowser(url) {
         try {
-          return await openBrowser(url, { env, signal, mcp });
+          return await openBrowser(url, { env, signal, windowsTask: mcp ? windowsTask : null });
         } catch {
           return { opened: false, reason: "Open the link manually in your browser." };
         }

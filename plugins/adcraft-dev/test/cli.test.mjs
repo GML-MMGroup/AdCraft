@@ -81,7 +81,8 @@ test("help covers the tool inventory, flags, version and exit codes", async (t) 
   assert.match(draw, /--no-open/);
   assert.match(draw, /--references.*repeatable/);
   assert.match(draw, /--wait-seconds.*45.*40/);
-  assert.match(json("--version").summary, /^\d+\.\d+\.\d+$/);
+  const manifest = new URL("../../adcraft/.codex-plugin/plugin.json", import.meta.url);
+  assert.equal(json("--version").summary, JSON.parse(await readFile(manifest, "utf8")).version);
 });
 
 test("plan accepts repeated JSON items or an array and rejects malformed input without echoing it", async t => {
