@@ -209,7 +209,9 @@ export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = fa
         Object.assign(result, skippedNode(workflow, node, byId, zh));
       }
     }
-    if (node.latest_attempt?.status === "cancelled" && status === "draft") result.error = "Generation was cancelled.";
+    if (node.latest_attempt?.status === "cancelled" && status === "draft" && !rewritten(node, state)) {
+      result.error = "Generation was cancelled.";
+    }
     if (status === "ready" && node.output_asset_id) {
       result.asset_id = node.output_asset_id;
       if (node.output_asset_version_id) result.asset_version_id = node.output_asset_version_id;

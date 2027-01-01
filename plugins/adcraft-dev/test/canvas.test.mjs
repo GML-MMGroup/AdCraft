@@ -198,6 +198,8 @@ test("text written by hand after a failed run is ready", () => {
   const failed = ["failed", "Stopped"];
   assert.deepEqual(shown(state), [failed, ["ready", undefined], ["draft", undefined]]);
   assert.deepEqual(shown(undefined), [failed, failed, failed]);
+  Object.assign(latest_attempt, { status: "cancelled", error: null });
+  assert.deepEqual(shown(state), [["cancelled", undefined], ["ready", undefined], ["draft", undefined]]);
   // A run that began after the state was read is not over.
   latest_attempt.status = "running";
   assert.deepEqual(shown(state).map(([status]) => status), ["working", "working", "working"]);
