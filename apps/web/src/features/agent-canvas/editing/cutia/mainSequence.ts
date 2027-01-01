@@ -58,7 +58,7 @@ export function placeSequence(main: VideoTrack, planned: Clip[], before: Times, 
     const id = shot(item);
     const prior = before.get(id);
     if (!prior || after.has(id) || counts.get(id)! > 1 || item.id !== id
-      || previous.get(item.id)?.gap !== baseline.get(id)?.gap || !unmodified(item, prior)) return true;
+      || previous.get(item.id)!.gap > baseline.get(id)!.gap || !unmodified(item, prior)) return true;
     const rank = baseline.get(id)!;
     if (rank.previous === (i ? shot(saved[i - 1]) : undefined)) return false;
     return saved.some((other, j) => {
@@ -121,8 +121,12 @@ export function placeSequence(main: VideoTrack, planned: Clip[], before: Times, 
     const left = result.at(-1);
     const automatic = !edited && item.id === id;
     const target = plan.get(id);
-    const gap = automatic && target && target.previous === (left && shot(left))
-      ? target.gap : old && old.previous === left?.id ? old.gap : 0;
+    let gap = old && old.previous === left?.id ? old.gap : 0;
+    if (automatic && target && target.previous === (left && shot(left))) {
+      // The plan leaves a shot in its slot when the one before it gets shorter or goes away.
+      // Only a gap that the plan moved the shot for belongs to the cut.
+      gap = prior?.startTime === next?.startTime ? Math.min(target.gap, baseline.get(id)!.gap) : target.gap;
+    }
     placed.startTime = end + gap;
     end = placed.startTime + placed.duration;
     result.push(placed);

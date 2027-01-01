@@ -148,11 +148,11 @@ function CutiaSession(props: SessionProps) {
         && rendered?.snapshotKey === snapshotKey(saved.snapshot)) {
         rendered = { ...rendered, snapshotKey: snapshotKey(snapshot) };
       }
-      return { snapshot, baseline: automatic ? baseline : snapshot, rendered, automatic, autoKey: fresh && snapshotKey(fresh),
+      return { snapshot, rendered, automatic, autoKey: fresh && snapshotKey(fresh),
         shortened: !automatic && losesFootage(baseline, snapshot, refs),
         added, notes: legacyMigrationNotes(props.workflow, props.node), error: null };
     } catch (error) {
-      return { snapshot: null, baseline: null, added: [], notes: [], error: error instanceof Error ? error.message : "Unable to open the editing project." };
+      return { snapshot: null, added: [], notes: [], error: error instanceof Error ? error.message : "Unable to open the editing project." };
     }
   });
   const [loaded, setLoaded] = useState(false);
@@ -217,7 +217,7 @@ function CutiaSession(props: SessionProps) {
   }, [checkCut]);
 
   const queue = useRef<CutiaSaveQueue | null>(null);
-  if (!queue.current && initial.baseline) queue.current = new CutiaSaveQueue(initial.baseline, async (next, isAutomatic) => {
+  if (!queue.current && initial.snapshot) queue.current = new CutiaSaveQueue(initial.snapshot, async (next, isAutomatic) => {
     await saveCut({ ...savedState.current, snapshot: next, automatic: isAutomatic });
   }, (state, failure) => {
     if (!mounted.current) return;

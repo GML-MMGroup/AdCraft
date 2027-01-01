@@ -67,6 +67,10 @@ export function mediaFor(media: CutiaMedia[], source: CutiaMedia) {
   return added;
 }
 
+function endOf(items: AssemblyTiming[]) {
+  return Math.max(0, ...items.map(item => item.startTime + item.duration));
+}
+
 function fitMusic<T extends AssemblyTiming>(items: T[], end: number) {
   return items.filter(item => item.startTime < end).map(item => {
     const duration = Math.min(item.duration, end - item.startTime);
@@ -168,12 +172,16 @@ export function mergeTimeline(
 
   const { saved: old, end } = placeSequence(main, video.elements.sort((a, b) => a.startTime - b.startTime), before, after,
     new Map(media.map(item => [item.id, item.duration])));
-  const last = video.elements.at(-1);
-  const resized = end !== (last ? last.startTime + last.duration : 0);
   const bgm = scene.tracks.find((track): track is AudioTrack => track.id === "bgm" && track.type === "audio");
+  const spacer = scene.tracks.find(track => track.id === "timeline-duration");
   const previousMusic = baseline.timing.filter(item => item.id.startsWith("bgm:"));
   const loops = bgm?.elements ?? [];
-  const previousEnd = old.length ? old.at(-1)!.startTime + old.at(-1)!.duration : 0;
+  const previousEnd = endOf(old);
+  // The plan also keeps its length when a take gets shorter. A cut without an empty end
+  // gets one only from a plan that became longer.
+  const emptyEnd = endOf([...loops, ...spacer?.elements ?? []]) > previousEnd + 0.001
+    || endOf(manifest.timing) > endOf(baseline.timing) + 0.001;
+  const resized = !emptyEnd || end !== endOf(video.elements);
   const loopGaps = gaps(loops);
   const automaticMusic = [previousMusic, fitMusic(previousMusic, previousEnd)].some(sequence => {
     const plannedGaps = gaps(sequence);
@@ -196,11 +204,10 @@ export function mergeTimeline(
     scene.tracks = scene.tracks.filter(track => track !== bgm);
   }
   const tail = !resized && planned.find(track => track.id === "timeline-duration");
-  const spacer = scene.tracks.find(track => track.id === "timeline-duration");
   if (spacer?.elements[0] && sameTrim(spacer.elements[0], before.get("timeline-tail"))) {
     scene.tracks = scene.tracks.filter(track => track !== spacer);
     if (tail) scene.tracks.push(tail);
   } else if (tail && !spacer && !before.has("timeline-tail")) scene.tracks.push(tail);
-  project.metadata.duration = Math.max(0, ...scene.tracks.flatMap(track => track.elements.map(item => item.startTime + item.duration)));
+  project.metadata.duration = Math.max(0, ...scene.tracks.map(track => endOf(track.elements)));
   return { ...saved, project, media, manifest };
 }

@@ -380,6 +380,53 @@ describe("reconciles the saved browser edit with assembly", () => {
     expect(timing(save(), "timeline-duration")).toEqual([["timeline-tail", 4, 3, 0, 0]]);
   });
 
+  it.each([false, true])("closes the holes that shorter takes leave in the planned slots of a hand-made cut (music=%s)", music => {
+    const { save, cut, manifest } = assemble();
+    if (!music) manifest.bgm = null;
+    Object.assign(save().project.scenes[0].tracks[0].elements[1], { opacity: 0.62 });
+    // The server keeps the start times and the length of a laid out timeline.
+    for (const entry of manifest.video_entries) entry.trim_end_seconds = 1;
+    manifest.manifest_revision++;
+    const next = save();
+    expect(timing(next)).toEqual([["video:a", 0, 1, 0, 3], ["video:b", 1, 1, 0, 3]]);
+    expect(timing(next, "native-audio")).toEqual([["audio:a", 0, 1, 0, 3], ["audio:b", 1, 1, 0, 3]]);
+    expect(timing(next, "timeline-duration")).toEqual([]);
+    expect(next.project.metadata.duration).toBe(2);
+    if (music) expect(timing(next, "bgm")[0].slice(1, 3)).toEqual([0, 2]);
+    // An export stays current when the server closes the same holes later.
+    const exported = snapshotKey(next);
+    cut(["a", 1], ["b", 1]);
+    expect(snapshotKey(save())).toBe(exported);
+  });
+
+  it("removes an untouched shot with the plan although the hole before it was closed", () => {
+    const { save, cut, manifest } = assemble();
+    save();
+    manifest.video_entries[0].trim_end_seconds = 1;
+    manifest.manifest_revision++;
+    expect(timing(save()).map(([, start]) => start)).toEqual([0, 1]);
+    cut(["a", 1]);
+    expect(timing(save()).map(([id]) => id)).toEqual(["video:a"]);
+  });
+
+  it("adds no empty end to a split cut when its shorter take is accepted", () => {
+    const { save, cut, manifest, workflow } = assemble();
+    manifest.bgm = null;
+    cut(["a", 4]);
+    const { elements } = save().project.scenes[0].tracks[0];
+    elements.push({ ...elements[0], id: "right", startTime: 1.5, trimStart: 1.5, duration: 2.5, opacity: 0.62 } as never);
+    Object.assign(elements[0], { duration: 1.5, trimEnd: 2.5 });
+    Object.assign(workflow.assets.find(asset => asset.asset_id === "a")!, { duration_seconds: 1, version_id: "short" });
+    manifest.video_entries[0].trim_end_seconds = 1;
+    manifest.manifest_revision++;
+    const next = save();
+    expect(timing(next)).toEqual([["video:a", 0, 1, 0, 0]]);
+    expect(timing(next, "timeline-duration")).toEqual([]);
+    const exported = snapshotKey(next);
+    cut(["a", 1]);
+    expect(snapshotKey(save())).toBe(exported);
+  });
+
   it("keeps a pre-manifest edit intact when adopting the new baseline", () => {
     const { save, cut } = assemble();
     const first = save();

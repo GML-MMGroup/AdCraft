@@ -355,7 +355,7 @@ describe("Cutia editing host", () => {
     expect(onAddRenderedAssetToCanvas).toHaveBeenCalledWith(asset);
   });
 
-  it.each([false, true])("shows newly placed clips and only saves an automatic refresh (automatic=%s)", async automatic => {
+  it.each([false, true])("shows newly placed clips and saves nothing until an edit (automatic=%s)", async automatic => {
     const fixture = editingFixture();
     const { node, workflow, snapshot } = fixture;
     node.parameters[CUTIA_PROJECT_KEY] = { snapshot, automatic, export: { assetId: "render", snapshotKey: snapshotKey(snapshot) } };
@@ -371,13 +371,13 @@ describe("Cutia editing host", () => {
     const updated = post.mock.calls[0][0].snapshot;
     expect(updated.project.scenes[0].tracks[0].elements).toHaveLength(2);
     await send("flush", { snapshot: { ...updated, manifest: undefined }, requestId: "flush" });
-    if (!automatic) {
-      expect(patchNode).not.toHaveBeenCalled();
-      updated.project.settings.fps = 24;
-      await send("flush", { snapshot: updated, requestId: "edited" });
-    }
+    // Another window may be editing this cut. Opening and closing must not interrupt it.
+    expect(patchNode).not.toHaveBeenCalled();
+    const edited = structuredClone(updated);
+    edited.project.settings.fps = 24;
+    await send("flush", { snapshot: edited, requestId: "edited" });
     expect(patchNode).toHaveBeenCalledOnce();
-    expect(patchNode.mock.calls[0][1].parameters[CUTIA_PROJECT_KEY].automatic).toBe(automatic);
+    expect(patchNode.mock.calls[0][1].parameters[CUTIA_PROJECT_KEY].automatic).toBe(false);
     expect(patchNode.mock.calls[0][1].parameters[CUTIA_PROJECT_KEY].snapshot.manifest).toMatchObject({ revision: 3 });
   });
 
