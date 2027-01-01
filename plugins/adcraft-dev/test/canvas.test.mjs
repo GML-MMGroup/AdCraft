@@ -74,6 +74,12 @@ test("versioned content links prefer the web origin and also work with the API a
   assert.equal(direct.prompt, "full prompt");
 });
 
+test("a text that was cleared is a draft again, and older fields do not stand in for it", () => {
+  const texts = [{ content: "", script_text: "Old words" }, {}, { content: "New words" }, { script_text: "Old words" }];
+  const nodes = texts.map((structured_content, i) => node("n" + i, "ready", { node_type: "script", structured_content }));
+  assert.deepEqual(summarizeNodes({ nodes }, {}).map(({ status }) => status), ["draft", "draft", "ready", "ready"]);
+});
+
 test("canvas keeps 100 nodes compact, filters connections and adds at most four requested previews",
   async () => {
     const { ctx, workflow, calls } = fixture(Array.from({ length: 100 }, (_, i) => node("n" + i, "ready", {
@@ -181,7 +187,7 @@ test("a Codex node shows how its own task ended and a failure before any task", 
 test("text written by hand after a failed run is ready", () => {
   const latest_attempt = { execution_id: "e", status: "failed", updated_at: "2026-01-01T10:00:00Z", error: { message: "Stopped" } };
   const script = (id, updated_at, status = "ready") =>
-    node(id, status, { node_type: "script", output_asset_id: null, updated_at, latest_attempt });
+    node(id, status, { node_type: "script", output_asset_id: null, updated_at, latest_attempt, structured_content: { content: "Shot 1." } });
   const workflow = { nodes: [
     script("before", "2026-01-01T09:00:00Z"), script("after", "2026-01-01T11:00:00Z"),
     script("empty", "2026-01-01T11:00:00Z", "draft"),

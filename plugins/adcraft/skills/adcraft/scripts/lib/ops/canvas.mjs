@@ -40,9 +40,12 @@ function checkCancelled(ctx) {
   if (ctx.signal?.aborted) throw new AdcraftError("cancelled", "The operation was cancelled.");
 }
 
+const isText = ({ node_type }) => node_type === "text" || node_type === "script";
+
 // Text can be written by hand after a run that stopped. Only the record of that run stays failed.
-function rewritten({ node_type, status, updated_at, latest_attempt: attempt }) {
-  return status === "ready" && ["text", "script"].includes(node_type) &&
+function rewritten(node) {
+  const { status, updated_at, latest_attempt: attempt } = node;
+  return status === "ready" && isText(node) &&
     ["failed", "blocked", "skipped_dependency", "cancelled"].includes(attempt?.status) &&
     Date.parse(updated_at) > Date.parse(attempt.updated_at);
 }
@@ -82,7 +85,8 @@ function statuses(nodes, runtime) {
   const waiting = new Map();
   for (const node of nodes) {
     const live = runtime?.node_runtime?.[node.node_id];
-    const status = nodeStatus(node, live);
+    let status = nodeStatus(node, live);
+    if (status === "ready" && isText(node) && !hasResult(node)) status = "draft";
     result.set(node.node_id, status);
     if (status !== "waiting" || blocked(node, live) || !runtime?.active_execution_id ||
         live?.execution_id !== runtime.active_execution_id) continue;
@@ -124,8 +128,9 @@ function waitReason(node, live, status) {
 }
 
 /** Something another node can use. The words of a text node count even if nobody ran it. */
-export function hasResult({ node_type, output_asset_id, structured_content }) {
-  if (!["text", "script"].includes(node_type)) return Boolean(output_asset_id);
+export function hasResult(node) {
+  const { output_asset_id, structured_content } = node;
+  if (!isText(node)) return Boolean(output_asset_id);
   const texts = ["content", "script_text", "text"].map((key) => structured_content?.[key]);
   return Boolean(texts.find((text) => typeof text === "string")?.trim());
 }

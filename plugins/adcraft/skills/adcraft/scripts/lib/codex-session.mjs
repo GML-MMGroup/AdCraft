@@ -68,6 +68,10 @@ export const sameModel = (one, other) => modelName(one) === modelName(other);
 export function workerChoice(previous, reported) {
   const { requested, used, reason, available } = reported;
   if (previous && !requested?.trim() && !used?.trim()) {
+    // The agreed model can leave the list later. Then only the user can choose another one.
+    if (previous.used && available?.length && !available.some(name => sameModel(name, previous.used))) {
+      return { selection: { requested: previous.used, available, reason: previous.used + " is no longer listed." } };
+    }
     return { selection: { ...previous, available: available ?? previous.available } };
   }
   const invalid = message => new AdcraftError("invalid_arguments", message);

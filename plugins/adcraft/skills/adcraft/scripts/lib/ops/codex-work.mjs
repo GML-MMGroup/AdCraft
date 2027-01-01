@@ -1,6 +1,6 @@
 import { AdcraftError } from "../errors.mjs";
 import { projectWork, readReport, recover } from "../codex-folder.mjs";
-import { taskTitle, taskTitles } from "../title.mjs";
+import { taskTitle, taskTitles, workerName } from "../title.mjs";
 import { projectState, updateRequired } from "./executor.mjs";
 
 const number = n => ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
@@ -118,7 +118,7 @@ export async function guidance(work, tasks, queued, recovery, report, brief) {
         next: step("adcraft_takeover", {}, zh ? "领取前先报告用户同意的模型。" : "Report the approved model before claiming.") };
     }
     const role = main ? "main" : task.kind === "text" ? "planning" : task.kind;
-    const label = main ? (zh ? "主代理" : "Main agent") : role;
+    const label = workerName(role, zh);
     const why = main ? (zh ? "主代理必须亲自调用该工具。" : "The main agent must call this tool.")
       : (zh ? "用实际执行的子代理和模型领取任务。" : "Claim for the selected worker and model.");
     const check = zh ? "先检查已有文件，无需重新生成。" : " Check existing files before generating again.";

@@ -140,6 +140,11 @@ test("a finished script credits the worker who wrote it, with the agreed model",
   const result = success("plan", await call("plan", { items: [script], writer: planner }));
   assert.deepEqual(sent(), [{ ...planner, model: agent_model.used }]);
   assert.match(result.summary, /《Script》.*成稿.*Planner/);
+  // Another title does not make the supervisor the author.
+  const renamed = { items: [{ ...script, title: "Final script" }], replace_finished: true };
+  assert.doesNotMatch(success("plan", await call("plan", renamed)).summary, /主代理|执笔/);
+  success("plan", await call("plan", { items: [{ ...script, item_key: "intro" }], writer: { role: "planning", label: "none", model: "" } }));
+  assert.deepEqual(sent().at(-1), { role: "planning", label: "文案子代理", model: agent_model.used });
 });
 
 test("a prompt that only postpones the work never becomes a worker's instruction", async t => {
@@ -153,8 +158,10 @@ test("a prompt that only postpones the work never becomes a worker's instruction
     keyframe("当前无视频生成器，只登记规划，不生成。"),
     keyframe("碗中升起热气。不生成关键帧、视频或声音，仅在画布保留分镜画面安排。"),
     keyframe("一碗红亮的燃面。", "镜1关键帧（仅规划）"),
+    keyframe("画面规划：本镜暂不生成。"),
     keyframe("One bowl. Planning only."),
     keyframe("One bowl. Do not generate yet."),
+    keyframe("One bowl.", "Shot 1 (draft only)"),
   ]) {
     const { error } = await call("plan", { items: [item] });
     assert.equal(error.code, "invalid_arguments", item.prompt);
@@ -165,6 +172,10 @@ test("a prompt that only postpones the work never becomes a worker's instruction
     "干净商业摄影构图，16:9。只生成这一张图，不生成其他图片。",
     "仅环境拟音，按下列时点同步，无音乐无人声。只留字幕空间，无文字。",
     "One complete bowl. Do not generate text or logos.",
+    "Overhead view of a floor plan only, drawn in blue ink.",
+    "A couple planning only their wedding, leafing through a brochure.",
+    "一张极简海报，本次不生成任何文字。",
+    "放映员只看排片表，随即关灯。",
   ]) success("plan", await call("plan", { items: [keyframe(prompt)] }));
   // A planning worker may well be told to write only.
   success("plan", await call("plan", { items: [{ item_key: "script", purpose: "script", title: "Script", prompt: "只规划六镜，不生成。" }] }));
@@ -178,7 +189,14 @@ test("a script goes to its worker or is finished, never a placeholder in between
   const both = await call("plan", { items: [{ ...script, text: "Waiting for the worker" }] });
   assert.equal(both.error.code, "invalid_arguments");
   assert.match(both.error.message, /script has a prompt and a text/);
+  const { prompt, ...finished } = script;
+  for (const text of ["Waiting for the script.", "To be written by the planner", "TBD", "等待脚本", "（待撰写）"]) {
+    assert.match((await call("plan", { items: [{ ...finished, text }] })).error.message, /script.*not written yet.*prompt/, text);
+  }
   assert.ok(!mock.requests.some(r => r.path === "/codex/plan"));
+  for (const text of ["等待，是一碗面的开始。", "Waiting for the first bite.", "To be or not to be.", "走！"]) {
+    success("plan", await call("plan", { items: [{ ...finished, text }], replace_finished: true }));
+  }
   // The desktop app sends unused fields as empty strings.
   success("plan", await call("plan", { items: [{ ...script, text: "" }] }));
   assert.deepEqual(sent(), script);
@@ -289,6 +307,36 @@ test("only the model that made a picture is recorded as its generator", async t 
   }
 });
 
+test("a credit names the tool and the worker, whatever fills the other fields", async t => {
+  const { mock, call, takeover } = await connect(t);
+  success("takeover", await takeover());
+  success("plan", await call("plan", { items: [picture] }));
+  success("run", await call("run", { all_drafts: true, wait_seconds: 0 }));
+  const { task_id } = mock.latest("node_bowl");
+  const { claims: [{ out }] } = success("claim", await call("claim", { task_ids: [task_id], ...agent, label: "Main agent" }));
+  const work = { task_id, ...await handIn(out), method: "native_tool", review_note: "One complete bowl." };
+  for (const tool of ["", "none", agent.model, abilities.text.model]) {
+    const { error } = await call("submit", { ...work, tool, agent });
+    assert.match(error.message, /tool that made the result.*image_gen\.imagegen/, tool);
+  }
+  success("submit", await call("submit", { ...work, tool: abilities.image.tool, agent: { ...agent, label: "none", model: "" } }));
+  assert.deepEqual(mock.submissions.at(-1).execution.agent, { role: "image", label: "图片子代理", model: agent.model });
+});
+
+test("a chosen model that left the list is not assigned again without a question", async t => {
+  const { mock, call, takeover } = await connect(t);
+  success("takeover", await takeover({ agent_model: { requested: model, used: model, available: [model, "gpt-6.2-sol"] } }));
+  success("plan", await call("plan", { items: [picture] }));
+  success("run", await call("run", { all_drafts: true, wait_seconds: 0 }));
+  const again = success("takeover", await takeover({ agent_model: { available: ["gpt-6.2-sol"] } }));
+  assert.equal(again.state, "needs_input");
+  assert.match(again.pending.question, /改用哪个模型/);
+  const { task_id } = mock.latest("node_bowl");
+  const refused = await call("claim", { task_ids: [task_id], ...agent, model });
+  assert.match(JSON.stringify(refused), /codex_model_changed/);
+  assert.equal(mock.latest("node_bowl").status, "waiting");
+});
+
 test("a script is saved from its reviewed file or from its text", async t => {
   const { mock, call, takeover } = await connect(t);
   success("takeover", await takeover());
@@ -323,6 +371,9 @@ test("a script is saved from its reviewed file or from its text", async t => {
   ]) {
     assert.match((await handInScript(key, bytes, more)).error.message, expected, key);
   }
+  const given = await claimed({ item_key: "given", purpose: "script", title: "given", prompt: "The user's script." }, { ...planner, own_file: true });
+  const typed = { task_id: given.task_id, agent: planner, method: "user_file", review_note: "Read in full.", text: words };
+  assert.match((await call("submit", typed)).error.message, /user's own file/);
   assert.equal(mock.submissions.length, 4);
 
   // Words are never a picture's result.

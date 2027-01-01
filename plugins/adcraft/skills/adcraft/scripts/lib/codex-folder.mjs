@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { publicField } from "./context.mjs";
 import { AdcraftError } from "./errors.mjs";
 import { publish, readSettings, withFileLock, writeSettings } from "./state.mjs";
-import { sanitizeTitle } from "./title.mjs";
+import { sanitizeTitle, workerName } from "./title.mjs";
 import { checkedSession, cliReport, liveSessions, sameModel, sessionIdFor, sessionReport } from "./codex-session.mjs";
 
 export const sha = data => createHash("sha256").update(data).digest("hex");
@@ -78,10 +78,10 @@ export async function recover(work, tasks) {
   let live;
   for (const task of tasks) {
     work.signal.throwIfAborted();
-    if (!["waiting", "claimed", "publishing", "succeeded"].includes(task.status)) continue;
+    // AdCraft already has the result of any other task, even if its receipt got lost.
+    if (!["waiting", "claimed"].includes(task.status)) continue;
     const record = await readClaim(work, task.task_id);
     if (!record || record.released || record.input_version !== task.input_version) continue;
-    if (!record.pending && !["waiting", "claimed"].includes(task.status)) continue;
     const { folder, pending, agent, input_version, own_file } = record;
     const files = await outputFiles(folder);
     // A crashed process can disconnect long before its assignment expires.
@@ -153,6 +153,15 @@ function instructions(task, folder, tool, previewOnly) {
   ].join(" ");
 }
 
+// Some hosts fill every field, those without an answer with one of these.
+export const unnamed = value => /^\s*(?:none|null|unknown|n\/?a|-*)\s*$/i.test(value ?? "");
+
+/** A credit names who did the work, not the supervisor who handed it in. */
+export function credit({ role, label, model }, zh, known = {}) {
+  const wrong = unnamed(label) || (role !== "main" && /^\s*(?:main agent|主代理)\s*$/i.test(label));
+  return { role, label: wrong ? known.label ?? workerName(role, zh) : label, model: unnamed(model) ? known.model : model };
+}
+
 export function checkAgent({ agent: approved, runs_in, own_file }, agent) {
   const main = agent.role === "main";
   if (!own_file && ((runs_in === "main" && !main) || (runs_in === "subagent" && main))) {
@@ -183,6 +192,7 @@ function assignment({ abilities, agent_model }, kind, agent, own_file) {
 
 async function acquire(work, id, agent, take_over, own_file, resume) {
   const report = await checkedSession(work);
+  agent = credit(agent, report.language === "zh");
   const prior = resume ?? await readClaim(work, id);
   const path = taskPath(work, id);
   const current = resume ?? (await work.api.get(path, { signal: work.signal })).data;

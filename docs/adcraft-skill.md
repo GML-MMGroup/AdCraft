@@ -156,8 +156,8 @@ abilities with `adcraft_status`. The examples below come from one profile.
 ### Follow the canvas
 
 1. The main agent puts a storyboard on the canvas with `adcraft_plan`.
-   AdCraft credits text supplied in that plan to the main agent's reported
-   text model. A delegated script has its own task and maker.
+   AdCraft credits text supplied in that plan to the main agent or to the
+   worker named in `writer`. A delegated script has its own task and maker.
    A 30-second cut could use six shots of 4, 4, 5, 6, 6 and 5 seconds.
    Once you authorise the full job, it makes routine choices like lighting
    and framing without asking again about settled details.
@@ -175,9 +175,10 @@ abilities with `adcraft_status`. The examples below come from one profile.
    silently switches to a provider. You can resume in a session with the
    right tool or say “Use my uploaded clip for shot 3”. The assistant claims
    with `own_file: true` and submits only the file you named using
-   `method: "user_file"` and its reviewed digest. The file can be outside
-   `out`. No video generator is needed. Existing jobs keep their assignments
-   if you later change executors.
+   `method: "user_file"` and its reviewed digest. If the shot is already
+   blocked, it first runs that node again with `retry_failed: true`. The file
+   can be outside `out`. No video generator is needed. Existing jobs keep
+   their assignments if you later change executors.
 5. Say “Redo only shot 3. Make the noodles thinner.” The earlier version
    stays available and the other shots stay put. Ask to compare or restore
    a result with `adcraft_versions`. Replacing accepted work needs your
@@ -201,8 +202,9 @@ The automatic timeline uses the planned clips and one soundtrack. After
 you edit it in the browser, Codex saves the editor’s current export as
 **Hand-made cut, not checked**. If it is missing or out of date, export
 again in the editor or ask for the automatic version (`automatic: true`).
-Automatic exports omit your edits and leave them in place. Provider
-projects and older servers export the automatic version with a warning.
+Automatic exports omit your edits and leave them in place. This applies as
+soon as one node of the project uses Codex. Projects without such a node
+and older servers deliver the automatic version with a warning.
 To replace your edits, confirm **Use the automatic timeline** in the Codex project’s editor.
 
 For details, see the [Codex workflow](../plugins/adcraft/skills/adcraft/references/codex.md).

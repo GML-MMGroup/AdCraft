@@ -123,8 +123,9 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
     const connected = checked && selected.connection?.connected;
     if (zh) summary = `AdCraft 已就绪（${web || api}）。` + (connected ? "Codex 已连接。" : "等待当前 Codex 会话接手。");
     else summary += connected ? " Codex is connected." : " Waiting for this Codex session to take over.";
-    follow(connected ? "adcraft_tasks" : "adcraft_takeover", { project_id: data.project.id },
-      zh ? "先检查当前会话的能力及任务。" : "Check this session's abilities and tasks.");
+    follow(connected ? "adcraft_tasks" : "adcraft_takeover", { project_id: data.project.id }, connected
+      ? (zh ? "查看当前任务。" : "See the current tasks.")
+      : (zh ? "先检查当前会话的工具，再报告六种能力。" : "Check this session's tools and report the six abilities."));
   } else if (api && (listModels || status === "ready")) {
     try {
       const catalog = await readModels(ctx, api, listModels);
@@ -137,7 +138,7 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
           if (data.project) follow("adcraft_open", { page: "models" }, "API Space is where the user sets up provider models.");
           if (selected) {
             data.next.unshift({ tool: "adcraft_takeover", arguments: { project_id: data.project.id, use_codex: true },
-              why: "Only if the user asked for Codex in this conversation." });
+              why: "Only if the user asked for Codex in this conversation. Report the six abilities with it." });
           }
         }
       }

@@ -3,17 +3,17 @@ import { fileURLToPath } from "node:url";
 
 import { AdcraftError } from "../errors.mjs";
 import { assertAllowedOrigin, newIdempotencyKey } from "../http.mjs";
-import { sanitizeTitle, taskTitle, taskTitles } from "../title.mjs";
+import { sanitizeTitle, taskTitle, taskTitles, workerName } from "../title.mjs";
 import { failure } from "../context.mjs";
 import { oneEdit } from "../workflow.mjs";
 import { checkedSession, register, sameModel, sessionIdFor, workerChoice } from "../codex-session.mjs";
 import {
-  checkAgent, currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, taskPath,
+  checkAgent, credit, currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, taskPath,
 } from "../codex-folder.mjs";
 import { restartQuestion } from "./canvas.mjs";
 import { capability, guidance } from "./codex-work.mjs";
 import { returnResult } from "../codex-submit.mjs";
-import { changeProjectExecutor, projectState, updateRequired } from "./executor.mjs";
+import { changeNodeExecutor, changeProjectExecutor, projectState, updateRequired } from "./executor.mjs";
 import { projectForStatus, remember, resolveProject, showCanvas } from "./projects.mjs";
 
 async function open(ctx, projectId, { select = true } = {}) {
@@ -107,8 +107,13 @@ export async function takeover(ctx, input) {
   const work = await open(ctx, input.project_id, { select: false });
   const { project } = work;
   let brief = await get(work, "/brief");
-  if (brief.generation_executor === "provider" && !input.use_codex) {
-    const question = input.node_id
+  const find = () => brief.nodes.find(n => n.node_id === input.node_id);
+  let node = input.node_id && find();
+  if (input.node_id && !node) throw new AdcraftError("node_not_found", "Choose a node_id from adcraft_canvas.");
+  const usesProvider = () => (node ? node.executor : brief.generation_executor) === "provider";
+  const switching = usesProvider();
+  if (switching && !input.use_codex) {
+    const question = node
       ? (brief.language === "zh" ? "要让本次 Codex 会话接手这个节点吗？" : "Should this Codex conversation take over this node?")
       : (brief.language === "zh" ? "要把这个项目从模型服务切换到当前 Codex 会话吗？"
         : "Should this Codex conversation take over the project from the configured provider?");
@@ -116,18 +121,12 @@ export async function takeover(ctx, input) {
       summary: question,
       data: {
         project, state: "needs_input", executor: "provider", pending: { question },
-        nodes: brief.nodes.filter(n => !input.node_id || n.node_id === input.node_id)
-          .map(({ title }) => ({ title: sanitizeTitle(title) })),
+        nodes: (node ? [node] : brief.nodes).map(({ title }) => ({ title: sanitizeTitle(title) })),
         next: next(project, "adcraft_takeover", brief.language === "zh" ? "仅在用户在本次对话中要求使用 Codex 后接手。"
-          : "Only after the user requests Codex in this conversation.",
-          { node_id: input.node_id, use_codex: true }),
+          : "Only after the user requests Codex in this conversation.", { ...input, project_id: project.id, use_codex: true }),
         warnings: [],
       },
     };
-  }
-  const node = input.node_id && brief.nodes.find(n => n.node_id === input.node_id);
-  if (input.node_id && node?.executor !== "codex") {
-    throw new AdcraftError("codex_required", "Choose an existing Codex node. Use adcraft_executor for an authorized change.");
   }
   const earlier = await readReport(work);
   const { selection, change } = workerChoice(earlier?.agent_model, input.agent_model);
@@ -147,11 +146,12 @@ export async function takeover(ctx, input) {
   const keepApproval = earlier?.confirm_model_change && sameModel(earlier.agent_model.used, selection.used);
   const session = await register(work, { ...input, agent_model: selection, workflow_id: project.workflow_id, language: brief.language,
     confirm_model_change: input.confirm_model_change || keepApproval });
-  if (!node && brief.generation_executor === "provider") {
-    await changeProjectExecutor(ctx, project, "codex");
+  if (switching) {
+    await (node ? changeNodeExecutor(ctx, project, node.node_id, "codex") : changeProjectExecutor(ctx, project, "codex"));
     brief = await get(work, "/brief");
+    node &&= find();
+    if (usesProvider()) throw new AdcraftError("executor_changed", "Check the current executor.");
   }
-  if (!node && brief.generation_executor !== "codex") throw new AdcraftError("executor_changed", "Check the current project executor.");
   await remember(ctx, work.api, project);
   const { abilities, agent_model } = session;
   const { facts, open_question, plan } = brief;
@@ -220,19 +220,25 @@ export async function takeover(ctx, input) {
 }
 
 function writerOf({ abilities, agent_model: { used } }, agent, zh) {
-  if (!agent || agent.role === "main") return { role: "main", label: zh ? "主代理" : "Main agent", model: abilities.text.model };
-  const writer = { ...agent, model: agent.model ?? used };
+  if (!agent || agent.role === "main") return { role: "main", label: workerName("main", zh), model: abilities.text.model };
+  const writer = credit(agent, zh, { model: used });
   checkAgent({ agent: { role: agent.role, model: used } }, writer);
   return writer;
 }
 
 // Asked for one picture first, conversations wrote "planning only, do not generate" into the prompts of the other shots.
-const postponed = new RegExp([
-  "[仅只](?:做|写入?|登记|保留)?[^，。；、,.;]{0,8}(?:规划|草案|登记|排片)",
-  "不(?:要)?生成(?=[\\s。；;.!！）)]|$)", "(?:暂|本轮|本次|当前|目前)不生成",
-  "不(?:要)?生成(?:(?:关键帧|图片|图像|画面|视频|声音|音频|音乐)[、和或及]?)+(?=[\\s，。；,;.!！）)]|$)",
-  "\\b(?:plan|planned|planning|draft|placeholder) only\\b", "\\b(?:do not|don't|not) generated?(?: yet| now)?(?=\\s*(?:[.;!)]|$))",
-].join("|"), "iu");
+// That is a clause of its own. Within a sentence the same words can describe the picture.
+const mark = "[\\n，。；、：！？（）【】,.;:!?()\\[\\]—–-]";
+const now = "(?:本镜|本轮|本次|当前|目前|暂时?|先)*";
+const postponed = new RegExp(`(?<=^|${mark}\\s*)(?:` + [
+  now + "[仅只](?:做|写入?|登记|保留)?[^，。；、,.;]{0,8}(?:规划|草案|登记|排片)",
+  now + "不(?:要)?生成(?:(?:关键帧|图片|图像|画面|视频|声音|音频|音乐)[、和或及]?)*",
+  "(?:(?:this is|for|a|storyboard|shot|keyframe|clip) )*(?:plan|planned|planning|draft|placeholder) only",
+  "(?:do not|don't|not) generated?(?: yet| now)?",
+].join("|") + `)(?=\\s*(?:${mark}|$))`, "iu");
+
+const unwritten = new RegExp("^[\\s（(\\[【]*(?:waiting for (?:the |a )?(?:final |finished )?(?:script|text|copy|worker|writer|planner|subagent)\\b" +
+  "|to be (?:written|added|provided)\\b|tbd\\b|todo\\b|placeholder\\b|等待(?:脚本|文案|子代理|撰写|生成)|待(?:写|定|补|撰写|生成)|占位).{0,40}$", "iu");
 
 // Each refusal answers a plan that a real conversation wrote.
 function checkedItem({ prompt, text, ...item }) {
@@ -242,6 +248,7 @@ function checkedItem({ prompt, text, ...item }) {
   if (prompt?.trim()) item.prompt = prompt;
   if (text?.trim()) item.text = text;
   if (item.prompt && item.text) refuse("has a prompt and a text. Give only the prompt for a worker to write it, or only the finished text.");
+  if (purpose === "script" && unwritten.test(item.text?.trim())) refuse("is not written yet. Give the prompt for a worker to write it.");
   if (["script", "note"].includes(purpose)) {
     if (shot) refuse(`is a ${purpose} with a shot number. Plan each shot as a keyframe and a clip. They stay drafts until adcraft_run starts them.`);
   } else if (purpose !== "film") {
@@ -312,8 +319,12 @@ export const plan = oneEdit(async (ctx, { project_id, writer, ...body }) => {
   }
   if (fixes.length) steps.unshift(...next(project, "adcraft_plan", fixes.join(zh ? "" : " ")));
   const scripts = saved.filter(item => item.purpose === "script" && item.text);
-  if (scripts.length) summary += zh ? `${taskTitles(scripts, zh)}按成稿保存（${body.agent.label}执笔），不会再分派。`
-    : `${taskTitles(scripts, zh)} was saved as finished text by ${body.agent.label} and will not be delegated. `;
+  if (scripts.length) {
+    // An update can concern the title alone. The text then keeps its author.
+    const author = scripts.every(item => item.action === "created") && body.agent.label;
+    summary += zh ? `${taskTitles(scripts, zh)}按成稿保存${author ? `（${author}执笔）` : ""}，不会再分派。`
+      : `${taskTitles(scripts, zh)} was saved as finished text${author ? " by " + author : ""} and will not be delegated. `;
+  }
   return {
     summary: summary + (zh ? "尚未开始生成。" : "No generation started."),
     data: { state: "ready", project, nodes, plan: data, pending: null, warnings: [], next: steps },

@@ -38,10 +38,9 @@ use `adcraft_report` with `stage: "release"`, then claim again.
 Each conversation calls `adcraft_takeover` with `project_id`, `abilities`
 and `agent_model`. Repeat when capabilities change. Set `use_codex: true`
 only for a Codex request in this conversation. Omit it on a Codex project.
-For **one node in a provider project** get consent first. Call
-`adcraft_executor` with the project, `node_id` and `executor: "codex"`,
-then `adcraft_takeover` with the same IDs, the reports and `use_codex: true`.
-Run only that node. If an update is required, say so and keep the project intact.
+For **one node in a provider project** get consent first, then add its
+`node_id`. Only that node changes to Codex. Run nothing else. If an update
+is required, say so and keep the project intact.
 
 Keep settled facts. Read the direction, question, materials, plan, tasks and
 recovered files. Share the canvas link and what can run. Skip `adcraft_chat`
@@ -145,9 +144,10 @@ assignment's `out` folder. Review those bytes and pass their SHA-256 as
   `model_text` or `user_file` as appropriate.
 
 **User file.** Only use the exact file the user named. Save a canvas upload
-with `adcraft_save` first. Run the node again if closed. Claim with
-`own_file: true` and submit with `method: "user_file"` and the reviewed
-digest. Only `file_return` is needed. Keep the actual generator report.
+with `adcraft_save` first. If the task has ended, run the node again, with
+`retry_failed: true` after a block or failure. Claim with `own_file: true`
+and submit the file with `method: "user_file"` and its reviewed digest. Only
+`file_return` is needed. Keep the actual generator report.
 
 **Sound.** Finish voice and music. For each mix, reopen the single music
 track with `adcraft_redraw`, its `node_id`, `mode: "replace"` and
@@ -185,5 +185,6 @@ Stop on stale claims or changed inputs.
 - For `hand_cut`, save a current editor export as **Hand-made cut, not checked**.
   If missing or stale, ask for an editor export or explicit permission for
   `automatic: true`. Automatic exports omit edits but keep them in the editor.
-  Provider projects and older servers export automatically with that warning.
+  Projects without a Codex node and older servers export automatically with
+  that warning.
   To replace edits, the user confirms **Use the automatic timeline** in the editor.

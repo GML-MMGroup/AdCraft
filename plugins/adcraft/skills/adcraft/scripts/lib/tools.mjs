@@ -61,7 +61,7 @@ const ID = string();
 const SHOT_NUMBER = { type: "integer", minimum: 1, maximum: 200 };
 const AGENT = object({
   role: oneOf("main", "planning", "storyboard", "image", "video", "audio", "review", "other"),
-  label: string(80), model: string(),
+  label: string(80), model: { ...string(), minLength: 0 },
 }, ["role", "label"]);
 const ABILITY = object({
   state: oneOf("available", "unavailable", "unknown"), tool: string(), model: string(),
@@ -479,7 +479,7 @@ export const TOOLS = [
       project_id: PROJECT_ID, task_id: ID, file: string(4096), file_sha256: { type: "string", minLength: 64, maxLength: 64 },
       text: { ...string(60000), minLength: 0 }, structured_content: { type: "object", additionalProperties: true },
       method: oneOf("native_tool", "model_text", "local_composition", "user_file"),
-      agent: AGENT, tool: string(), model: string(), review_note: string(600),
+      agent: AGENT, tool: { ...string(), minLength: 0 }, model: { ...string(), minLength: 0 }, review_note: string(600),
       contains_version_ids: list(ID, 8),
       allow_local_composition: { type: "boolean", default: false },
     },

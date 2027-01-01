@@ -3,7 +3,7 @@ import { openAsBlob } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 
-import { checkAgent, currentClaim, localEditor, readReport, saveClaim, sha, taskPath } from "./codex-folder.mjs";
+import { checkAgent, credit, currentClaim, localEditor, readReport, saveClaim, sha, taskPath, unnamed } from "./codex-folder.mjs";
 import { sameModel } from "./codex-session.mjs";
 import { taskTitle } from "./title.mjs";
 import { publicField } from "./context.mjs";
@@ -88,16 +88,27 @@ function explain(problem) {
 }
 
 export async function returnResult(ctx, work, input) {
-  const { task_id, file, method, tool, model, agent, review_note, structured_content } = input;
+  const { task_id, file, method, model, review_note, structured_content } = input;
   // Some hosts fill every field, the unused ones with an empty string.
   const text = input.text?.trim() ? input.text : undefined;
+  const tool = unnamed(input.tool) ? undefined : input.tool;
   const contains_version_ids = [...new Set(input.contains_version_ids ?? [])];
   if (!file && !text) invalid("Return one finished file or nonblank text.");
+  if (!file && method === "user_file") invalid("Submit the user's own file, not its words.");
   if (!review_note.trim()) invalid("Describe what the main agent checked before submitting.");
-  if (["local_composition", "native_tool"].includes(method) && !tool?.trim()) invalid("Name the tool that made the result.");
   const record = await currentClaim(work, task_id);
-  checkAgent(record, agent);
   const report = await readReport(work);
+  const zh = report?.language === "zh";
+  const agent = credit(input.agent, zh, record.agent);
+  checkAgent(record, agent);
+  // A language model that calls a tool does not make the picture or sound.
+  const { used, requested, available } = report?.agent_model ?? {};
+  const writers = [agent.model, report?.abilities?.text?.model, used, requested, ...available ?? []].filter(Boolean);
+  const writes = name => writers.some(writer => sameModel(writer, name));
+  if (["local_composition", "native_tool"].includes(method) && (!tool || writes(tool))) {
+    const known = method === "native_tool" && record.ability_tool;
+    invalid("Name the tool that made the result, not a language model." + (known ? " This session reported " + known + "." : ""));
+  }
   const methods = {
     text: ["model_text", "user_file"], image: ["native_tool", "user_file"],
     video: ["native_tool", "user_file", "local_composition"],
@@ -128,12 +139,9 @@ export async function returnResult(ctx, work, input) {
   const script = record.kind === "text";
   if (!script && (!file || text)) invalid("Supply only the actual media file.");
   const { claim_id, input_version } = record;
-  const execution = { agent: { ...agent, model: agent.model ?? record.agent.model }, method, tool };
-  // A language model that calls a tool does not make the picture or sound. Neither does "none".
-  const { used, requested, available = [] } = report?.agent_model ?? {};
-  const writers = [execution.agent.model, report?.abilities?.text?.model, used, requested, ...available];
-  const maker = method === "model_text" || method !== "user_file" && !writers.some(name => sameModel(model, name));
-  if (maker && !/^\s*(none|null|unknown|n\/?a|-*)\s*$/i.test(model ?? "")) execution.model = model;
+  const execution = { agent, method, tool };
+  const maker = method === "model_text" || (method !== "user_file" && !writes(model));
+  if (maker && !unnamed(model)) execution.model = model;
   const submission = { claim_id, input_version, execution, review_note, text, structured_content, contains_version_ids };
   const form = new FormData();
   const pending = { execution: JSON.parse(JSON.stringify(execution, publicField)) };
@@ -170,7 +178,6 @@ export async function returnResult(ctx, work, input) {
   const { task } = receipt;
   const version = task.result;
   const warnings = (version?.notices ?? []).map(n => n.message);
-  const zh = report?.language === "zh";
   if (method === "local_composition" && task.kind === "video") warnings.push(zh ? "本地合成，仅供预览。" : "Locally composed preview only.");
   await saveClaim(work, { ...record, pending: null }).catch(() => warnings.push(zh ? "结果已接收，重试前请先核对回执。"
     : "Accepted. Check the receipt before retrying."));

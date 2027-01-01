@@ -150,6 +150,27 @@ test("an explicitly selected Codex node can resume in a provider project without
   assert.ok(!mock.requests.some(r => r.method === "PATCH"));
 });
 
+test("the suggested call takes over one node and leaves the provider project as it is", async t => {
+  const mock = await codexMock(t, { executor: "provider" });
+  mock.plan(plan);
+  const call = await mock.connect();
+  const node_id = "node_product_main";
+  // Another project can be the last one when the user has answered.
+  success("tasks", await call("tasks", { project_id }));
+  const asked = success("takeover", await call("takeover", { ...takeover, project_id: "last", node_id }));
+  assert.equal(asked.state, "needs_input");
+  assert.equal(asked.nodes.length, 1);
+  assert.equal(asked.next[0].arguments.project_id, project_id);
+  assert.deepEqual(mock.requests.filter(r => r.method !== "GET"), []);
+  const session = success("takeover", await call("takeover", asked.next[0].arguments));
+  assert.deepEqual(session.next[0].arguments, { project_id, node_ids: [node_id] });
+  const executors = mock.brief.nodes.filter(n => n.executor === "codex").map(n => n.node_id);
+  assert.deepEqual([mock.executor, executors], ["provider", [node_id]]);
+  // It belongs to Codex now, so nobody is asked again.
+  assert.equal(success("takeover", await call("takeover", { ...takeover, node_id })).state, "ready");
+  assert.equal((await call("takeover", { ...takeover, node_id: "node_gone" })).error.code, "node_not_found");
+});
+
 test("explicit takeover registers checked abilities and switching back requires cost consent", async t => {
   const mock = await codexMock(t, { executor: "provider", mode: "live" });
   const call = await mock.connect();
@@ -394,7 +415,7 @@ async function savedRecords(mock) {
     .map(name => readFile(join(mock.stateDir, name), "utf8")))).join("\n");
 }
 
-test("a lost receipt leaves a recoverable file and digest but no conversation or review text", async t => {
+test("accepted work is finished even if its receipt got lost, and nothing private stays behind", async t => {
   const { mock, call, tasks } = await begin(t);
   const input = await prepare(await claim(call, tasks[0]));
   mock.dropReceipt = true;
@@ -403,12 +424,11 @@ test("a lost receipt leaves a recoverable file and digest but no conversation or
   await call.close();
   mock.dropReceipt = false;
   const restart = await mock.connect();
-  const { recovery } = success("takeover", await restart("takeover", takeover));
-  const { pending } = recovery.find(rec => rec.task_id === input.task_id);
-  assert.equal(pending.file, input.file);
-  assert.equal(pending.file_sha256, input.file_sha256);
+  const { recovery, next } = success("takeover", await restart("takeover", takeover));
+  assert.deepEqual(recovery, []);
+  assert.ok(!next.some(step => step.tool === "adcraft_submit"));
   assert.ok(!(await savedRecords(mock)).includes(input.review_note));
-  const replay = success("submit", await restart("submit", { ...input, file: pending.file, file_sha256: pending.file_sha256 }));
+  const replay = success("submit", await restart("submit", input));
   assert.equal(replay.receipt.replayed, true);
   assert.equal(mock.versions.get(tasks[0].node_id).length, 1);
 });

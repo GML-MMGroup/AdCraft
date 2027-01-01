@@ -60,6 +60,13 @@ export async function changeProjectExecutor(ctx, project, executor, confirmCost 
   })).data;
 }
 
+export async function changeNodeExecutor(ctx, project, node_id, executor, confirmCost = false) {
+  const api = await ctx.getApi();
+  return (await api.request("PUT", `${workflowPath(project)}/nodes/${encodeURIComponent(node_id)}/executor`, {
+    json: { executor, confirm_provider_billing: confirmCost }, signal: ctx.signal,
+  })).data;
+}
+
 async function workbench(ctx, projectId) {
   const api = await ctx.getApi();
   assertAllowedOrigin(api.origin);
@@ -78,7 +85,7 @@ export async function executor(ctx, input) {
   if (!node_id && choice !== "provider") {
     throw new AdcraftError("node_required", "Use adcraft_takeover to switch a project to Codex. Only nodes can inherit.");
   }
-  const { api, project, state, zh } = await workbench(ctx, input.project_id);
+  const { project, state, zh } = await workbench(ctx, input.project_id);
   const target = choice === "inherit" ? state.generation_executor : choice;
   if (target === "provider" && executorFor(state, node_id) === "codex" && !confirm_cost) {
     return {
@@ -91,16 +98,9 @@ export async function executor(ctx, input) {
       }),
     };
   }
-  let executor;
-  if (node_id) {
-    const path = `${workflowPath(project)}/nodes/${encodeURIComponent(node_id)}/executor`;
-    const { data } = await api.request("PUT", path, {
-      json: { executor: choice, confirm_provider_billing: target === "provider" && confirm_cost }, signal: ctx.signal,
-    });
-    executor = data.executor;
-  } else {
-    executor = (await changeProjectExecutor(ctx, project, choice, confirm_cost)).generation_executor;
-  }
+  const executor = node_id
+    ? (await changeNodeExecutor(ctx, project, node_id, choice, target === "provider" && confirm_cost)).executor
+    : (await changeProjectExecutor(ctx, project, choice, confirm_cost)).generation_executor;
   return {
     summary: zh ? `${node_id ? "此节点" : "此项目"}后续使用${executor === "codex" ? " Codex" : "模型服务"}，现有任务不变。`
       : `Future work on this ${node_id ? "node" : "project"} uses ${executor === "codex" ? "Codex" : "the provider"}. Existing tasks are unchanged.`,

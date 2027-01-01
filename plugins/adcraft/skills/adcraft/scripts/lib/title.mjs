@@ -32,6 +32,14 @@ export function taskTitles(tasks, zh) {
   return names.join(zh ? "、" : ", ");
 }
 
+const WORKERS = {
+  main: ["Main agent", "主代理"], planning: ["Writer", "文案子代理"], storyboard: ["Storyboard artist", "分镜子代理"],
+  image: ["Picture worker", "图片子代理"], video: ["Video worker", "视频子代理"], audio: ["Sound worker", "声音子代理"],
+  review: ["Reviewer", "审核子代理"], other: ["Worker", "子代理"],
+};
+
+export const workerName = (role, zh) => WORKERS[role][zh ? 1 : 0];
+
 // Chinese, Japanese and Korean characters take twice the space of Latin ones.
 const width = (text) => Array.from(text).reduce((total, char) => total + (WIDE.test(char) ? 2 : 1), 0);
 const fits = (text) => width(text) >= MIN_WIDTH && width(text) <= MAX_WIDTH;
