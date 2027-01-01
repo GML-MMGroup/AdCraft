@@ -604,6 +604,27 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("keeps a note editable without offering a handoff in the workbench or details", async () => {
+    const node = { ...makeNode("text", "ready"), generation_prompt: null };
+    const state = normalizeCodexProjectStateV1({ ...projectState, nodes: [
+      { node_id: node.node_id, executor: "codex", executor_source: "project" },
+    ] });
+    vi.spyOn(agentCanvasApi, "getNodeVersions").mockResolvedValue({
+      workflow_id: node.workflow_id, node_id: node.node_id, versions: [],
+    });
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex: true, state }}>
+      <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node}
+        patchNode={vi.fn()} onRun={vi.fn()} onClose={vi.fn()} />
+    </CodexCanvasContext.Provider>);
+    fireEvent.change(screen.getByLabelText("Text content"), { target: { value: "Updated brief" } });
+    expect(screen.getByRole("button", { name: "Save changes" })).toHaveProperty("disabled", false);
+    expect(screen.queryByText("Hand to Codex")).toBeNull();
+    expect(screen.queryByText("Handled by Codex")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Execution and versions" }));
+    await screen.findByText("This node has no saved versions yet.");
+    expect(screen.queryByText(/Hand to Codex/)).toBeNull();
+  });
+
   it("can redo a clip from its summary when a provider prompt has never been prepared", async () => {
     const node = { ...makeNode("video", "ready"), generation_prompt: null, summary_prompt: "Pan to the bowl" };
     const onRun = vi.fn().mockResolvedValue(undefined);

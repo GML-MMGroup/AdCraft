@@ -9,6 +9,7 @@ import type {
   AgentCanvasImageLibraryCategoryV2,
   CanvasNodeV2,
 } from "../../../types-v2.ts";
+import { structuredText } from "../model/nodeDefaults.ts";
 import { normalizeProviderParameters } from "../model/providerModels.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
 import { canvasAuthoringErrorMessage } from "../canvas/canvasErrorMessage.ts";
@@ -53,15 +54,6 @@ interface PaidRunQuestion {
   inputs: ReturnType<typeof connectedInputs>;
 }
 
-function structuredText(node: CanvasNodeV2): string {
-  const preferred = node.structured_content.content;
-  if (typeof preferred === "string") return preferred;
-  const legacyScript = node.structured_content.script_text;
-  if (typeof legacyScript === "string") return legacyScript;
-  const fallback = node.structured_content.text;
-  return typeof fallback === "string" ? fallback : "";
-}
-
 export function useNodeWorkbenchDraft({
   workflow,
   node,
@@ -98,7 +90,7 @@ export function useNodeWorkbenchDraft({
   const savedPrompt = usesCodex && !node.generation_prompt?.trim()
     ? node.summary_prompt ?? "" : node.generation_prompt ?? "";
   const [prompt, setPrompt] = useState(savedPrompt);
-  const [textContent, setTextContent] = useState(structuredText(node));
+  const [textContent, setTextContent] = useState(structuredText(node) ?? "");
   const [modelSelectionMode, setModelSelectionMode] = useState(
     node.model_selection_mode ?? "default",
   );
@@ -186,7 +178,7 @@ export function useNodeWorkbenchDraft({
     draftBaseRef.current = node;
     setTitle(node.title);
     setPrompt(savedPrompt);
-    setTextContent(structuredText(node));
+    setTextContent(structuredText(node) ?? "");
     setModelSelectionMode(node.model_selection_mode ?? "default");
     setModelRef(node.model_ref);
     const parameterState = normalizeProviderParameters(
@@ -455,6 +447,8 @@ export function useNodeWorkbenchDraft({
     editsGenerationPrompt,
     usesProvider,
     usesCodex,
+    // A note without an instruction has nothing that Codex could carry out.
+    canHandOver: !editsTextContent || Boolean(savedPrompt.trim()),
     acceptedRunActive,
     perform,
     save,

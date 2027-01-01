@@ -222,8 +222,31 @@ describe("Codex task badges", () => {
     expect(status.textContent).not.toMatch(/v[12]|图片子代理|Current writer/);
     await waitFor(() => expect(status.textContent).toContain("v3"));
     expect(status.textContent).not.toMatch(/Current writer|gpt-|图片子代理/);
-    page.rerender(view(4, ""));
-    expect(status.textContent).not.toMatch(/v\d|Current writer|gpt-|图片子代理/);
+    // A clear in another window can reach the version list before the canvas refresh.
+    vi.mocked(getNodeVersions).mockResolvedValueOnce({ ...history, versions: [{
+      ...current, version_id: "cleared", version_no: 4, text: "", origin: "unknown", execution: null,
+    }] });
+    page.rerender(view(4, "My edit"));
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    page.rerender(view(5, ""));
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("hides cleared legacy text and its completion badge on a ready card", () => {
+    const entry = { ...completed, task: null };
+    const node = {
+      ...nodeFor(entry), node_type: "text" as const, creative_role: "general_text" as const,
+      status: "ready" as const, metadata: {}, structured_content: { content: "  ", text: "Old note" },
+    };
+    render(<CodexCanvasContext.Provider value={contextFor(entry)}>
+      <AgentCanvasNodeCard node={node} />
+    </CodexCanvasContext.Provider>);
+    expect(screen.queryByText("Old note")).toBeNull();
+    expect(screen.queryByText("Completed")).toBeNull();
+    const card = screen.getByTestId(`agent-canvas-node-${node.node_id}`);
+    expect(card.dataset.nodeStatus).toBe("ready");
+    expect(card.querySelector(".agent-canvas-node__header--ready")).toBeNull();
+    expect(getNodeVersions).not.toHaveBeenCalled();
   });
 
   it("credits planned text without a task using the saved execution", async () => {

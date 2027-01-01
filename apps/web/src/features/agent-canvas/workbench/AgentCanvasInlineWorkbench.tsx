@@ -63,9 +63,9 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
       <NodeWorkbenchShell nodeType={node.node_type}>
         <div className="agent-node-workbench__body codex-workbench">
           <ExecutorReadNotice />
-          <footer className="agent-node-workbench__footer codex-workbench__actions">
+          {draft.canHandOver && <footer className="agent-node-workbench__footer codex-workbench__actions">
             <button type="button" disabled>{t("Hand to Codex")}</button>
-          </footer>
+          </footer>}
         </div>
       </NodeWorkbenchShell>
     );
@@ -75,8 +75,9 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
   const details = showDetails ? (
     <CodexNodeDetails node={node} workflow={workflow}
       onUpload={() => canvas.openClipPicker(node)}
-      onRun={draft.usesCodex && !draft.isWorldSetting && node.execution_mode !== "source_only" ? draft.run : undefined}
-      disabled={draft.pending || draft.acceptedRunActive || (draft.editsGenerationPrompt && !draft.prompt.trim())} />
+      onRun={draft.usesCodex && draft.canHandOver && !draft.isWorldSetting && node.execution_mode !== "source_only"
+        ? draft.run : undefined}
+      disabled={draft.pending || draft.acceptedRunActive || !draft.prompt.trim()} />
   ) : null;
   if (node.execution_mode === "source_only") {
     return details;

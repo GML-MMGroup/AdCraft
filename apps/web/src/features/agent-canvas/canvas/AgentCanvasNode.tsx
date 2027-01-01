@@ -20,7 +20,7 @@ import {
 
 import { PlayIcon } from "../../../icons.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
-import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
+import { AGENT_CANVAS_NODE_LABELS, structuredText } from "../model/nodeDefaults.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
 import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
 import { CodexNodeBadge } from "../codex/CodexNodeBadge.tsx";
@@ -247,6 +247,9 @@ export function AgentCanvasNodeCard({
   const status = !tracked ? (runPending || activity ? "working" : node.status)
     : active ? "working" : node.output_asset_id || codexStatus === "succeeded" ? "ready"
     : codexStatus === "failed" ? "failed" : "draft";
+  // An empty note can be ready for editing without a result to mark in green.
+  const blankText = usesCodex && status === "ready"
+    && (node.node_type === "text" || node.node_type === "script") && !structuredText(node)?.trim();
   const activityLabel = tracked ? undefined : activity === "queued" ? t("Queued")
     : activity === "waiting" ? t("Waiting to generate") : undefined;
   const previousNodeRef = useRef({
@@ -313,7 +316,7 @@ export function AgentCanvasNodeCard({
       data-node-status={status}
       aria-label={tracked ? label : t("{label} node, {status}", { label, status: activityLabel ?? t(NODE_STATUS_LABELS[status]) })}
     >
-      <AgentCanvasNodeHeader node={node} status={status} dimensions={resolvedMediaDimensions}
+      <AgentCanvasNodeHeader node={node} status={blankText ? "draft" : status} dimensions={resolvedMediaDimensions}
         activityLabel={activityLabel} taskTitle={taskTitle} />
       <div className="agent-canvas-node__surface">
         {tracked && entry && !asset && ["image", "video", "audio"].includes(node.node_type) ? (

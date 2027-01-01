@@ -19,7 +19,7 @@ export function CodexWorkbench({ node, draft, details, onOpenAssets, onUploadRef
   return (
     <div className="agent-node-workbench__body codex-workbench">
       <div className="codex-workbench__heading">
-        <span>{t("Handled by Codex")}</span>
+        {draft.canHandOver && <span>{t("Handled by Codex")}</span>}
         {details}
       </div>
       <label className="agent-node-workbench__composer">
@@ -37,8 +37,8 @@ export function CodexWorkbench({ node, draft, details, onOpenAssets, onUploadRef
         {media && <NodeAssetActions disabled={draft.pending} onUpload={onUploadReferences} onOpenAssets={onOpenAssets} />}
         {text && <button type="button" disabled={draft.pending || !draft.dirty}
           onClick={() => void draft.save()}>{t("Save changes")}</button>}
-        <button type="button" disabled={busy || (!text && !draft.prompt.trim())}
-          onClick={() => void draft.run()}>{t("Hand to Codex")}</button>
+        {draft.canHandOver && <button type="button" disabled={busy || !draft.prompt.trim()}
+          onClick={() => void draft.run()}>{t("Hand to Codex")}</button>}
       </footer>
     </div>
   );

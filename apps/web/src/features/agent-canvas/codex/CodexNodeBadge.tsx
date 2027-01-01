@@ -1,4 +1,5 @@
 import type { CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../types-v2.ts";
+import { structuredText } from "../model/nodeDefaults.ts";
 import { useCodexCanvas, useCodexNode } from "./context.ts";
 import { codexErrorMessage } from "./errors.ts";
 import { nodeCopy, useNodeLanguage } from "./nodeCopy.ts";
@@ -22,11 +23,10 @@ export function CodexNodeBadge({ node, asset, expanded = false, currentVersion }
   const queued = entry?.queued;
   const attempt = node.latest_attempt;
   const output = node.output_asset_version_id ?? asset?.version_id;
-  const displayedText = node.node_type === "text" || node.node_type === "script"
-    ? ["content", "script_text", "text"].map(key => node.structured_content[key])
-      .find(text => typeof text === "string" && text.trim()) : null;
-  const hasText = Boolean(displayedText);
-  const hasOutput = Boolean(output || node.output_asset_id || hasText);
+  const textNode = node.node_type === "text" || node.node_type === "script";
+  const displayedText = textNode ? structuredText(node) : undefined;
+  const hasText = Boolean(displayedText?.trim());
+  const hasOutput = textNode ? hasText : Boolean(output || node.output_asset_id);
   // Text that someone wrote after the last attempt no longer belongs to that attempt.
   const rewritten = hasText && node.status === "ready" && !queued
     && !(entry?.task && ["waiting", "claimed", "publishing"].includes(entry.task.status))
@@ -51,7 +51,8 @@ export function CodexNodeBadge({ node, asset, expanded = false, currentVersion }
   const version = hasText
     ? current?.kind === "text" && current.text === displayedText ? current : null
     : current?.version_id === output ? current : null;
-  if (!status) return null;
+  const cleared = textNode && (!hasText || (current?.kind === "text" && !current.text?.trim()));
+  if (!status || (status === "succeeded" && cleared)) return null;
   const redo = hasOutput && (status === "blocked" || status === "failed");
   const label = redo
     ? status === "blocked" ? copy.blockedRedo : copy.failedRedo
