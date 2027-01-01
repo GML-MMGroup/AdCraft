@@ -11,7 +11,7 @@ import re
 import stat
 
 from filelock import FileLock, Timeout
-from sqlalchemy import Connection, select, update
+from sqlalchemy import Connection, func, select, update
 
 from app.core.links import owned_path
 from app.persistence.database import V2Database
@@ -131,7 +131,7 @@ class ExportFiles:
             identity = _identity(target)
             if (
                 identity
-                and identity == files.get(self.copy.name)
+                and identity in (files.get(self.copy.name), files.get("shared_publication"))
                 and storage.content_exists(key, digest)
             ):
                 if (
@@ -139,11 +139,22 @@ class ExportFiles:
                     and _identity(owned_path(self.root, *Path(key).parts)) == identity
                 ):
                     target.unlink()
-                elif conn.scalar(
-                    select(Export.export_id).where(Export.pending_storage_key == key).limit(1)
-                ):
-                    # Another exporter may still fail. Keep proof until the last one finishes.
-                    retry = True
+                else:
+                    # The first project can be deleted before the other exporters finish.
+                    # Pass on proof of the published file, keeping each private copy separate.
+                    conn.execute(
+                        update(Export)
+                        .where(Export.pending_storage_key == key)
+                        .values(
+                            work_files_json=func.json_set(
+                                func.coalesce(Export.work_files_json, "{}"),
+                                "$.digest",
+                                digest,
+                                "$.shared_publication",
+                                identity,
+                            )
+                        )
+                    )
         if not retry:
             conn.execute(
                 update(Export)

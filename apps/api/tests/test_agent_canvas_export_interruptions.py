@@ -26,7 +26,7 @@ from test_codex_acceptance import check_film, make, ok
 from test_codex_projects_film import _queue_export
 from test_codex_projects_tasks import _claim, _export, _get, _run, _submit, _versions
 from test_codex_tasks_helpers import Canvas, canvas as canvas
-from test_codex_tasks_publication import _content, _files
+from test_codex_tasks_publication import _content, _files, _purge
 
 pytestmark = [pytest.mark.integration, pytest.mark.media, pytest.mark.slow]
 
@@ -298,7 +298,8 @@ def test_recovery_never_follows_a_redirected_job_directory(tmp_path):
     assert not list(external.iterdir())
 
 
-def test_last_cancel_releases_a_shared_publication(canvas, tmp_path, monkeypatch):
+@pytest.mark.parametrize("purge_first", [False, True])
+def test_last_cancel_releases_a_shared_publication(canvas, tmp_path, monkeypatch, purge_first):
     video = make(tmp_path / "clip.mp4", seconds=1.2)
     _, editor = _cut(canvas, video)
     runtime = canvas.runtime
@@ -337,6 +338,9 @@ def test_last_cancel_releases_a_shared_publication(canvas, tmp_path, monkeypatch
         assert not ExportFiles(
             canvas.settings.media_data_dir, canvas.workflow_id, job
         ).render.exists()
+        if purge_first:
+            _purge(canvas)
+            assert path.is_file()
         repository.request_cancel(other_job, now=datetime.now(timezone.utc))
         with runtime.database.engine.begin() as conn:
             conn.execute(
@@ -348,6 +352,10 @@ def test_last_cancel_releases_a_shared_publication(canvas, tmp_path, monkeypatch
             )
         runtime.editing_exports.resume(other_job)
         assert repository.get(other_job).status == "cancelled"
+        if purge_first:
+            for _ in range(2):
+                cleanup_exports(runtime.database, canvas.settings.media_data_dir)
+            _purge(other)
         assert not path.exists()
     finally:
         other.runtime.database.dispose()
