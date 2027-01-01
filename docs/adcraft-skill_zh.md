@@ -149,7 +149,7 @@ node plugins/adcraft/skills/adcraft/scripts/adcraft.mjs stop
 
 ## 更新与卸载
 
-更新 AdCraft 本身时，请参考[备份与维护指南](local-maintenance_zh.md)。保留源文件夹的位置，刷新插件后新开对话。
+更新 AdCraft 本身时，请参考[备份与维护指南](local-maintenance_zh.md)。保留源文件夹的位置，刷新插件后新开对话。已经打开的对话会继续使用原来的版本。
 
 | 安装方式 | 刷新 | 卸载 |
 | --- | --- | --- |
