@@ -19,7 +19,7 @@ from test_codex_tasks_helpers import canvas as canvas
 
 @pytest.fixture
 def media(tmp_path, canvas):
-    def make(extension, source, *, seconds=1, audio=None):
+    def make(extension, source, *, seconds=1, audio=None, encoding=()):
         path = tmp_path / f"result.{extension}"
         command = [canvas.settings.ffmpeg_path, "-nostdin", "-y", "-v", "error"]
         if source:
@@ -33,7 +33,7 @@ def media(tmp_path, canvas):
         if extension == "mp4":
             command.extend(["-movflags", "+faststart"])
             if source:
-                command.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+                command.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", *encoding])
         subprocess.run([*command, str(path)], check=True, timeout=15)
         return path.read_bytes()
 
@@ -106,6 +106,13 @@ def test_picture_is_checked_by_content_and_retains_refusals_until_progress(canva
     assert "image_size_differs" in {notice["code"] for notice in result["notices"]}
 
 
+def test_transparency_can_define_a_black_shape_but_cannot_hide_a_blank_picture(canvas, media):
+    claim = _open(canvas, "image", parameters={"aspect_ratio": "1:1"})
+    box = "color=black@0:s=64x64,format=rgba,drawbox=x=12:y=12:w=32:h=32:t=fill:replace=1:c="
+    _refused(canvas, claim, media("png", box + "white@0"), "flat_color")
+    _accepted(canvas, claim, media("png", box + "black"))
+
+
 def test_picture_tolerance_and_configured_tools_outside_path(canvas, media, monkeypatch):
     claim = _open(canvas, "image", parameters={"aspect_ratio": "1:1"})
     outside = media("png", "testsrc=s=104x100")
@@ -158,13 +165,56 @@ def test_video_decodes_to_the_end_and_requires_moving_visible_content(canvas, me
     assert result["media"]["has_audio"] and result["media"]["frame_rate"] == 20
 
 
+def test_a_flash_or_compression_does_not_animate_a_still(canvas, media):
+    claim = _open(canvas, "video", parameters={"duration_seconds": 4, "aspect_ratio": "16:9"})
+    still = "smptebars=s=640x360:r=25"
+    for frame in (0, 54):
+        flash = f"{still},drawbox=w=iw:h=ih:t=fill:c=white:enable='eq(n,{frame})'"
+        _refused(canvas, claim, media("mp4", flash, seconds=4), "video_frozen")
+    for encoding in (("-b:v", "100k"), ("-crf", "40")):
+        compressed = media("mp4", still, seconds=4, encoding=("-g", "25", *encoding))
+        _refused(canvas, claim, compressed, "video_frozen")
+
+
+_BARS = "smptebars=s=640x360:r=25"
+
+
+@pytest.mark.parametrize(
+    "source",
+    (
+        # A title fades in and stays.
+        f"{_BARS}[a];color=white:s=300x40:r=25,format=rgba,fade=t=in:st=1:d=0.3:alpha=1[b];"
+        "[a][b]overlay=170:280",
+        # A light runs over the picture once.
+        f"{_BARS}[a];color=white@0.25:s=60x360:r=25,format=rgba[b];[a][b]overlay=-60+1750*(t-1)",
+        # Nothing moves until the last half second.
+        f"{_BARS}[a];color=white:s=40x40:r=25[b];[a][b]overlay=100+200*max(0\\,t-3.5):200",
+        # The picture comes into focus.
+        f"{_BARS}[a];{_BARS},gblur=sigma=8[b];[b][a]xfade=transition=fade:duration=0.4:offset=1",
+        # The first and the last picture are the same.
+        "color=gray:s=640x360:r=25[a];color=white:s=40x40:r=25[b];"
+        "[a][b]overlay=300+80*sin(2*PI*t/3.96):150",
+    ),
+)
+def test_a_short_movement_counts(canvas, media, source):
+    claim = _open(canvas, "video", parameters={"duration_seconds": 4, "aspect_ratio": "16:9"})
+    _accepted(canvas, claim, media("mp4", source, seconds=4))
+
+
+def test_motion_in_a_small_part_of_a_large_frame_counts(canvas, media):
+    claim = _open(canvas, "video", parameters={"aspect_ratio": "16:9"}, shot=(1, 0.5))
+    square = "color=gray:s=1280x720[a];color=white:s=16x16[b];[a][b]overlay=100+15*t:200"
+    _accepted(canvas, claim, media("mp4", square, seconds=0.5))
+
+
 def test_grain_does_not_make_a_still_move_but_faint_steam_does(canvas, media):
     claim = _open(canvas, "video", parameters={"duration_seconds": 2, "aspect_ratio": "16:9"})
     still = "smptebars=s=640x360:r=25"
-    grain = media("mp4", f"{still},noise=alls=12:allf=t", seconds=2)
-    _refused(canvas, claim, grain, "video_frozen")
+    for level in (12, 28):
+        grain = media("mp4", f"{still},noise=alls={level}:allf=t", seconds=2)
+        _refused(canvas, claim, grain, "video_frozen")
     # Two neighbouring frames of this clip are almost the same.
-    steam = f"{still}[a];color=white@0.2:s=60x60:r=25,format=rgba[b];[a][b]overlay=300:150-15*t"
+    steam = f"{still}[a];color=white@0.12:s=60x60:r=25,format=rgba[b];[a][b]overlay=300:150-15*t"
     _accepted(canvas, claim, media("mp4", steam, seconds=2))
 
 

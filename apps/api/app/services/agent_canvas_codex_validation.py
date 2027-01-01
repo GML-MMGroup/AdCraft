@@ -243,6 +243,10 @@ def _measure(
     )
     audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
     kind = spec.media_type
+    duration = None
+    if kind != "image":
+        stream = video if kind == "video" else audio
+        duration = float(stream.get("duration") or info.get("format", {}).get("duration") or 0)
     if kind != "audio" and not video:
         problems.append(_problem("video_stream_missing", "video stream", "absent"))
     if (kind == "audio" or spec.needs_audio) and not audio:
@@ -251,7 +255,7 @@ def _measure(
     # aspect-ratio problems measured independently by the probe.
     if video and kind != "audio":
         try:
-            _check_frames(settings, source, kind, problems)
+            _check_frames(settings, source, kind, problems, duration=duration)
         except subprocess.CalledProcessError:
             problems.append(_problem("media_decode_failed", "complete frames", "decode failed"))
     samples = 0
@@ -260,10 +264,7 @@ def _measure(
             samples = _check_audio(settings, source, kind == "audio" or spec.needs_audio, problems)
         except subprocess.CalledProcessError:
             problems.append(_problem("media_decode_failed", "complete audio", "decode failed"))
-    duration = None
-    if kind != "image":
-        stream = video if kind == "video" else audio
-        duration = float(stream.get("duration") or info.get("format", {}).get("duration") or 0)
+    if duration is not None:
         if kind == "audio" and samples:
             sample_rate = int(audio.get("sample_rate") or 0)
             # An MP3 header may still describe the entire original after truncation.
@@ -320,32 +321,56 @@ def _decode(
                 yield key.rsplit(b".", 1)[-1], float(value)
 
 
-def _check_frames(settings: Settings, source: list[str], kind: str, problems: _Problems) -> None:
-    # Check visible pixels, including chroma-only differences.
-    graph = "format=gbrap,premultiply=inplace=1,format=yuv444p,signalstats"
+def _check_frames(
+    settings: Settings,
+    source: list[str],
+    kind: str,
+    problems: _Problems,
+    *,
+    duration: float | None = None,
+) -> None:
     if kind == "video":
-        # A slow push-in or steam above a dish hardly changes from one frame to the next, so
-        # compare each frame with the first one. A coarse grid averages compression noise and grain.
+        # Look at ten moments a second. Average areas of 16 pixels or more, because grain and
+        # compression change single pixels of a still. Three equal parts follow each other:
+        # the moments, how they differ from the first one, and how they differ from the last.
+        step = duration / min(600, max(25, 10 * duration)) if duration else 0.1
+        differ = "split[{0}0][{0}1];[{0}1]trim=end_frame=1[{0}2];[{0}0][{0}2]blend=all_mode=difference[{0}]"
         graph = (
-            "scale=w='min(iw,160)':h=-2:flags=area,format=yuv444p,signalstats,"
-            "scale=24:24:flags=area,split[each][all];[all]trim=end_frame=1[first];"
-            "[each][first]psnr"
+            f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{step})',"
+            "scale='min(80,ceil(iw/16))':'min(80,ceil(ih/16))':flags=area,format=yuv444p,"
+            f"split=3[all][x][y];[x]{differ.format('first')};[y]reverse,{differ.format('last')};"
+            "[all][first][last]concat=n=3"
         )
-    filters = ["-map", "0:V:0", "-vf", f"{graph},metadata=print:file=-"]
-    minima = {}
-    varied = moving = False
+    else:
+        # Black on transparent has detail only in the mask. Ignore hidden RGB values.
+        graph = (
+            "format=gbrap,premultiply=inplace=1,split[pixels][mask];"
+            "[mask]alphaextract,format=yuv444p[a];[pixels]format=yuv444p[b];[a][b]concat"
+        )
+    filters = ["-map", "0:V:0", "-vf", f"{graph},signalstats,metadata=print:file=-"]
+    rounding = kind == "video"  # Averaging turns one colour into two neighbouring levels.
+    frame = {}
+    peaks = []
+    varied = False
     for key, value in _decode(settings, source, filters):
-        if key in (b"YMIN", b"UMIN", b"VMIN"):
-            minima[key[:1]] = value
-        elif key in (b"YMAX", b"UMAX", b"VMAX"):
-            varied |= value > minima[key[:1]]
-        elif key == b"mse_avg":
-            moving |= value > 2.5  # Noise in still pictures stays below, even at low bit rates.
-    if not minima:
+        frame[key] = value
+        if key == b"VMAX":
+            varied |= any(
+                frame[plane + b"MIN"] + rounding < frame[plane + b"MAX"]
+                for plane in (b"Y", b"U", b"V")
+            )
+            # An area holds only a quarter as many colour samples, so noise in them counts half.
+            peaks.append(max(frame[b"YMAX"], frame[b"UMAX"] / 2, value / 2))
+    if not peaks:
         problems.append(_problem("media_decode_failed", "decoded frames", 0))
     elif not varied:
         problems.append(_problem("flat_color", "visible detail", "solid colour"))
-    if kind == "video" and not moving:
+    # A title that appears and stays differs from the first picture and from the last one for a
+    # while. A flash, or one odd picture at either end, does not. Real clips reach 100 and more,
+    # faint steam 11, stills at usual quality 8.
+    third = len(peaks) // 3
+    ends = (peaks[third : 2 * third], peaks[2 * third :])
+    if kind == "video" and any(sum(peak >= 10 for peak in part) < 3 for part in ends):
         problems.append(_problem("video_frozen", "motion", "still frame"))
 
 
