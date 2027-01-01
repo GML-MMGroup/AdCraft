@@ -9,7 +9,14 @@ from app.persistence.agent_canvas_executor_repository import AgentCanvasExecutor
 from app.schemas.agent_canvas_runtime import ResolvedModelExecutionV1
 from app.services.agent_canvas_node_execution import NodeExecutionOutcome
 from test_canvas_regeneration import image_graph as image_graph
-from test_codex_tasks_brief import _patch_document, _publish, _task, _versions
+from test_codex_tasks_brief import (
+    _bind_image,
+    _patch_document,
+    _publish,
+    _task,
+    _versions,
+    picture as picture,
+)
 from test_codex_tasks_helpers import canvas as canvas
 
 
@@ -135,6 +142,49 @@ def test_each_provider_result_preserves_its_model_and_the_previous_edit(canvas, 
         current = _restore(canvas, node, result, current)
         assert current["restored_from_version_id"] == result["version_id"]
         assert current["origin"] == "provider" and current["model_id"] == "writer"
+
+
+@pytest.mark.parametrize("kind", ["text", "script"])
+def test_provider_version_keeps_the_inputs_used_before_a_later_edit(
+    canvas, provider, picture, kind
+):
+    key = "script_text" if kind == "script" else "text"
+    brief = canvas.add(kind, content={key: "First brief"})
+    node = canvas.add(kind, inputs=(brief,))
+    still = canvas.runtime.assets.upload_bytes(
+        canvas.workflow_id,
+        filename="product.png",
+        mime_type="image/png",
+        content=picture("testsrc2"),
+        title="Product photo",
+        media_type="image",
+        idempotency_key="product",
+    )
+    _bind_image(canvas, node, still.asset_id, still.version_id, index=1)
+    canvas.run(node)
+    _publish(canvas, canvas.claim(_task(canvas, node)), text="First draft")
+    original = _versions(canvas, node)[0]
+    assert [item["version_id"] for item in original["inputs"]] == [
+        _versions(canvas, brief)[0]["version_id"],
+        still.version_id,
+    ]
+
+    canvas.executor("provider")
+    commit = canvas.runtime.scheduler._result_committer.commit
+
+    def finish(command):
+        _patch_document(canvas, brief, {"content": "Next brief"})
+        return commit(command)
+
+    with patch.object(canvas.runtime.scheduler._result_committer, "commit", finish):
+        canvas.run(node)
+    first = _versions(canvas, node)[0]
+    assert first["origin"] == "provider" and first["inputs"] == original["inputs"]
+    canvas.run(node)
+    second = _versions(canvas, node)[0]
+    assert second["inputs"][0]["version_id"] == _versions(canvas, brief)[0]["version_id"]
+    assert second["inputs"] != first["inputs"]
+    assert _restore(canvas, node, first, second)["inputs"] == first["inputs"]
 
 
 @pytest.mark.parametrize("kind", ["text", "script"])

@@ -253,6 +253,7 @@ class AgentCanvasResultCommitRepository:
                                     "provider": model.get("provider_id"),
                                     "model_id": model.get("provider_model_id"),
                                     "prompt": frozen.get("generation_prompt"),
+                                    "inputs": metadata.get("version_inputs", []),
                                 },
                             )
                         elif prior_version_id and "admitted_output" in metadata:

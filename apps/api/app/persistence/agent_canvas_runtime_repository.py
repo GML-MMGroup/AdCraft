@@ -829,6 +829,7 @@ class AgentCanvasRuntimeRepository:
                     )
                     for key in (
                         "resolved_input_manifest",
+                        "version_inputs",
                         "parameter_compilation_snapshot_id",
                         "model_resolution",
                         "execution_parameter_normalizations",

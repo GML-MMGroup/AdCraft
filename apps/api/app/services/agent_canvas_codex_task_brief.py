@@ -12,6 +12,7 @@ from app.persistence.agent_canvas_codex_inputs import (
     AssignmentProject,
     assignment_project,
     media_input,
+    ordered_inputs,
     text_input,
 )
 from app.persistence.errors import V2PersistenceError
@@ -168,12 +169,8 @@ def _inputs(
                 instructions.setdefault(
                     reference.binding_id, reference.reference_instruction.instruction
                 )
-    ordered = sorted(
-        (*manifest.text_inputs, *manifest.media_inputs),
-        key=lambda item: (item.display_order, item.binding_id),
-    )
     result = []
-    for order, item in enumerate(ordered, 1):
+    for order, item in enumerate(ordered_inputs(manifest), 1):
         media = isinstance(item, ResolvedMediaBindingInputV2)
         kind = item.media_type if media else "text"
         label = _LABELS[kind] if project.language == "zh" else "Reference"

@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sqlalchemy import Connection
 
 from app.persistence.agent_canvas_codex_assignment import AssignmentDocuments, freeze_assignment
+from app.persistence.agent_canvas_codex_inputs import provider_version_inputs
 from app.persistence.agent_canvas_codex_tasks import transaction
 
 from app.services.agent_canvas_parameter_policy import (
@@ -1219,6 +1220,10 @@ class DynamicCanvasScheduler:
             else derived_normalizations
         )
         prompt_metadata["resolved_input_manifest"] = manifest.model_dump(mode="json")
+        if stored_manifest is None and node.node_type in {"text", "script"} and inputs:
+            # A source may be edited or restored while the provider is working.
+            with transaction(self._runtime.database, write=False) as connection:
+                prompt_metadata["version_inputs"] = provider_version_inputs(connection, manifest)
         if world_setting is not None:
             prompt_metadata["world_setting_context"] = {
                 "source_node_id": world_setting.source_node_id,

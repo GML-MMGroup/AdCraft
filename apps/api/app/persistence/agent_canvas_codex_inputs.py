@@ -23,7 +23,12 @@ from app.persistence.models import (
     AssetVersionRow,
     ProjectRow,
 )
-from app.schemas.agent_canvas_codex import CodexShotV1, CodexTaskInputV1
+from app.schemas.agent_canvas import (
+    ResolvedMediaBindingInputV2,
+    ResolvedNodeInputManifestV2,
+    ResolvedTextBindingInputV2,
+)
+from app.schemas.agent_canvas_codex import CodexShotV1, CodexTaskInputV1, NodeVersionInputV1
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +38,15 @@ class AssignmentProject:
     shot: CodexShotV1 | None
     titles: dict[str, str]
     instructions: dict[str, str]
+
+
+def _node_titles(connection: Connection, workflow_id: str) -> dict[str, str]:
+    rows = connection.execute(
+        select(AgentCanvasNodeRow.node_id, AgentCanvasNodeRow.title).where(
+            AgentCanvasNodeRow.workflow_id == workflow_id
+        )
+    )
+    return dict(rows.all())
 
 
 def assignment_project(connection: Connection, workflow_id: str, node_id: str) -> AssignmentProject:
@@ -53,11 +67,6 @@ def assignment_project(connection: Connection, workflow_id: str, node_id: str) -
         )
         .where(AgentCanvasWorkflowRow.workflow_id == workflow_id)
     ).one()
-    titles = connection.execute(
-        select(AgentCanvasNodeRow.node_id, AgentCanvasNodeRow.title).where(
-            AgentCanvasNodeRow.workflow_id == workflow_id
-        )
-    )
     instructions = connection.execute(
         select(AgentCanvasBindingRow.binding_id, AgentCanvasBindingRow.label).where(
             AgentCanvasBindingRow.target_node_id == node_id,
@@ -69,9 +78,46 @@ def assignment_project(connection: Connection, workflow_id: str, node_id: str) -
         name=name,
         language="en" if (locale or "").startswith("en") else "zh",
         shot=CodexShotV1(number=number, seconds=seconds) if number and seconds else None,
-        titles=dict(titles.all()),
+        titles=_node_titles(connection, workflow_id),
         instructions=dict(instructions.all()),
     )
+
+
+def ordered_inputs(
+    manifest: ResolvedNodeInputManifestV2,
+) -> list[ResolvedTextBindingInputV2 | ResolvedMediaBindingInputV2]:
+    return sorted(
+        (*manifest.text_inputs, *manifest.media_inputs),
+        key=lambda item: (item.display_order, item.binding_id),
+    )
+
+
+def provider_version_inputs(
+    connection: Connection, manifest: ResolvedNodeInputManifestV2
+) -> list[dict]:
+    titles = _node_titles(connection, manifest.workflow_id)
+    result = []
+    for item in ordered_inputs(manifest):
+        title = titles.get(item.source_node_id)
+        if isinstance(item, ResolvedMediaBindingInputV2):
+            title = title or connection.scalar(
+                select(AssetRow.display_name).where(AssetRow.asset_id == item.asset_id)
+            )
+            ref = NodeVersionInputV1(
+                asset_id=item.asset_id,
+                version_id=item.asset_version_id,
+                title=title or item.asset_id,
+            )
+        else:
+            current = current_text_version(
+                connection, item.source_node_id, item.source_structured_content
+            )
+            ref = NodeVersionInputV1(
+                version_id=current["text_version_id"] if current else None,
+                title=title or item.source_node_id,
+            )
+        result.append(ref.model_dump())
+    return result
 
 
 _EXTENSIONS = {
