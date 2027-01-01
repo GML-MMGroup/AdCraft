@@ -65,7 +65,7 @@ export async function endSessions() {
 const modelName = name => name?.trim().toLowerCase().replace(/[\s_-]+/g, "-");
 export const sameModel = (one, other) => modelName(one) === modelName(other);
 // It can call a generator but is none itself. gpt-image-1 would be.
-export const isLanguageModel = name => /^(?:gpt-?|o)\d(?!.*(?:image|audio|tts|video))/.test(modelName(name));
+export const isLanguageModel = name => /^(?:(?:chat)?gpt-?(?:\d|oss)|o\d|codex-)(?!.*(?:image|audio|tts|video))/.test(modelName(name));
 
 export function workerChoice(previous, reported) {
   const { requested, used, reason, available } = reported;

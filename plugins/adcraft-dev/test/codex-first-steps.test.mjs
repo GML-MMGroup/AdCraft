@@ -340,8 +340,9 @@ test("a credit names the tool and the worker, whatever fills the other fields", 
 });
 
 test("a language model is told apart from a generator by its name", () => {
-  const names = ["GPT 6.3 Astra", "gpt-4o", "o4-mini", "gpt-image-1", "gpt-4o-mini-tts", "image_gen__imagegen", "sora-3"];
-  assert.deepEqual(names.filter(isLanguageModel), ["GPT 6.3 Astra", "gpt-4o", "o4-mini"]);
+  const language = ["GPT 6.3 Astra", "gpt-4o", "chatgpt-4o-latest", "o4-mini", "gpt-oss-120b", "codex-mini"];
+  const names = [...language, "gpt-image-1", "gpt-4o-mini-tts", "image_gen__imagegen", "sora-3", "codex"];
+  assert.deepEqual(names.filter(isLanguageModel), language);
 });
 
 for (const available of [["gpt-6.2-sol"], []]) {
