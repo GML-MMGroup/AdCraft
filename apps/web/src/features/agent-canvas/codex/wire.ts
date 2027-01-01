@@ -66,6 +66,7 @@ const nodeState = record("nodeState", {
   executor_source: choice("project", "node"),
   task: nullable(normalizeCodexTaskV1),
   queued: nullable(queued),
+  rewritten: flag,
 });
 
 function counts(value: unknown = {}, path: string) {

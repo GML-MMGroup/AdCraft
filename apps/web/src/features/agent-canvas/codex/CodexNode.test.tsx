@@ -298,22 +298,30 @@ describe("Codex task badges", () => {
     expect(status.textContent).not.toMatch(/preview|预览/i);
   });
 
-  it("shows text that was rewritten after a failed attempt as finished", () => {
+  it.each([
+    ["after its title or prompt changed", "My script", false, "Redo failed"],
+    ["after the text was rewritten", "My script", true, "Completed"],
+    ["after the text was cleared", "  ", true, undefined],
+  ])("shows a failed redo of a script %s", (_name, content, rewritten, expected) => {
     const task = { ...failed.task!, node_type: "script" as const, kind: "text" as const };
-    const entry = { ...failed, task };
-    const at = (time: string) => {
-      const node = { ...nodeFor(entry), status: "ready" as const, structured_content: { content: "My script" }, updated_at: time };
-      render(
-        <LocaleProvider initialLocale="en-US">
-          <CodexCanvasContext.Provider value={contextFor(entry)}><CodexNodeBadge node={node} /></CodexCanvasContext.Provider>
-        </LocaleProvider>,
-      );
-      const { textContent } = screen.getByRole("status");
-      cleanup();
-      return textContent;
-    };
-    expect(at("2000-01-01T00:00:00Z")).toContain("Redo failed");
-    expect(at("2100-01-01T00:00:00Z")).toBe("Completed");
+    const entry = { ...failed, task: rewritten ? null : task, rewritten };
+    const node = {
+      ...nodeFor(entry), node_type: "script" as const, status: "ready" as const, structured_content: { content },
+      // Every edit of the node is newer than the attempt. Only some of them change the text.
+      updated_at: "2100-01-01T00:00:00Z",
+      latest_attempt: {
+        status: "failed", error: { code: "tool_failed", message: "The tool stopped.", retryable: false },
+        created_at: task.created_at, updated_at: task.updated_at, execution_id: task.execution_id, member_id: "member",
+        run_intent_snapshot_id: null,
+      },
+    } as CanvasNodeV2;
+    render(
+      <LocaleProvider initialLocale="en-US">
+        <CodexCanvasContext.Provider value={contextFor(entry)}><CodexNodeBadge node={node} /></CodexCanvasContext.Provider>
+      </LocaleProvider>,
+    );
+    const label = screen.queryByRole("status")?.querySelector("strong")?.textContent;
+    expect(label).toBe(expected);
   });
 
   it.each([

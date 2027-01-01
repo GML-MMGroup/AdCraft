@@ -39,16 +39,16 @@ export function useCodexNode(node: CanvasNodeV2) {
   const displayedText = textNode ? structuredText(node) : undefined;
   const hasOutput = textNode ? Boolean(displayedText?.trim()) : Boolean(node.output_asset_id || node.output_asset_version_id);
   const active = Boolean(queued || (latest && ["waiting", "claimed", "publishing"].includes(latest.status)));
-  // A manual edit or a dependency skip can be newer than the last Codex task.
-  const rewritten = textNode && hasOutput && node.status === "ready" && !active && (latest || attempt)
-    && [latest, attempt].every(item => !item || Date.parse(node.updated_at) > Date.parse(item.updated_at));
+  // Only the server knows whether the text itself changed after a run that stopped.
+  const rewritten = !active && Boolean(entry?.rewritten);
+  // A dependency skip can be newer than the last Codex task.
   const skipped = !queued && !rewritten && attempt?.status === "skipped_dependency"
     && (!latest || Date.parse(attempt.updated_at) > Date.parse(latest.updated_at));
   const task = queued || skipped || rewritten ? null : latest;
   const status: CodexTaskStatusV1 | null = queued ? "waiting"
     : task ? task.status
     : !usesCodex ? null
-    : rewritten ? "succeeded"
+    : rewritten ? (hasOutput ? "succeeded" : null)
     : skipped || attempt?.status === "blocked" ? "blocked"
     : attempt?.status === "cancelled" ? "cancelled"
     : attempt?.status === "failed" || node.status === "failed" ? "failed"

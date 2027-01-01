@@ -160,7 +160,8 @@ test("failed, waiting and blocked nodes keep useful diagnostics without credenti
 function codexState(...tasks) {
   return {
     generation_executor: "codex",
-    nodes: tasks.map(({ node_id, ...task }) => ({ node_id, executor: "codex", task: task.status ? task : null })),
+    nodes: tasks.map(({ node_id, rewritten = false, ...task }) =>
+      ({ node_id, executor: "codex", task: task.status ? task : null, rewritten })),
   };
 }
 
@@ -186,14 +187,20 @@ test("a Codex node shows how its own task ended and a failure before any task", 
 
 test("text written by hand after a failed run is ready", () => {
   const latest_attempt = { execution_id: "e", status: "failed", updated_at: "2026-01-01T10:00:00Z", error: { message: "Stopped" } };
-  const script = (id, updated_at, status = "ready") =>
-    node(id, status, { node_type: "script", output_asset_id: null, updated_at, latest_attempt, structured_content: { content: "Shot 1." } });
-  const workflow = { nodes: [
-    script("before", "2026-01-01T09:00:00Z"), script("after", "2026-01-01T11:00:00Z"),
-    script("empty", "2026-01-01T11:00:00Z", "draft"),
-  ] };
-  const nodes = summarizeNodes(workflow, {}, { state: codexState({ node_id: "after" }) });
-  assert.deepEqual(nodes.map((n) => [n.status, n.error]), [["failed", "Stopped"], ["ready", undefined], ["failed", "Stopped"]]);
+  // A new title or prompt also moves the node's own time.
+  const script = (id, content = "Shot 1.") => node(id, "ready", {
+    node_type: "script", output_asset_id: null, updated_at: "2026-01-01T11:00:00Z", latest_attempt, structured_content: { content },
+  });
+  const workflow = { nodes: [script("retitled"), script("written"), script("cleared", " ")] };
+  const shown = (state) => summarizeNodes(workflow, {}, { state }).map((n) => [n.status, n.error]);
+  const rewritten = true;
+  const state = codexState({ node_id: "retitled" }, { node_id: "written", rewritten }, { node_id: "cleared", rewritten });
+  const failed = ["failed", "Stopped"];
+  assert.deepEqual(shown(state), [failed, ["ready", undefined], ["draft", undefined]]);
+  assert.deepEqual(shown(undefined), [failed, failed, failed]);
+  // A run that began after the state was read is not over.
+  latest_attempt.status = "running";
+  assert.deepEqual(shown(state).map(([status]) => status), ["working", "working", "working"]);
 });
 
 test("a retry step for a failed video asks for cost approval again before making any changes", async (t) => {

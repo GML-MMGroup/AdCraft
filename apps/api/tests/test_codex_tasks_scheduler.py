@@ -178,6 +178,44 @@ def test_unusable_input_ends_downstream_in_reverse_admission_order(canvas, outco
     assert repo.get_active_execution(canvas.workflow_id) is None
 
 
+def _fail(canvas):
+    (task,) = canvas.tasks()
+    claim = canvas.claim(task)
+    response = canvas.client.post(
+        f"{canvas.path(task)}/fail",
+        json={
+            "session_id": claim["task"]["claim"]["session_id"],
+            "claim_id": claim["claim_id"],
+            "outcome": "failed",
+            "problem": "tool_error",
+            "message": "No usable result.",
+        },
+    )
+    assert response.is_success, response.text
+
+
+def _change(canvas, method, path, **body):
+    response = canvas.client.request(
+        method,
+        canvas.url + path,
+        headers={
+            "If-Match": canvas.client.get(canvas.url).headers["etag"],
+            "Idempotency-Key": uuid4().hex,
+        },
+        json=body,
+    )
+    assert response.is_success, response.text
+
+
+def _state(canvas):
+    """Return what the page, the totals and the conversation learn about each node."""
+    state = canvas.client.get(f"{canvas.url}/codex").json()
+    return state, {
+        row["node_id"]: (row["task"] and row["task"]["status"], row["rewritten"])
+        for row in state["nodes"]
+    }
+
+
 def test_retry_counts_only_the_new_queue_then_the_skip_and_keeps_task_history(canvas):
     source = canvas.add("image")
     target = canvas.add("image")
@@ -185,41 +223,47 @@ def test_retry_counts_only_the_new_queue_then_the_skip_and_keeps_task_history(ca
     canvas.run(target)
     (task,) = canvas.tasks()
     assert canvas.client.post(f"{canvas.path(task)}/cancel").is_success
-    binding = canvas.client.post(
-        f"{canvas.url}/bindings",
-        headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
-        json={
-            "source": {"kind": "node_output", "source_node_id": source},
-            "input_role": "image_reference",
-            "target_node_id": target,
-        },
+    _change(
+        canvas,
+        "POST",
+        "/bindings",
+        source={"kind": "node_output", "source_node_id": source},
+        input_role="image_reference",
+        target_node_id=target,
     )
-    assert binding.is_success, binding.text
     canvas.run(source, target, clip)
-    state = canvas.client.get(f"{canvas.url}/codex").json()
+    state, nodes = _state(canvas)
     assert state["queued_count"] == 2
     assert state["counts"] == {"waiting": 1}
-    (parent,) = canvas.tasks()
-    claim = canvas.claim(parent)
-    failed = canvas.client.post(
-        f"{canvas.path(parent)}/fail",
-        json={
-            "session_id": claim["task"]["claim"]["session_id"],
-            "claim_id": claim["claim_id"],
-            "outcome": "failed",
-            "problem": "tool_error",
-            "message": "No usable image.",
-        },
-    )
-    assert failed.is_success, failed.text
-    state = canvas.client.get(f"{canvas.url}/codex").json()
+    assert nodes == {source: ("waiting", False), target: (None, False), clip: (None, False)}
+    _fail(canvas)
+    state, nodes = _state(canvas)
     assert state["queued_count"] == 0
     assert state["counts"] == {"blocked": 2, "failed": 1}
-    current = {row["node_id"]: row["task"] and row["task"]["status"] for row in state["nodes"]}
-    assert current == {source: "failed", target: None, clip: None}
+    assert nodes == {source: ("failed", False), target: (None, False), clip: (None, False)}
     assert not canvas.tasks()
     history = canvas.client.get(f"{canvas.url}/codex/tasks?status=all&node_id={target}").json()
     assert [row["status"] for row in history["tasks"]] == ["cancelled"]
+
+
+def test_cancelling_a_queued_retry_replaces_the_older_failure(canvas):
+    target = canvas.add("image")
+    canvas.run(target)
+    _fail(canvas)
+    source = canvas.add("image")
+    _change(
+        canvas,
+        "POST",
+        "/bindings",
+        source={"kind": "node_output", "source_node_id": source},
+        input_role="image_reference",
+        target_node_id=target,
+    )
+    execution = canvas.run(source, target)["execution_id"]
+    _change(canvas, "POST", f"/runs/{execution}/cancel")
+    state, nodes = _state(canvas)
+    assert state["counts"] == {"cancelled": 2}
+    assert nodes == {target: (None, False), source: ("cancelled", False)}
 
 
 def test_writing_the_skipped_note_replaces_the_blocked_count(canvas):
@@ -228,17 +272,60 @@ def test_writing_the_skipped_note_replaces_the_blocked_count(canvas):
     canvas.run(source, note)
     (task,) = canvas.tasks()
     assert canvas.client.post(f"{canvas.path(task)}/cancel").is_success
-    assert canvas.client.get(f"{canvas.url}/codex").json()["counts"]["blocked"] == 1
-    edited = canvas.client.patch(
-        f"{canvas.url}/nodes/{note}",
-        headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
-        json={"structured_content": {"content": "Written by hand"}},
+    counts = {"cancelled": 1, "blocked": 1}
+    assert _state(canvas)[0]["counts"] == counts
+    _change(canvas, "PATCH", f"/nodes/{note}", title="Opening line")
+    assert _state(canvas)[0]["counts"] == counts
+    _change(canvas, "PATCH", f"/nodes/{note}", structured_content={"content": "Written by hand"})
+    state, nodes = _state(canvas)
+    assert state["counts"] == {"cancelled": 1, "succeeded": 1}
+    assert nodes == {source: ("cancelled", False), note: (None, True)}
+
+
+def test_only_a_change_of_the_text_replaces_a_failed_redo(canvas):
+    note = canvas.add("text")
+    canvas.run(note)
+    (task,) = canvas.tasks()
+    assert canvas.submit(canvas.claim(task), text="Candles burn.").is_success
+    path = f"/nodes/{note}"
+    # Clearing a finished text leaves no result behind.
+    _change(canvas, "PATCH", path, structured_content={"content": ""})
+    state, nodes = _state(canvas)
+    assert not state["counts"] and nodes == {note: (None, False)}
+    _change(canvas, "PATCH", path, structured_content={"content": "Candles burn."})
+    canvas.run(note)
+    _fail(canvas)
+    failed = {"failed": 1}, {note: ("failed", False)}
+
+    def now():
+        state, nodes = _state(canvas)
+        return state["counts"], nodes
+
+    assert now() == failed
+    _change(canvas, "PATCH", path, title="Three candles")
+    _change(canvas, "PATCH", path, generation_prompt="Three lines about candles")
+    assert now() == failed
+    _change(canvas, "DELETE", path)
+    _change(canvas, "POST", f"{path}/restore")
+    assert now() == failed
+    _change(canvas, "PATCH", path, structured_content={"content": "Three candles burn."})
+    assert now() == ({"succeeded": 1}, {note: (None, True)})
+    _change(canvas, "PATCH", path, structured_content={"content": ""})
+    assert now() == ({}, {note: (None, True)})
+    versions = canvas.client.get(f"{canvas.url}{path}/versions").json()["versions"]
+    first = next(row for row in versions if row["text"] == "Candles burn.")
+    _change(
+        canvas,
+        "POST",
+        f"{path}/versions/{first['version_id']}/restore",
+        expected_current_version_id=versions[0]["version_id"],
     )
-    assert edited.is_success, edited.text
-    assert canvas.client.get(f"{canvas.url}/codex").json()["counts"] == {
-        "cancelled": 1,
-        "succeeded": 1,
-    }
+    assert now() == ({"succeeded": 1}, {note: (None, True)})
+    # A new run starts over.
+    canvas.run(note)
+    assert now() == ({"waiting": 1}, {note: ("waiting", False)})
+    _fail(canvas)
+    assert now() == failed
 
 
 def test_node_remains_queued_for_enabled_reference_outside_initial_selection(canvas):
@@ -343,6 +430,47 @@ def test_switch_to_codex_during_local_preparation_prevents_dispatch(canvas, monk
     (member,) = runtime.runtime_repository.list_members(execution)
     assert member.prompt_metadata["generation_executor"] == "provider"
     assert member.prompt_metadata["dispatch_executor"] == "codex"
+
+
+def test_a_later_provider_result_replaces_a_failed_codex_task(canvas, monkeypatch):
+    runtime = canvas.runtime
+    monkeypatch.setitem(
+        canvas.client.app.dependency_overrides, get_agent_canvas_runtime, lambda: runtime
+    )
+    note, waiting = canvas.add("text"), canvas.add("text")
+    execution = canvas.run(note)["execution_id"]
+    _fail(canvas)
+    canvas.run(waiting)
+    canvas.executor("provider")
+    scheduler = runtime.scheduler
+    monkeypatch.setattr(
+        scheduler._model_resolution,
+        "resolve",
+        lambda *_: ResolvedModelExecutionV1(
+            model_ref="test:text",
+            provider_id="test",
+            provider_model_id="text",
+            provider_protocol="test",
+            capability="text",
+            credential_revision=1,
+            catalog_revision=1,
+        ),
+    )
+    monkeypatch.setattr(scheduler._dispatcher, "prepare", lambda context: context)
+    paid = Mock(
+        return_value=NodeExecutionOutcome(
+            provider="test", structured_content={"content": "Paid words"}
+        )
+    )
+    monkeypatch.setattr(scheduler._dispatcher, "execute", paid)
+    assert canvas.run(note)["execution_id"] != execution
+    paid.assert_called_once()
+    assert runtime.workflows.get_node(canvas.workflow_id, note).latest_attempt.status == "succeeded"
+    for choice in ("provider", "codex"):
+        canvas.executor(choice)
+        state, nodes = _state(canvas)
+        assert state["counts"] == {"waiting": 1}
+        assert nodes == {note: (None, False), waiting: ("waiting", False)}
 
 
 def test_paid_work_still_uses_capacity_and_publishes_after_switch(canvas, monkeypatch):

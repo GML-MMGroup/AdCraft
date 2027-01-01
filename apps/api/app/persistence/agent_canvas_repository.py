@@ -2076,8 +2076,14 @@ class AgentCanvasWorkflowRepository:
                     deleted_metadata = cast(
                         dict[str, JsonValue], json.loads(str(node_row["metadata_json"]))
                     )
+                    text_updated_at = connection.scalar(
+                        select(AgentCanvasDocumentRow.updated_at).where(
+                            AgentCanvasDocumentRow.node_id == node_id
+                        )
+                    )
                     deleted_metadata["_deletion_snapshot"] = {
                         "deleted_at": now,
+                        "text_updated_at": text_updated_at or str(node_row["created_at"]),
                         "prior_status": str(node_row["status"]),
                         "bindings": [
                             dict(row) | {"metadata_json": json.loads(str(row["metadata_json"]))}
@@ -2316,7 +2322,9 @@ class AgentCanvasWorkflowRepository:
                     self._restore_snapshot_directives(
                         connection, workflow_id, node_id, snapshot, now=now
                     )
-                    _restore_node_document(connection, node, now=now)
+                    _restore_node_document(
+                        connection, node, now=str(snapshot.get("text_updated_at") or now)
+                    )
                     # Ready/terminal preparations retain their immutable dispatch identity,
                     # just as a non-creative node patch preserves a Ready preparation.
                     if node.prompt_preparation.status not in {"ready", "failed", "superseded"}:

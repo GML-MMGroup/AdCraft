@@ -43,16 +43,15 @@ function checkCancelled(ctx) {
 const isText = ({ node_type }) => node_type === "text" || node_type === "script";
 
 // Text can be written by hand after a run that stopped. Only the record of that run stays failed.
-function rewritten(node) {
-  const { status, updated_at, latest_attempt: attempt } = node;
-  return status === "ready" && isText(node) &&
-    ["failed", "blocked", "skipped_dependency", "cancelled"].includes(attempt?.status) &&
-    Date.parse(updated_at) > Date.parse(attempt.updated_at);
+// AdCraft reports this because the node's own time also changes with its title or prompt.
+function rewritten({ node_id, latest_attempt: attempt }, state) {
+  return ["failed", "blocked", "skipped_dependency", "cancelled"].includes(attempt?.status) &&
+    Boolean(state?.nodes.find((node) => node.node_id === node_id)?.rewritten);
 }
 
-function nodeStatus(node, live) {
+function nodeStatus(node, live, state) {
   const attempt = node.latest_attempt;
-  if (rewritten(node)) return "ready";
+  if (rewritten(node, state)) return "ready";
   // The workflow is read after runtime. A newer terminal attempt supersedes its earlier phase.
   if (attempt?.execution_id && attempt.execution_id === live?.execution_id) {
     if (attempt.status === "succeeded" || attempt.status === "cancelled") return node.status;
@@ -79,13 +78,13 @@ function blocked(node, live) {
       ["blocked", "skipped_dependency"].includes(node.latest_attempt?.status));
 }
 
-function statuses(nodes, runtime) {
+function statuses(nodes, runtime, state) {
   const result = new Map();
   const byId = new Map(nodes.map((node) => [node.node_id, node]));
   const waiting = new Map();
   for (const node of nodes) {
     const live = runtime?.node_runtime?.[node.node_id];
-    let status = nodeStatus(node, live);
+    let status = nodeStatus(node, live, state);
     if (status === "ready" && isText(node) && !hasResult(node)) status = "draft";
     result.set(node.node_id, status);
     if (status !== "waiting" || blocked(node, live) || !runtime?.active_execution_id ||
@@ -180,7 +179,7 @@ export function mediaUrl(endpoints, assetId, versionId) {
 
 export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = false, endpoints, state, zh } = {}) {
   const byId = new Map(workflow.nodes.map((node) => [node.node_id, node]));
-  const states = statuses(workflow.nodes, runtime);
+  const states = statuses(workflow.nodes, runtime, state);
   return [...new Set(nodeIds ?? byId.keys())].map((id) => {
     const node = byId.get(id);
     if (!node) return { id, status: "failed", error: "This node was not found on the canvas. Check adcraft_canvas." };
@@ -199,12 +198,12 @@ export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = fa
       }
       // A run can also stop before it opens a task. An earlier task then does not explain the state.
       const ended = task?.execution_id === node.latest_attempt?.execution_id ? task : null;
-      if (stopped(ended?.status) && !rewritten(node)) result.status = ended.status;
+      if (stopped(ended?.status) && !rewritten(node, state)) result.status = ended.status;
       if (result.status === "failed" || result.status === "blocked") {
         result.error = cleanMessage((ended?.error ?? attemptError(node, live))?.message) ||
           "Check adcraft_tasks and the current Codex abilities.";
       }
-      if (node.latest_attempt?.status === "skipped_dependency" && !rewritten(node)) {
+      if (node.latest_attempt?.status === "skipped_dependency" && !rewritten(node, state)) {
         delete result.error;
         Object.assign(result, skippedNode(workflow, node, byId, zh));
       }
@@ -535,7 +534,7 @@ async function poll(ctx, project, { nodeIds, turnId, director, canvasView, waitS
     checkCancelled(ctx);
     if (!canvasView && work) return { work };
     const { workflow, runtime } = current;
-    const nodes = summarizeNodes(workflow, runtime);
+    const nodes = summarizeNodes(workflow, runtime, { state });
     const active = stillRunning(nodes, nodeIds, runtime);
     for (const node of nodes) {
       const member = runtime.active_execution_id &&

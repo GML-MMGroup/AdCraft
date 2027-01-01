@@ -21,6 +21,7 @@ from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepositor
 from app.persistence.models import (
     AgentCanvasCodexPlanItemRow as Plan,
     AgentCanvasCodexTaskRow as Task,
+    AgentCanvasDocumentRow as Document,
     AgentCanvasExecutionMemberRow as Member,
     AgentCanvasExecutionRow as Execution,
     AgentCanvasWorkflowRow as Workflow,
@@ -37,6 +38,14 @@ from app.schemas.agent_canvas_codex import (
     CodexTaskV1,
 )
 from app.services.agent_canvas_codex_dispatch import codex_dependencies
+
+# How a run without a task of its own ended, in the words of a task.
+_ENDED_RUNS = {
+    "skipped_dependency": "blocked",
+    "blocked": "blocked",
+    "failed": "failed",
+    "cancelled": "cancelled",
+}
 
 
 def _queued(conn: Connection, workflow: AgentCanvasWorkflowV2) -> dict[str, CodexQueuedNodeV1]:
@@ -171,54 +180,70 @@ def project_state(
         )
         queue = _queued(conn, workflow)
         latest = visible_tasks(workflow, rows, queue=queue, include_brief=False)
+        with_task = set(
+            conn.scalars(
+                select(Member.member_id).where(
+                    Member.workflow_id == workflow_id,
+                    func.json_extract(Member.prompt_metadata_json, "$.dispatch_executor")
+                    == "codex",
+                )
+            )
+        )
+        written = {
+            node_id: datetime.fromisoformat(time)
+            for node_id, time in conn.execute(
+                select(Document.node_id, Document.updated_at).where(
+                    Document.workflow_id == workflow_id
+                )
+            )
+        }
     tasks = {task.node_id: task for task in latest}
     counts = Counter()
+    nodes = []
     for node in workflow.nodes:
-        if node.node_id in queue:
-            continue
-        task = tasks.get(node.node_id)
+        node_id = node.node_id
+        uses = overrides.get(node_id, executor)
+        task = tasks.get(node_id)
         attempt = node.latest_attempt
-        status = task.status if task else None
-        if (
-            attempt
-            and attempt.status == "skipped_dependency"
-            and (not task or attempt.updated_at > task.updated_at)
-        ):
-            # An input was missing, so the last run ended before it had a task. The one before
-            # it is history.
-            tasks.pop(node.node_id, None)
+        if node_id in queue or (attempt and attempt.member_id not in with_task):
+            # The newest run has no task of its own, so an earlier one is history.
             task = None
-            status = "blocked" if overrides.get(node.node_id, executor) == "codex" else None
-        if not status:
-            continue
-        if node.node_type in ("script", "text") and status not in CODEX_OPEN_TASK_STATUSES:
-            text = (node_text(node.structured_content) or "").strip()
-            if not text and status == "succeeded":
-                continue
-            if (
-                text
-                and node.status == "ready"
-                and all(not item or node.updated_at > item.updated_at for item in (task, attempt))
-            ):
-                status = "succeeded"
-        counts[status] += 1
-    nodes = tuple(
-        CodexNodeStateV1(
-            node_id=n.node_id,
-            executor=overrides.get(n.node_id, executor),
-            executor_source="node" if n.node_id in overrides else "project",
-            task=tasks.get(n.node_id),
-            queued=queue.get(n.node_id),
+        status = task.status if task else attempt and _ENDED_RUNS.get(attempt.status)
+        rewritten = False
+        if node_id in queue:
+            status = None
+        elif node.node_type in ("script", "text") and status not in CODEX_OPEN_TASK_STATUSES:
+            # A new title or prompt also renews the node, but brings no result.
+            changed = written.get(node_id)
+            rewritten = bool(
+                status not in (None, "succeeded")
+                and changed
+                and all(not run or changed > run.updated_at for run in (task, attempt))
+            )
+            if rewritten or status == "succeeded":
+                blank = not (node_text(node.structured_content) or "").strip()
+                status = None if blank else "succeeded"
+            if task and task.status != status:
+                task = None
+        if status and (task or uses == "codex"):
+            counts[status] += 1
+        nodes.append(
+            CodexNodeStateV1(
+                node_id=node_id,
+                executor=uses,
+                executor_source="node" if node_id in overrides else "project",
+                task=task,
+                queued=queue.get(node_id),
+                rewritten=rewritten,
+            )
         )
-        for n in workflow.nodes
-    )
     return CodexProjectStateV1(
         project_id=workflow.project_id,
         workflow_id=workflow_id,
         project_name=project.name,
         generation_executor=executor,
         provider_node_ids=provider_node_ids(overrides),
-        nodes=nodes,
+        nodes=tuple(nodes),
         queued_count=len(queue),
         connection=CodexConnectionV1(
             connected=bool(session and session.connected), session=session

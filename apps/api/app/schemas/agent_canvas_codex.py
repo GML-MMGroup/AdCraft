@@ -428,9 +428,11 @@ class CodexNodeStateV1(_CodexModel):
     node_id: Identifier
     executor: GenerationExecutorV1
     executor_source: Literal["project", "node"]
-    # The newest task of this node, without its brief.
+    # The task of the newest run, without its brief. Earlier ones are only in the task list.
     task: CodexTaskV1 | None = None
     queued: CodexQueuedNodeV1 | None = None
+    # The text was written, cleared or restored after a run that stopped without a result.
+    rewritten: bool = False
 
 
 class CodexProjectStateV1(_CodexModel):

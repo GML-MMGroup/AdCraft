@@ -38,7 +38,8 @@
         "updated_at": "2026-12-30T10:02:10Z",
         "finished_at": null
       },
-      "queued": null
+      "queued": null,
+      "rewritten": false
     }
   ],
   "counts": {

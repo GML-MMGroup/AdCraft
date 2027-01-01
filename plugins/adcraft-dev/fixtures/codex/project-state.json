@@ -76,7 +76,8 @@
       "executor": "codex",
       "executor_source": "project",
       "task": null,
-      "queued": null
+      "queued": null,
+      "rewritten": false
     },
     {
       "node_id": "node_product_main",
@@ -158,7 +159,8 @@
         "updated_at": "2026-12-30T10:02:10Z",
         "finished_at": "2026-12-30T10:05:42Z"
       },
-      "queued": null
+      "queued": null,
+      "rewritten": false
     },
     {
       "node_id": "node_keyframe_1",
@@ -201,7 +203,8 @@
         "updated_at": "2026-12-30T10:02:10Z",
         "finished_at": null
       },
-      "queued": null
+      "queued": null,
+      "rewritten": false
     },
     {
       "node_id": "node_keyframe_2",
@@ -232,7 +235,8 @@
         "updated_at": "2026-12-30T10:02:10Z",
         "finished_at": null
       },
-      "queued": null
+      "queued": null,
+      "rewritten": false
     },
     {
       "node_id": "node_clip_1",
@@ -247,7 +251,8 @@
         "waiting_for_node_ids": [
           "node_keyframe_1"
         ]
-      }
+      },
+      "rewritten": false
     },
     {
       "node_id": "node_clip_3",
@@ -285,7 +290,8 @@
         "updated_at": "2026-12-30T10:02:10Z",
         "finished_at": "2026-12-30T10:02:10Z"
       },
-      "queued": null
+      "queued": null,
+      "rewritten": false
     },
     {
       "node_id": "node_music",
@@ -333,7 +339,8 @@
         "updated_at": "2026-12-30T10:02:10Z",
         "finished_at": "2026-12-30T10:05:42Z"
       },
-      "queued": null
+      "queued": null,
+      "rewritten": false
     }
   ],
   "counts": {

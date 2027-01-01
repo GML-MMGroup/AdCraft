@@ -733,6 +733,11 @@
      ],
      "default": null
     },
+    "rewritten": {
+     "default": false,
+     "title": "Rewritten",
+     "type": "boolean"
+    },
     "task": {
      "anyOf": [
       {
