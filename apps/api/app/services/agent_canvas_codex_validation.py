@@ -330,10 +330,10 @@ def _check_frames(
     duration: float | None = None,
 ) -> None:
     if kind == "video":
-        # Look at ten moments a second. Average areas of 16 pixels or more, because grain and
-        # compression change single pixels of a still. Three equal parts follow each other:
-        # the moments, how they differ from the first one, and how they differ from the last.
-        step = duration / min(600, max(25, 10 * duration)) if duration else 0.1
+        # Look at up to 30 pictures a second, 1,500 at most. Average areas of 16 pixels or more,
+        # because grain and compression change single pixels of a still. Three equal parts follow
+        # each other: the pictures, how they differ from the first one, and how from the last.
+        step = max(1 / 31, (duration or 0) / 1500)
         differ = "split[{0}0][{0}1];[{0}1]trim=end_frame=1[{0}2];[{0}0][{0}2]blend=all_mode=difference[{0}]"
         graph = (
             f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{step})',"

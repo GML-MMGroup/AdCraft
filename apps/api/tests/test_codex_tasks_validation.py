@@ -185,10 +185,10 @@ _BARS = "smptebars=s=640x360:r=25"
         # A title fades in and stays.
         f"{_BARS}[a];color=white:s=300x40:r=25,format=rgba,fade=t=in:st=1:d=0.3:alpha=1[b];"
         "[a][b]overlay=170:280",
-        # A light runs over the picture once.
-        f"{_BARS}[a];color=white@0.25:s=60x360:r=25,format=rgba[b];[a][b]overlay=-60+1750*(t-1)",
-        # Nothing moves until the last half second.
-        f"{_BARS}[a];color=white:s=40x40:r=25[b];[a][b]overlay=100+200*max(0\\,t-3.5):200",
+        # A light runs over the picture once in a fifth of a second.
+        f"{_BARS}[a];color=white@0.25:s=60x360:r=25,format=rgba[b];[a][b]overlay=-60+3500*(t-1)",
+        # Nothing moves until the last fifth of a second.
+        f"{_BARS}[a];color=white:s=40x40:r=25[b];[a][b]overlay=100+400*max(0\\,t-3.8):200",
         # The picture comes into focus.
         f"{_BARS}[a];{_BARS},gblur=sigma=8[b];[b][a]xfade=transition=fade:duration=0.4:offset=1",
         # The first and the last picture are the same.
