@@ -273,7 +273,7 @@ export const TOOLS = [
       project_id: PROJECT_ID,
       node_ids: { type: "array", maxItems: 32, items: { type: "string", minLength: 1 }, description: "Nodes to run. Omit together with all_drafts." },
       all_drafts: { type: "boolean", default: false, description: "Run every draft that can run." },
-      retry_failed: { type: "boolean", default: false, description: "Also run nodes that failed before. The provider may charge again, so ask the user first." },
+      retry_failed: { type: "boolean", default: false, description: "Also run nodes that failed before and redo cancelled Codex work. Ask the user first, as a provider may charge again." },
       confirm_cost: CONFIRM_COST,
       cost_id: COST_ID,
       wait_seconds: WAIT_SECONDS,

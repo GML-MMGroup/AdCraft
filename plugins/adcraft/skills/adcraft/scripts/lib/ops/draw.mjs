@@ -277,13 +277,13 @@ async function unchanged(node, workflow, history) {
   return true;
 }
 
-async function changedSelection(ctx, workflow, candidates) {
+async function changedSelection(ctx, workflow, candidates, again) {
   const selected = new Set(nodeIds(candidates));
   const changed = new Set();
   const api = await ctx.getApi();
   let versions;
   const history = async () => versions ??= (await api.get(`${workflowPath(workflow)}/assets`, { signal: ctx.signal })).data.assets;
-  for (const node of candidates) if (!await unchanged(node, workflow, history)) changed.add(node.node_id);
+  for (const node of candidates) if (again(node) || !await unchanged(node, workflow, history)) changed.add(node.node_id);
   // A new version of a source also changes the nodes that use it. The loop visits ids it adds itself.
   for (const id of changed) {
     for (const edge of workflow.bindings) {
@@ -498,7 +498,10 @@ async function runSelection(ctx, workflow, input, prepared, state, excluded) {
     candidates = input.all_drafts ? workflow.nodes.filter(n => !excluded.includes(n.node_id))
       : input.node_ids.map((id) => requiredNode(workflow, id));
   }
-  const changed = !prepared && !input.all_drafts ? await changedSelection(ctx, workflow, candidates) : null;
+  // Nobody bills this redo. The user only has to agree that it starts again.
+  const again = ({ node_id, latest_attempt }) => input.retry_failed && latest_attempt?.status === "cancelled" &&
+    executorFor(state, node_id) === "codex";
+  const changed = !prepared && !input.all_drafts ? await changedSelection(ctx, workflow, candidates, again) : null;
   let catalog;
   const nodes = [];
   const items = [];

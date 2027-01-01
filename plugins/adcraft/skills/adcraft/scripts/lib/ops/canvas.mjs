@@ -5,7 +5,7 @@ import { failure } from "../context.mjs";
 import { AdcraftError, toAdcraftError } from "../errors.mjs";
 import { previewFor } from "../media.mjs";
 import { DEFAULT_WAIT_SECONDS } from "../tools.mjs";
-import { describeAttempts, openWork, stopped } from "./codex-work.mjs";
+import { describeAttempts, openWork, stopReason, stopped } from "./codex-work.mjs";
 import { projectWork, readReport } from "../codex-folder.mjs";
 import { taskTitle, taskTitles } from "../title.mjs";
 import { checkFilm, executorFor, filmGuidance, projectState, updateRequired, usesCodex } from "./executor.mjs";
@@ -201,7 +201,7 @@ export function summarizeNodes(workflow, runtime, { nodeIds, includePrompts = fa
       const ended = task?.execution_id === attempt?.execution_id ? task : attempt;
       if (stopped(ended?.status) && !rewritten(node, state)) result.status = ended.status;
       if (result.status === "failed" || result.status === "blocked") {
-        result.error = cleanMessage((ended?.error ?? attemptError(node, live))?.message) ||
+        result.error = cleanMessage(stopReason(ended?.error ?? attemptError(node, live), workflow.nodes, zh)) ||
           "Check adcraft_tasks and the current Codex abilities.";
       }
       if (node.latest_attempt?.status === "skipped_dependency" && !rewritten(node, state)) {

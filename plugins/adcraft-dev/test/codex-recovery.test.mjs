@@ -134,6 +134,39 @@ test("a shot the user cancelled before its turn is not offered again either", as
 });
 
 for (const language of ["zh", "en"]) {
+  for (const early of [false, true]) {
+    test(`a cancelled redo ${early ? "without" : "with"} a task starts again once the user agrees, in ${language}`, async t => {
+      const { mock, ok, finish, task } = await setup(t, [keyframe(1), clip(1)], { language });
+      await ok("run", { node_ids: ["node_key_1"] });
+      await finish("key_1");
+      mock.run({ node_ids: ["node_key_1"] });
+      if (early) {
+        mock.tasks.pop();
+        mock.node("node_key_1").status = "ready";
+        mock.early.set("node_key_1", { execution_id: "exec_2", status: "cancelled", error: null });
+      } else await ok("cancel", { task_id: task("key_1").task_id });
+
+      const asked = await ok("takeover", { ...report, node_id: "node_key_1" });
+      assert.equal(asked.state, "needs_input");
+      assert.equal(asked.pending.question, language === "zh" ? "第 1 镜重做已取消，仍显示第 1 版。要重新开始吗？"
+        : "The redo for Shot 1 was cancelled. Version 1 is still visible. Should I start it again?");
+      assert.ok(asked.summary.endsWith(asked.pending.question), asked.summary);
+      const again = ["adcraft_run", { node_ids: ["node_key_1"], retry_failed: true }];
+      assert.deepEqual(steps(asked), [again]);
+      assert.match(asked.next[0].why, language === "zh" ? /用户同意后/ : /only after the user agrees/i);
+
+      // Without the flag a finished picture stays as it is, also next to a shot that needs it.
+      const attempts = () => mock.tasks.filter(item => item.node_id === "node_key_1").length;
+      const before = attempts();
+      await ok("run", { node_ids: ["node_key_1", "node_clip_1"] });
+      assert.equal(attempts(), before);
+      assert.equal(task("clip_1").status, "waiting");
+      await ok("run", again[1]);
+      assert.equal(attempts(), before + 1);
+      assert.equal(task("key_1").status, "waiting");
+    });
+  }
+
   test("only the user starts cancelled work again, also through a shot that needs it, in " + language, async t => {
     const { mock, ok, task } = await setup(t, [keyframe(1), clip(1), keyframe(2)], { language });
     await ok("run", { node_ids: ["node_key_1"] });

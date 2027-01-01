@@ -169,7 +169,7 @@ export class Canvas {
 
   /** An attempt ended without a result. Queued nodes that needed it are skipped in the same run. */
   end(task, status, error = null) {
-    Object.assign(task, { status, error });
+    Object.assign(task, { status, error, finished_at: now() });
     const node = this.node(task.node_id);
     node.status = node.has_result ? "ready" : status === "cancelled" ? "draft" : "failed";
     const ended = new Set(node.has_result ? [] : [task.node_id]);
@@ -213,7 +213,7 @@ export class Canvas {
         task_id: "cxt_" + (this.tasks.length + 1), project_id, workflow_id, execution_id: "exec_" + this.execution,
         node_id, title, shot_number, kind, node_type, creative_role, attempt_no: (this.latest(node_id)?.attempt_no ?? 0) + 1,
         status: "waiting", stage: null, claim: null, brief, input_version: sha(JSON.stringify(brief)),
-        revision: 1, created_at: now(), updated_at: now(), result: null, error: null,
+        revision: 1, created_at: now(), updated_at: now(), finished_at: null, result: null, error: null,
       });
       released.push(node_id);
       return false;

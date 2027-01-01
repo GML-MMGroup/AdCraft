@@ -8,6 +8,17 @@ const number = n => ["Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seve
 
 export const stopped = status => ["blocked", "failed", "cancelled"].includes(status);
 
+// A task that nobody has claimed shows as blocked while a text it needs is too long. It is still open.
+export const isOpen = ({ status, finished_at }) =>
+  ["waiting", "claimed", "publishing"].includes(status) || (status === "blocked" && !finished_at);
+
+/** Why a run cannot go on. The server only says it in English. */
+export function stopReason(error, nodes, zh) {
+  const { node_id, limit } = error?.details ?? {};
+  if (!zh || error?.code !== "codex_text_too_long" || !limit) return error?.message;
+  return `${taskTitle({ title: nodes.find(node => node.node_id === node_id)?.title }, zh)}的文字超过 ${limit} 个字符，缩短后才能继续。`;
+}
+
 // A restored version need not be the result of the last successful task.
 export async function describeAttempts(work, items, report, brief) {
   const ended = items.filter(item => item.executor !== "provider" && stopped(item.status));
@@ -26,7 +37,8 @@ export async function describeAttempts(work, items, report, brief) {
     retained.set(item, zh ? `${title}重做${outcome}，仍显示${version ? "第 " + version + " 版" : "原版本"}。`
       : `The redo for ${title} ${outcome}. ${version ? "Version " + version : "The previous version"} is still visible.`);
   }
-  return { zh, retained: [...retained.values()], ordinary: items.filter(item => !retained.has(item)) };
+  const reasons = new Set(ended.filter(item => item.error?.code === "codex_text_too_long").map(item => stopReason(item.error, brief.nodes, zh)));
+  return { zh, retained: [...retained.values()], ordinary: items.filter(item => !retained.has(item)), reasons };
 }
 
 export function capability(abilities, kind, references, ownFile = false) {
@@ -58,7 +70,7 @@ async function knownBlockers(work, candidates, recovery, abilities) {
   return missing;
 }
 
-function counts({ ordinary: tasks, retained, zh }, queued, ready, missing) {
+function counts({ ordinary: tasks, retained, reasons, zh }, queued, ready, missing) {
   const waiting = queued.filter(q => q.waiting_for_node_ids?.length).length;
   const results = [...retained];
   const add = (n, status, label, noun = "task") => {
@@ -78,6 +90,7 @@ function counts({ ordinary: tasks, retained, zh }, queued, ready, missing) {
   add(queued.length - waiting, "正在排队，请稍后再查看", "being scheduled. Check again shortly");
   add(tasks.filter(t => ["claimed", "publishing"].includes(t.status) && !ready.includes(t) && !missing.has(t)).length, "正在处理", "in progress");
   add(tasks.filter(t => t.status === "blocked").length, "受阻", "blocked");
+  results.push(...reasons);
   add(tasks.filter(t => t.status === "failed").length, "失败", "unsuccessful");
   add(tasks.filter(t => t.status === "cancelled").length, "已取消", "cancelled");
   add(tasks.filter(t => t.status === "succeeded").length, "已完成", "complete");
@@ -152,17 +165,17 @@ export async function openWork(work, state, nodeIds) {
     if (waiting) {
       queued.push(waiting);
       nodes.push({ id, type: waiting.kind, executor: "codex", title: waiting.title, status: "queued", shot_number: waiting.shot_number });
-    } else if (task && ["waiting", "claimed", "publishing"].includes(task.status)) {
+    } else if (task && isOpen(task)) {
       const { task_id, kind, title, status, shot_number, stage, claim, error, input_version } = task;
       tasks.push({ task_id, node_id: id, kind, title, status, shot_number, stage, claim, error, input_version });
-      nodes.push({ id, type: kind, executor: "codex", title, shot_number, status: status === "waiting" ? "waiting" : "working" });
+      nodes.push({ id, type: kind, executor: "codex", title, shot_number, status: ["waiting", "blocked"].includes(status) ? status : "working" });
     } else if (task && executor === "codex") {
       finished.push(task);
       nodes.push({ id, type: task.kind, executor, title: task.title, shot_number: task.shot_number,
         status: task.status === "succeeded" ? "ready" : task.status });
     }
   }
-  if (!tasks.length && !queued.length) return null;
+  if (tasks.every(task => task.status === "blocked") && !queued.length) return null;
   const report = await readReport(work);
   const recovery = report && work.root ? await recover(work, tasks) : [];
   const { summary, ...action } = await guidance(work, [...tasks, ...finished], queued, recovery, report);

@@ -10,8 +10,8 @@ import { checkedSession, register, sameModel, sessionIdFor, workerChoice } from 
 import {
   checkAgent, credit, currentClaim, localEditor, locked, prepare, projectWork, readReport, recover, saveClaim, taskPath,
 } from "../codex-folder.mjs";
-import { restartQuestion, wasCancelled } from "./canvas.mjs";
-import { capability, guidance } from "./codex-work.mjs";
+import { restartQuestion } from "./canvas.mjs";
+import { capability, guidance, isOpen, stopped } from "./codex-work.mjs";
 import { returnResult } from "../codex-submit.mjs";
 import { changeNodeExecutor, changeProjectExecutor, projectState, updateRequired, workflowPath } from "./executor.mjs";
 import { projectForStatus, remember, resolveProject, showCanvas } from "./projects.mjs";
@@ -40,18 +40,32 @@ function compact({ task_id, node_id, attempt_no, kind, title, shot_number, statu
   };
 }
 
-const isOpen = task => ["waiting", "claimed", "publishing"].includes(task.status);
-
 // /codex has one latest task per node. A queued retry supersedes it even before a new task exists.
 function currentTasks(state, selected) {
   if (!state) throw updateRequired();
-  const current = [], queued = [];
-  for (const item of state.nodes) {
-    if (item.queued) {
-      if (selected(item.queued)) queued.push(item.queued);
-    } else if (item.task && selected(item.task)) current.push(item.task);
+  const current = [], queued = [], idle = new Set();
+  for (const { node_id, executor, task, queued: waiting, rewritten } of state.nodes) {
+    if (waiting) {
+      if (selected(waiting)) queued.push(waiting);
+    } else if (task) {
+      if (selected(task)) current.push(task);
+    } else if (executor === "codex" && !rewritten) idle.add(node_id);
   }
-  return { current, queued };
+  return { current, queued, idle };
+}
+
+/** The newest run of each node whose newest run stopped. */
+async function stoppedRuns({ api, project, signal }) {
+  const { data } = await api.get(workflowPath(project), { signal });
+  return new Map(data.nodes.filter(node => stopped(node.latest_attempt?.status)).map(node => [node.node_id, node.latest_attempt]));
+}
+
+// A run can stop before it has a task. Only the canvas knows that.
+function withoutTask(nodes, idle, runs) {
+  return nodes.filter(({ node_id }) => idle.has(node_id) && runs.has(node_id)).map(({ node_id, title, shot_number }) => {
+    const { status, error } = runs.get(node_id);
+    return { node_id, title, shot_number, status, error };
+  });
 }
 
 function next(project, tool, why, args = {}) {
@@ -80,32 +94,28 @@ function planFilm(project, { language, target_seconds: length, materials }) {
 const checkFilm = (project, zh) => next(project, "adcraft_film",
   zh ? "检查镜头是否齐全、声音是否完整、时长是否符合计划。" : "Check shot coverage, sound and length.");
 
-// A node can be cancelled before it has a task. Only the canvas knows that.
-async function cancelledNodes({ api, project, signal }) {
-  const { data } = await api.get(workflowPath(project), { signal });
-  return new Set(data.nodes.filter(wasCancelled).map(node => node.node_id));
-}
-
-// What the conversation can do by itself once no task is open. Nothing if every remaining node has stopped.
-function nextProjectStep(project, brief, tasks, abilities, cancelled) {
+// What the conversation can do by itself once it can claim no task. Nothing if every remaining node has stopped.
+function nextProjectStep(project, brief, tasks, abilities, runs) {
   const zh = brief.language === "zh";
   if (!brief.plan.exists) return planFilm(project, brief);
   const unfinished = brief.nodes.filter(node => !node.has_result && node.node_type !== "editing");
+  // Only too long a text leaves a task open here.
+  const open = new Set(tasks.filter(isOpen).map(task => task.node_id));
   // Nothing that depends on a stopped node can start. The loop visits ids it adds itself.
-  const stopped = new Set(unfinished.filter(({ node_id, status }) => status === "failed" || cancelled.has(node_id))
-    .map(node => node.node_id));
-  for (const id of stopped) {
-    for (const node of unfinished) if (node.input_node_ids.includes(id)) stopped.add(node.node_id);
+  const held = new Set(unfinished.filter(({ node_id, status }) => status === "failed" || open.has(node_id) ||
+    runs.get(node_id)?.status === "cancelled").map(node => node.node_id));
+  for (const id of held) {
+    for (const node of unfinished) if (node.input_node_ids.includes(id)) held.add(node.node_id);
   }
-  const drafts = unfinished.filter(node => node.executor === "codex" && node.status === "draft" && !stopped.has(node.node_id));
+  const drafts = unfinished.filter(node => node.executor === "codex" && node.status === "draft" && !held.has(node.node_id));
   if (drafts.length) return next(project, "adcraft_run", zh ? "运行选定的草稿节点。" : "Start the intended draft nodes.",
     { node_ids: drafts.slice(0, 32).map(node => node.node_id) });
-  const retry = tasks.filter(({ node_id, kind, status, error }) => stopped.has(node_id) && ["failed", "blocked"].includes(status) &&
+  const retry = tasks.filter(({ node_id, kind, status, error }) => held.has(node_id) && !open.has(node_id) && ["failed", "blocked"].includes(status) &&
     (error?.code === "codex_ability_missing" ? abilities && capability(abilities, kind, false).state === "available" : error?.retryable));
   if (retry.length) return next(project, "adcraft_run", zh ? "处理失败原因后重试，再运行依赖它的节点。"
     : "Deal with the reason and retry. Then run the nodes that depend on it.",
     { node_ids: retry.slice(0, 32).map(task => task.node_id), retry_failed: true });
-  return stopped.size ? [] : checkFilm(project, zh);
+  return held.size ? [] : checkFilm(project, zh);
 }
 
 export async function takeover(ctx, input) {
@@ -170,7 +180,9 @@ export async function takeover(ctx, input) {
   const nodes = node ? brief.nodes.filter(n => scope.has(n.node_id)) : brief.nodes;
   const materials = node ? brief.materials.filter(m => scope.has(m.node_id)) : brief.materials;
   const state = await projectState(ctx, project);
-  const { current, queued } = currentTasks(state, item => !node || item.node_id === node.node_id);
+  const { current, queued, idle } = currentTasks(state, item => !node || item.node_id === node.node_id);
+  const runs = await stoppedRuns(work);
+  const newest = [...current, ...withoutTask(node ? [node] : brief.nodes, idle, runs)];
   const provider_node_ids = brief.generation_executor === "codex" ? [...new Set([...(state.provider_node_ids ?? []),
     ...state.nodes.filter(n => n.executor === "provider").map(n => n.node_id)])].filter(id => !node || scope.has(id)) : [];
   const recovery = await recover(work, current);
@@ -192,20 +204,18 @@ export async function takeover(ctx, input) {
   if (input.open !== false) warnings.push(...await showCanvas(ctx, project));
   ctx.session.accepted++;
   const zh = brief.language === "zh";
-  let { summary, ...action } = await guidance(work, current, queued, recovery, session, brief);
-  const cancelled = action.next.length ? null : await cancelledNodes(work);
-  if (cancelled && !node) {
-    action.next = nextProjectStep(project, brief, current, abilities, cancelled);
+  let { summary, ...action } = await guidance(work, newest, queued, recovery, session, brief);
+  if (!action.next.length && !node) {
+    action.next = nextProjectStep(project, brief, newest, abilities, runs);
     if (!action.next.length) action.next = checkFilm(project, zh);
-  } else if (cancelled && node.status === "draft" && !node.has_result && node.node_type !== "editing") {
-    let why = zh ? "只运行这个 Codex 节点。" : "Start just this Codex node.";
-    if (cancelled.has(node.node_id)) {
-      const question = restartQuestion([node], zh);
-      summary += (zh ? "" : " ") + question;
-      Object.assign(action, { state: "needs_input", pending: { question } });
-      why = zh ? "仅在用户同意后重新开始。" : "Only after the user agrees to start it again.";
-    }
-    action.next = next(project, "adcraft_run", why, { node_ids: [node.node_id] });
+  } else if (!action.next.length && newest.some(({ status }) => status === "cancelled")) {
+    // The summary of a redo already names the version that is still visible.
+    summary = node.has_result ? summary + (zh ? "要重新开始吗？" : " Should I start it again?") : restartQuestion([node], zh);
+    Object.assign(action, { state: "needs_input", pending: { question: summary } });
+    action.next = next(project, "adcraft_run", zh ? "仅在用户同意后重新开始。" : "Only after the user agrees to start it again.",
+      { node_ids: [node.node_id], ...(node.has_result && { retry_failed: true }) });
+  } else if (!action.next.length && node.status === "draft" && !node.has_result && node.node_type !== "editing") {
+    action.next = next(project, "adcraft_run", zh ? "只运行这个 Codex 节点。" : "Start just this Codex node.", { node_ids: [node.node_id] });
   }
   const unknown = ["text", "image", "video", "audio"].filter(kind => abilities[kind].state === "unknown");
   if (unknown.length) action.next.unshift(...next(project, "adcraft_takeover", zh
@@ -358,7 +368,7 @@ export async function tasks(ctx, { project_id, shot_number, node_id, status = "a
   const selected = item => (!shot_number || item.shot_number === shot_number) && (!node_id || node_id === item.node_id);
   const history = status === "open" ? [] : (await get(work, "/tasks", { node_id, status, limit: 100 })).tasks.filter(selected);
   const read = async request => currentTasks(await projectState(request, project), selected);
-  let { current, queued } = await read(ctx);
+  let { current, queued, idle } = await read(ctx);
   // A server still admitting the run may briefly show a queue with no dependencies.
   const scheduling = q => !q.waiting_for_node_ids?.length;
   if (queued.some(scheduling)) {
@@ -367,12 +377,16 @@ export async function tasks(ctx, { project_id, shot_number, node_id, status = "a
     try {
       do {
         await delay(150, undefined, { signal });
-        ({ current, queued } = await read({ ...ctx, signal }));
+        ({ current, queued, idle } = await read({ ...ctx, signal }));
       } while (queued.some(scheduling));
     } catch (error) {
       if (!timeout.aborted || work.signal.aborted) throw error;
     }
   }
+  const runs = await stoppedRuns(work);
+  // The brief knows the shot of a run without a task.
+  let brief = [...idle].some(id => runs.has(id)) ? await get(work, "/brief") : undefined;
+  const early = withoutTask(brief?.nodes.filter(selected) ?? [], idle, runs);
   // Ended work can stay out of the list, but the next step has to respect it.
   const shown = status === "open" ? current.filter(isOpen) : current;
   // History is capped. Keep older nodes' current assignments visible and actionable too.
@@ -380,13 +394,13 @@ export async function tasks(ctx, { project_id, shot_number, node_id, status = "a
   const tasks = [...listed.values()].map(compact);
   const report = await readReport(work);
   const recovery = report ? await recover(work, current) : [];
-  const nodes = [...shown, ...queued.map(t => ({ ...t, status: "queued" }))].map(t => ({
+  const nodes = [...shown, ...(status === "open" ? [] : early), ...queued.map(t => ({ ...t, status: "queued" }))].map(t => ({
     id: t.node_id, title: t.title, shot_number: t.shot_number, status: t.status === "claimed" ? "working" : t.status,
   }));
-  const { summary, ...action } = await guidance(work, current, queued, recovery, report);
+  const { summary, ...action } = await guidance(work, [...current, ...early], queued, recovery, report, brief);
   if (!action.next.length && action.state === "ready" && !shot_number && !node_id) {
-    const [brief, cancelled] = await Promise.all([get(work, "/brief"), cancelledNodes(work)]);
-    action.next = nextProjectStep(project, brief, current, report?.abilities, cancelled);
+    brief ??= await get(work, "/brief");
+    action.next = nextProjectStep(project, brief, [...current, ...early], report?.abilities, runs);
   }
   return { summary, data: { ...action, project, tasks, queued, recovery, nodes, warnings: [] } };
 }
