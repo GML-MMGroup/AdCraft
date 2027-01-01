@@ -56,6 +56,7 @@ test("a contradictory or missing model names the exact field to correct", async 
   for (const [report, expected] of [
     [{ requested: model, available: [model], reason: "The user chose it." }, /GPT 6\.3 Astra is listed as available.*used/],
     [{ requested: model, available: ["gpt-6.2-sol"] }, /GPT 6\.3 Astra is not listed in available.*reason/],
+    [{ requested: model, used: model, available: ["gpt-6.2-sol"] }, /GPT 6\.3 Astra is not listed in available.*leave used out/],
     [{ requested: model, available: [model, "gpt-6.2-sol"], used: "gpt-6.2-sol" }, /used differs from the requested model/],
   ]) {
     const { error } = await takeover({ agent_model: report });
@@ -190,11 +191,12 @@ test("a script goes to its worker or is finished, never a placeholder in between
   assert.equal(both.error.code, "invalid_arguments");
   assert.match(both.error.message, /script has a prompt and a text/);
   const { prompt, ...finished } = script;
-  for (const text of ["Waiting for the script.", "To be written by the planner", "TBD", "等待脚本", "（待撰写）"]) {
+  for (const text of ["Waiting for the script.", "Script pending.", "To be written by the planner", "TBD", "等待脚本", "（待撰写）",
+    "脚本：待子代理完成", "由文案子代理撰写"]) {
     assert.match((await call("plan", { items: [{ ...finished, text }] })).error.message, /script.*not written yet.*prompt/, text);
   }
   assert.ok(!mock.requests.some(r => r.path === "/codex/plan"));
-  for (const text of ["等待，是一碗面的开始。", "Waiting for the first bite.", "To be or not to be.", "走！"]) {
+  for (const text of ["等待，是一碗面的开始。", "由老师傅完成的一碗面。", "Waiting for the first bite.", "To be or not to be.", "走！"]) {
     success("plan", await call("plan", { items: [{ ...finished, text }], replace_finished: true }));
   }
   // The desktop app sends unused fields as empty strings.

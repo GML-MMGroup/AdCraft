@@ -237,8 +237,11 @@ const postponed = new RegExp(`(?<=^|${mark}\\s*)(?:` + [
   "(?:do not|don't|not) generated?(?: yet| now)?",
 ].join("|") + `)(?=\\s*(?:${mark}|$))`, "iu");
 
-const unwritten = new RegExp("^[\\s（(\\[【]*(?:waiting for (?:the |a )?(?:final |finished )?(?:script|text|copy|worker|writer|planner|subagent)\\b" +
-  "|to be (?:written|added|provided)\\b|tbd\\b|todo\\b|placeholder\\b|等待(?:脚本|文案|子代理|撰写|生成)|待(?:写|定|补|撰写|生成)|占位).{0,40}$", "iu");
+const unwritten = new RegExp("^[\\s（(\\[【]*(?:" + [
+  "(?:(?:the )?(?:script|text|copy)(?: is|:)? )?(?:pending|tbd|todo|placeholder|to be (?:written|added|provided)" +
+    "|waiting for (?:the |a )?(?:final |finished )?(?:script|text|copy|worker|writer|planner|subagent))\\b",
+  "(?:脚本|文案)?[:：]?\\s*(?:等待(?:脚本|文案|子代理|撰写|生成)|待(?:写|定|补|撰写|生成|子代理)|占位|将?由.{0,6}代理)",
+].join("|") + ").{0,40}$", "iu");
 
 // Each refusal answers a plan that a real conversation wrote.
 function checkedItem({ prompt, text, ...item }) {

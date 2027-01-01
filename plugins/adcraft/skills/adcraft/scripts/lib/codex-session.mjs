@@ -67,20 +67,24 @@ export const sameModel = (one, other) => modelName(one) === modelName(other);
 
 export function workerChoice(previous, reported) {
   const { requested, used, reason, available } = reported;
+  const listed = model => available?.find(name => sameModel(name, model));
   if (previous && !requested?.trim() && !used?.trim()) {
     // The agreed model can leave the list later. Then only the user can choose another one.
-    if (previous.used && available?.length && !available.some(name => sameModel(name, previous.used))) {
+    if (previous.used && available?.length && !listed(previous.used)) {
       return { selection: { requested: previous.used, available, reason: previous.used + " is no longer listed." } };
     }
     return { selection: { ...previous, available: available ?? previous.available } };
   }
   const invalid = message => new AdcraftError("invalid_arguments", message);
+  const missing = model => invalid(`${model} is not listed in available. List this session's subagent models there. ` +
+    "If it is missing, leave used out, give the reason and ask the user which model to use.");
   if (requested?.trim() && !used?.trim()) {
-    const listed = available?.find(name => sameModel(name, requested));
-    if (listed && !reason?.trim()) return workerChoice(previous, { ...reported, used: listed });
-    if (listed) throw invalid(`${requested} is listed as available. Report it as used, or take it off the list and give the reason.`);
-    if (!reason?.trim()) throw invalid(`${requested} is not listed in available. List this session's subagent models there. If it is missing, give the reason and ask the user which model to use.`);
+    const name = listed(requested);
+    if (name && !reason?.trim()) return workerChoice(previous, { ...reported, used: name });
+    if (name) throw invalid(`${requested} is listed as available. Report it as used, or take it off the list and give the reason.`);
+    if (!reason?.trim()) throw missing(requested);
   }
+  if (used?.trim() && available?.length && !listed(used)) throw missing(used);
   if (requested && used?.trim() && !sameModel(used, requested) && !reason?.trim()) {
     throw invalid("Explain why used differs from the requested model. Ask before using another model.");
   }
