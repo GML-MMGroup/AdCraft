@@ -57,9 +57,11 @@ export function placeSequence(main: VideoTrack, planned: Clip[], before: Times, 
   const pieces = saved.filter((item, i) => {
     const id = shot(item);
     const prior = before.get(id);
-    if (!prior || after.has(id) || counts.get(id)! > 1 || item.id !== id
-      || previous.get(item.id)!.gap > baseline.get(id)!.gap || !unmodified(item, prior)) return true;
+    if (!prior || after.has(id) || counts.get(id)! > 1 || item.id !== id || !unmodified(item, prior)) return true;
     const rank = baseline.get(id)!;
+    // A hole that closed by itself is no change by hand. Any other distance is.
+    const { gap } = previous.get(item.id)!;
+    if (gap && gap !== rank.gap) return true;
     if (rank.previous === (i ? shot(saved[i - 1]) : undefined)) return false;
     return saved.some((other, j) => {
       const peer = baseline.get(shot(other));

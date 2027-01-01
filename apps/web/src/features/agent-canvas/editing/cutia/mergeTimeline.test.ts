@@ -409,6 +409,14 @@ describe("reconciles the saved browser edit with assembly", () => {
     expect(timing(save()).map(([id]) => id)).toEqual(["video:a"]);
   });
 
+  it("keeps a shot that was moved into the hole before it when it leaves the plan", () => {
+    const { save, cut, manifest } = assemble();
+    manifest.video_entries[0].trim_end_seconds = 2;
+    save().project.scenes[0].tracks[0].elements[1].startTime = 2.5;
+    cut(["a", 2]);
+    expect(timing(save()).map(([id, start]) => [id, start])).toEqual([["video:a", 0], ["video:b", 2.5]]);
+  });
+
   it("adds no empty end to a split cut when its shorter take is accepted", () => {
     const { save, cut, manifest, workflow } = assemble();
     manifest.bgm = null;
