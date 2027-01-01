@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 
 import { formatAudioTime, useAudioPlayback } from "../../../components/audio/useAudioPlayback.ts";
+import { useTranslation } from "../../../i18n/useTranslation.ts";
 import {
   FastForwardIcon,
   PauseIcon,
@@ -18,23 +19,10 @@ import { mediaAssetContentPath } from "../../../workflow/mediaPreview.ts";
 const AUDIO_TITLE_LIMIT = 58;
 const AUDIO_SKIP_SECONDS = 5;
 
-function promptExcerpt(node: CanvasNodeV2, asset?: ProjectAssetSummaryV2 | null) {
-  const prompt = (node.generation_prompt ?? node.summary_prompt ?? asset?.display_name ?? "Generated audio")
-    .replace(/\s+/g, " ")
-    .trim();
+function promptExcerpt(text: string) {
+  const prompt = text.replace(/\s+/g, " ").trim();
   if (prompt.length <= AUDIO_TITLE_LIMIT) return prompt;
   return `${prompt.slice(0, AUDIO_TITLE_LIMIT - 3).trimEnd()}...`;
-}
-
-function playerTitle(
-  node: CanvasNodeV2,
-  status: CanvasNodeStatusV2,
-  asset?: ProjectAssetSummaryV2 | null,
-) {
-  if (status === "draft") return "No audio yet";
-  if (status === "working") return "Generating...";
-  if (status === "failed") return "Generation failed";
-  return promptExcerpt(node, asset);
 }
 
 function stopCanvasInteraction(event: { stopPropagation: () => void }) {
@@ -50,6 +38,7 @@ export function AgentCanvasAudioPlayer({
   status: CanvasNodeStatusV2;
   asset?: ProjectAssetSummaryV2 | null;
 }) {
+  const t = useTranslation();
   const playable = status === "ready" && asset?.status === "ready";
   const src = playable && asset ? mediaAssetContentPath(asset) || null : null;
   const [favorite, setFavorite] = useState(false);
@@ -67,14 +56,17 @@ export function AgentCanvasAudioPlayer({
   const remainingSeconds = Math.max(0, playback.totalSeconds - playback.elapsedSeconds);
   const progressStyle = { "--audio-progress": `${progress}%` } as CSSProperties;
   const controlsDisabled = !playable || playback.controlsDisabled;
-  const title = playback.mediaUnavailable
-    ? "Audio unavailable"
-    : playback.playbackError ?? playerTitle(node, status, asset);
+  const title = playback.mediaUnavailable ? t("Audio unavailable")
+    : playback.playbackError ? t("Playback unavailable.")
+    : status === "draft" ? t("No audio yet")
+    : status === "working" ? t("Generating...")
+    : status === "failed" ? t("Generation failed")
+    : promptExcerpt(node.generation_prompt ?? node.summary_prompt ?? asset?.display_name ?? t("Generated audio"));
 
   return (
     <section
       className={`agent-canvas-audio-player agent-canvas-audio-player--${status}`}
-      aria-label="Audio player"
+      aria-label={t("Audio player")}
     >
       <audio ref={playback.audioRef} src={src ?? undefined} preload="none" />
 
@@ -89,7 +81,7 @@ export function AgentCanvasAudioPlayer({
         <div
           className="agent-canvas-audio-player__waveform"
           role="status"
-          aria-label="Generating audio waveform"
+          aria-label={t("Generating audio waveform")}
         >
           {Array.from({ length: 28 }, (_, index) => (
             <i key={index} style={{ "--wave-index": index } as CSSProperties} />
@@ -107,8 +99,10 @@ export function AgentCanvasAudioPlayer({
             step="0.01"
             value={playback.elapsedSeconds}
             style={progressStyle}
-            aria-label="Seek audio"
-            aria-valuetext={`${formatAudioTime(playback.elapsedSeconds)} of ${formatAudioTime(playback.totalSeconds)}`}
+            aria-label={t("Seek audio")}
+            aria-valuetext={t("{elapsed} of {total}", {
+              elapsed: formatAudioTime(playback.elapsedSeconds), total: formatAudioTime(playback.totalSeconds),
+            })}
             disabled={controlsDisabled}
             onPointerDown={stopCanvasInteraction}
             onClick={stopCanvasInteraction}
@@ -125,7 +119,7 @@ export function AgentCanvasAudioPlayer({
         <button
           className={`agent-canvas-audio-player__control agent-canvas-audio-player__favorite${favorite ? " is-active" : ""}`}
           type="button"
-          aria-label={favorite ? "Remove audio from favorites" : "Add audio to favorites"}
+          aria-label={t(favorite ? "Remove audio from favorites" : "Add audio to favorites")}
           aria-pressed={favorite}
           disabled={controlsDisabled}
           onPointerDown={stopCanvasInteraction}
@@ -141,7 +135,7 @@ export function AgentCanvasAudioPlayer({
           <button
             className="agent-canvas-audio-player__control"
             type="button"
-            aria-label={`Rewind audio ${AUDIO_SKIP_SECONDS} seconds`}
+            aria-label={t("Rewind audio {seconds} seconds", { seconds: AUDIO_SKIP_SECONDS })}
             disabled={controlsDisabled}
             onPointerDown={stopCanvasInteraction}
             onClick={(event) => {
@@ -154,7 +148,7 @@ export function AgentCanvasAudioPlayer({
           <button
             className="agent-canvas-audio-player__control agent-canvas-audio-player__control--primary"
             type="button"
-            aria-label={playback.isPlaying ? "Pause audio" : "Play audio"}
+            aria-label={t(playback.isPlaying ? "Pause audio" : "Play audio")}
             disabled={controlsDisabled}
             onPointerDown={stopCanvasInteraction}
             onClick={(event) => {
@@ -167,7 +161,7 @@ export function AgentCanvasAudioPlayer({
           <button
             className="agent-canvas-audio-player__control"
             type="button"
-            aria-label={`Fast-forward audio ${AUDIO_SKIP_SECONDS} seconds`}
+            aria-label={t("Fast-forward audio {seconds} seconds", { seconds: AUDIO_SKIP_SECONDS })}
             disabled={controlsDisabled}
             onPointerDown={stopCanvasInteraction}
             onClick={(event) => {

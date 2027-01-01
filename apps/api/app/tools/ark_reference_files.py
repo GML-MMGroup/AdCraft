@@ -1,19 +1,24 @@
 """Stage a managed reference video in Ark Files for one Seedance generation."""
 
-import time
 from pathlib import Path
+import time
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
 from app.core.config import Settings
+from app.services.agent_canvas_media_transport import send_httpx
 
 
 class ArkReferenceUploadError(Exception):
     """A bounded, credential-free delivery failure suitable for the Canvas error."""
 
 
-def upload_reference_video(settings: Settings, path: Path, mime_type: str) -> str:
+def upload_reference_video(
+    settings: Settings,
+    path: Path,
+    mime_type: str,
+) -> str:
     endpoint = urlsplit(settings.video_generation_endpoint or "")
     tasks = "/contents/generations/tasks"
     api_path = endpoint.path.rstrip("/")
@@ -31,8 +36,11 @@ def upload_reference_video(settings: Settings, path: Path, mime_type: str) -> st
             timeout=httpx.Timeout(90, connect=10),
         ) as client:
             with path.open("rb") as video:
-                response = client.post(
+                response = send_httpx(
+                    client,
+                    "POST",
                     url,
+                    operation="upload_reference",
                     data={
                         "purpose": "agent",
                         # Ark's minimum lifetime is one day. Allow a minute for clock skew.
@@ -48,7 +56,12 @@ def upload_reference_video(settings: Settings, path: Path, mime_type: str) -> st
             # Ark may return the download URL only on the subsequent File GET.
             for attempt in range(8):
                 if attempt:
-                    details = client.get(f"{url}/{quote(file_id, safe='')}")
+                    details = send_httpx(
+                        client,
+                        "GET",
+                        f"{url}/{quote(file_id, safe='')}",
+                        operation="reference_status",
+                    )
                     details.raise_for_status()
                     info = details.json()
                 if info.get("status") == "failed":

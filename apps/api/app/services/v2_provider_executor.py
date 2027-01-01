@@ -14,6 +14,9 @@ from urllib import error as urllib_error
 from urllib.parse import urlparse
 
 from app.core.config import Settings, get_settings
+from app.persistence.database import create_v2_database
+from app.services.agent_canvas_media_transport import canvas_media
+from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallGuard
 from app.schemas.workflow_v2 import (
     V2GenerationPlan,
     V2ProviderResult,
@@ -471,6 +474,7 @@ class V2ProviderExecutor:
         self._provider_factory = provider_factory or build_media_provider
         self._adapter_registry = adapter_registry
         self._provider: MediaProvider | None = None
+        self._outside_calls = OutsideCallGuard(create_v2_database(self._data_dir))
         self._asset_store = V2AssetStoreService(self._data_dir)
         self._reference_delivery = V2ProviderReferenceInputDeliveryService(
             self._data_dir,
@@ -838,6 +842,21 @@ class V2ProviderExecutor:
             adaptation,
         )
 
+    def _canvas_submission(
+        self,
+        workflow_id: str,
+        media_type: WorkflowMediaTypeV2,
+        payload: Mapping[str, Any],
+    ):
+        return canvas_media(
+            self._outside_calls,
+            workflow_id,
+            node_id=payload.get("node_id"),
+            kind=media_type,
+            provider=payload.get("provider_id"),
+            model_id=payload.get("model_ref") or payload.get("provider_model_id"),
+        )
+
     def execute_minimal(
         self,
         *,
@@ -912,7 +931,8 @@ class V2ProviderExecutor:
                             image_request[field] = value.strip()
                     if provider_payload.get("omit_sequential_image_generation") is True:
                         image_request["omit_sequential_image_generation"] = True
-                    output = provider.generate_v2_canonical_image(image_request, workflow_id)
+                    with self._canvas_submission(workflow_id, media_type, provider_payload):
+                        output = provider.generate_v2_canonical_image(image_request, workflow_id)
                 elif media_type == "video":
                     provider = self._media_provider()
                     duration = int(provider_payload.get("duration_seconds") or 5)
@@ -930,14 +950,17 @@ class V2ProviderExecutor:
                             provider_payload.get("resolution")
                             or self._settings.video_generation_resolution
                         )
-                        response = provider.submit_seedance_segment_task(  # type: ignore[attr-defined]
-                            segment,
-                            VolcengineSeedanceAdapter(
-                                replace(self._settings, video_generation_model=provider_model_id)
-                            ),
-                            ratio,
-                            resolution,
-                        )
+                        with self._canvas_submission(workflow_id, media_type, provider_payload):
+                            response = provider.submit_seedance_segment_task(  # type: ignore[attr-defined]
+                                segment,
+                                VolcengineSeedanceAdapter(
+                                    replace(
+                                        self._settings, video_generation_model=provider_model_id
+                                    )
+                                ),
+                                ratio,
+                                resolution,
+                            )
                         output = {
                             "provider": "volcengine-seedance-agent-canvas",
                             "model": provider_model_id,
@@ -950,16 +973,17 @@ class V2ProviderExecutor:
                             ],
                         }
                     else:
-                        output = provider.generate_storyboard_video(
-                            {
-                                **provider_payload,
-                                "provider_prompt": prompt,
-                                "duration_seconds": duration,
-                                "input_assets": reference_assets,
-                                "segments": [segment],
-                            },
-                            workflow_id,
-                        )
+                        with self._canvas_submission(workflow_id, media_type, provider_payload):
+                            output = provider.generate_storyboard_video(
+                                {
+                                    **provider_payload,
+                                    "provider_prompt": prompt,
+                                    "duration_seconds": duration,
+                                    "input_assets": reference_assets,
+                                    "segments": [segment],
+                                },
+                                workflow_id,
+                            )
                 elif media_type == "audio":
                     audio_payload = {
                         **provider_payload,
@@ -973,7 +997,8 @@ class V2ProviderExecutor:
                         and provider_model_id.strip()
                     ):
                         audio_payload["model"] = provider_model_id.strip()
-                    output = self._generate_bgm_audio(audio_payload, workflow_id)
+                    with self._canvas_submission(workflow_id, media_type, provider_payload):
+                        output = self._generate_bgm_audio(audio_payload, workflow_id)
                 else:
                     return V2ProviderResult(
                         status="failed",
@@ -987,6 +1012,8 @@ class V2ProviderExecutor:
                     provider_payload=provider_payload,
                     reference_asset_ids=reference_asset_ids,
                 )
+            except CodexExecutorActive:
+                raise
             except MediaApiError as exc:
                 diagnostics, provider_message = _provider_submit_diagnostics(
                     provider_payload, exc.metadata
@@ -1137,7 +1164,15 @@ class V2ProviderExecutor:
                 )
             submitted_audit = mark_seedance_grounding_submitted(serialized_audit)
             provider_payload = {"seedance_input_manifest": submitted_audit.model_dump(mode="json")}
-            response = submit_manifest(manifest, adapter)
+            with canvas_media(
+                self._outside_calls,
+                workflow_id,
+                node_id=node_id,
+                kind="video",
+                provider="volcengine_ark",
+                model_id=manifest.model_id,
+            ):
+                response = submit_manifest(manifest, adapter)
             task_id = _video_generation_task_id_from_response(response)
             output = {
                 "provider": "volcengine-seedance-agent-canvas",
@@ -1158,6 +1193,8 @@ class V2ProviderExecutor:
                 provider_payload=provider_payload,
                 reference_asset_ids=reference_asset_ids,
             )
+        except CodexExecutorActive:
+            raise
         except Exception as exc:  # noqa: BLE001 - normalized below at the provider boundary.
             return V2ProviderResult(
                 status="failed",
@@ -1377,7 +1414,6 @@ class V2ProviderExecutor:
         media_type: WorkflowMediaTypeV2,
         provider_payload: dict[str, Any],
     ) -> V2ProviderResult | None:
-        del workflow_id
         adapter, resolution_error = self._native_adapter_for_payload(
             provider_payload,
             media_type=media_type,
@@ -1401,7 +1437,8 @@ class V2ProviderExecutor:
                 request,
                 _native_resolution_from_payload(provider_payload),
             )
-            submission = adapter.submit(compiled)
+            with self._canvas_submission(workflow_id, media_type, provider_payload):
+                submission = adapter.submit(compiled)
             if adapter.active_profile.supports_remote_task_lookup:
                 return _native_waiting_result(
                     media_type=media_type,
@@ -1432,6 +1469,8 @@ class V2ProviderExecutor:
                 reference_asset_ids=reference_asset_ids,
                 slot_type=slot_type,
             )
+        except CodexExecutorActive:
+            raise
         except MediaApiError as error:
             diagnostics, provider_message = _provider_submit_diagnostics(
                 provider_payload, error.metadata

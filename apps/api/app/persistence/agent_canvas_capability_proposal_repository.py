@@ -455,7 +455,7 @@ class AgentCanvasCapabilityProposalRepository:
                             updated_at=timestamp,
                         )
                     )
-                elif source_proposal_id is not None:
+                elif source_proposal_id is not None or topic["status"] == "proposed":
                     connection.execute(
                         update(AgentCanvasGuidanceTopicRow)
                         .where(
@@ -1065,7 +1065,7 @@ def _merge_revision_projection(
     fresh_projection: PublicConceptProjectionV1,
     proposal_id: str,
 ) -> PublicConceptProjectionV1:
-    """Keep the prior card choices beside the three newly authored choices."""
+    """Keep the most recent prior choices alongside the newly authored choices."""
 
     if not source_rows:
         raise V2PersistenceError(
@@ -1096,14 +1096,7 @@ def _merge_revision_projection(
             if (option.title.casefold(), option.summary.casefold()) not in previous_identities
         )
     )
-    combined = previous + fresh
-    if len(combined) > 6:
-        raise V2PersistenceError(
-            "proposal_revision_option_limit",
-            "A Proposal revision cannot display more than six choices at once.",
-            stage="capability_publication",
-            details={"source_option_count": len(previous), "new_option_count": len(fresh)},
-        )
+    combined = (previous + fresh)[-6:]
     option_ids = [option.option_id for option in combined]
     if len(set(option_ids)) != len(option_ids):
         raise V2PersistenceError(

@@ -227,6 +227,9 @@ class CapabilityPolicyService:
                 allowed_capabilities=allowed,
                 recommended_capabilities=allowed,
                 completion_allowed=False,
+                targeted_resume=(
+                    bool(allowed) and context.journey_capability in context.deferred_capabilities
+                ),
                 blocking_facts=(
                     () if allowed else (f"journey_capability_busy:{context.journey_capability}",)
                 ),

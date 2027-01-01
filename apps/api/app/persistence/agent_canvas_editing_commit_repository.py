@@ -6,9 +6,12 @@ import hashlib
 from collections.abc import Callable
 from typing import cast
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.persistence.agent_canvas_executor_repository import executor_in_transaction
+from app.persistence.agent_canvas_repository import node_output_versions
+from app.persistence.agent_canvas_node_media import has_preview_video
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
@@ -17,6 +20,7 @@ from app.persistence.models import (
     AgentCanvasEditingExportCommitRow,
     AgentCanvasEditingExportRow,
     AgentCanvasNodeRow,
+    AssetVersionRow,
 )
 from app.schemas.agent_canvas_editing import EditingNodeContentV2
 from app.schemas.agent_canvas_editing_authority import (
@@ -112,6 +116,23 @@ class AgentCanvasEditingExportCommitRepository:
                             "editing_manifest_revision_conflict",
                             "The timeline changed before export publication.",
                         )
+                    stale = False
+                    if command.outcome == "completed":
+                        if export["cancel_requested"]:
+                            raise _error(
+                                "editing_export_cancelled", "Editing export was cancelled."
+                            )
+                        if export["pending_storage_key"] != command.prepared_object.storage_key:
+                            raise _stale_lease_error()
+                        stale = not self._inputs_current(connection, command)
+                        if (
+                            stale
+                            and executor_in_transaction(connection, command.workflow_id) == "codex"
+                        ):
+                            raise _error(
+                                "editing_export_stale",
+                                "A clip or sound changed during rendering. Export the current cut again.",
+                            )
                     asset_id, version_id = self._register_asset(connection, command)
                     self._fault("after_asset")
 
@@ -127,6 +148,7 @@ class AgentCanvasEditingExportCommitRepository:
                         )
                         .values(
                             status=command.outcome,
+                            pending_storage_key=None,
                             output_asset_id=asset_id,
                             error_json=command.error.model_dump_json() if command.error else None,
                             finished_at=timestamp,
@@ -146,7 +168,7 @@ class AgentCanvasEditingExportCommitRepository:
                         node_error = None
                         next_content = content.model_copy(
                             update={
-                                "dirty": False,
+                                "dirty": stale,
                                 "active_export": None,
                                 "last_successful_export": terminal,
                             }
@@ -159,7 +181,13 @@ class AgentCanvasEditingExportCommitRepository:
                         )
                         output_asset_id = node["output_asset_id"] if has_success else None
                         node_error = None if has_success else command.error
-                        next_content = content.model_copy(update={"active_export": None})
+                        next_content = content.model_copy(
+                            update={
+                                "active_export": None,
+                                "dirty": content.dirty
+                                or command.error.code == "editing_export_stale",
+                            }
+                        )
                     connection.execute(
                         update(AgentCanvasNodeRow)
                         .where(
@@ -270,11 +298,48 @@ class AgentCanvasEditingExportCommitRepository:
             raise _stale_lease_error()
         return row
 
+    @staticmethod
+    def _inputs_current(connection, command: EditingExportCommitCommandV2) -> bool:
+        nodes = {
+            node_id: version_id for node_id, _, version_id in command.rendered_inputs if node_id
+        }
+        if nodes:
+            rows = (
+                connection.execute(
+                    select(AgentCanvasNodeRow).where(
+                        AgentCanvasNodeRow.workflow_id == command.workflow_id,
+                        AgentCanvasNodeRow.node_id.in_(nodes),
+                        func.json_extract(AgentCanvasNodeRow.metadata_json, "$._deleted_at").is_(
+                            None
+                        ),
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            if node_output_versions(connection, rows) != nodes:
+                return False
+        for node_id, asset_id, version_id in command.rendered_inputs:
+            if node_id is None:
+                latest = connection.scalar(
+                    select(AssetVersionRow.version_id)
+                    .where(AssetVersionRow.asset_id == asset_id, AssetVersionRow.status == "ready")
+                    .order_by(AssetVersionRow.version_no.desc())
+                    .limit(1)
+                )
+                if not latest or latest != version_id:
+                    return False
+        return True
+
     def _register_asset(self, connection, command):
         prepared = command.prepared_object
         if prepared is None:
             return None, None
         facts = prepared.media_facts
+        metadata = command.asset_metadata
+        rendered = tuple(key for _, _, key in command.rendered_inputs if key)
+        if has_preview_video(connection, rendered):
+            metadata = {**metadata, "codex_preview_only": True}
         version = self._assets.register_asset_version_in_transaction(
             connection,
             AssetRecordCreate(
@@ -295,7 +360,7 @@ class AgentCanvasEditingExportCommitRepository:
                 duration_seconds=cast(float | None, facts.get("duration_seconds")),
                 source_workflow_id=command.workflow_id,
                 source_node_id=command.node_id,
-                metadata=command.asset_metadata,
+                metadata=metadata,
                 created_at=command.committed_at.isoformat(),
             ),
         )

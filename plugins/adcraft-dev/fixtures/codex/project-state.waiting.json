@@ -1,0 +1,50 @@
+{
+  "project_id": "proj_example",
+  "workflow_id": "adwf_v2_example",
+  "project_name": "宜宾燃面",
+  "generation_executor": "codex",
+  "provider_node_ids": [],
+  "connection": {
+    "connected": false,
+    "session": null
+  },
+  "nodes": [
+    {
+      "node_id": "node_product_main",
+      "executor": "codex",
+      "executor_source": "project",
+      "task": {
+        "task_id": "cxt_3",
+        "project_id": "proj_example",
+        "workflow_id": "adwf_v2_example",
+        "execution_id": "exec_1",
+        "node_id": "node_product_main",
+        "attempt_no": 1,
+        "kind": "image",
+        "node_type": "image",
+        "creative_role": "general_image",
+        "title": "产品主图",
+        "shot_number": 2,
+        "status": "waiting",
+        "stage": null,
+        "stage_note": null,
+        "claim": null,
+        "input_version": "b7d5209e9cbb65a082b591f283b276a5523e3a6b888a1a9c37138b85bcbef820",
+        "result": null,
+        "error": null,
+        "brief": null,
+        "revision": 1,
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:02:10Z",
+        "finished_at": null
+      },
+      "queued": null,
+      "rewritten": false
+    }
+  ],
+  "counts": {
+    "waiting": 1
+  },
+  "queued_count": 0,
+  "updated_at": "2026-12-30T10:02:10Z"
+}

@@ -43,7 +43,17 @@ class AgentTraceWriter:
         finished_at: datetime,
         duration_ms: int,
         metadata: dict[str, Any] | None = None,
+        operation: str | None = None,
     ) -> None:
+        if error == "codex_executor_active":
+            self._append_entry(
+                {
+                    "operation": operation or agent,
+                    "error": error,
+                    "finished_at": finished_at.isoformat(),
+                }
+            )
+            return
         entry = {
             "agent": agent,
             "model": model,
@@ -56,6 +66,9 @@ class AgentTraceWriter:
         }
         if metadata:
             entry.update(sanitize_context_for_llm_text(metadata))
+        self._append_entry(entry)
+
+    def _append_entry(self, entry: dict[str, Any]) -> None:
         with self._lock, _TRACE_FILE_LOCK:
             self.entries = self._load()
             self.entries.append(entry)

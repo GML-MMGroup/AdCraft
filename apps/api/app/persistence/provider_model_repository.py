@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
 import json
@@ -9,7 +10,7 @@ from typing import Any, Iterable, Mapping
 
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.engine import RowMapping
+from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.persistence.database import V2Database
@@ -336,9 +337,14 @@ class ProviderModelRepository:
         provider_id: str | None = None,
         capability: str | None = None,
         availability: str | None = None,
+        connection: Connection | None = None,
     ) -> tuple[ProviderModelRecord, ...]:
         try:
-            with self._database.engine.connect() as connection:
+            with (
+                nullcontext(connection)
+                if connection is not None
+                else self._database.engine.connect()
+            ) as connection:
                 query = _model_select()
                 if provider_id is not None:
                     query = query.where(ProviderModelRow.provider_id == provider_id)

@@ -1,0 +1,8 @@
+{
+  "session_id": "cxs_example0001",
+  "claim_id": null,
+  "outcome": "blocked",
+  "problem": "ability_missing",
+  "message": "当前会话没有视频生成工具。",
+  "retryable": false
+}

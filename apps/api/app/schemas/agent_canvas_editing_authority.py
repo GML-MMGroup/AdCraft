@@ -94,6 +94,7 @@ class EditingExportCommitCommandV2(_EditingAuthorityModel):
     fingerprint: str = Field(pattern=_FINGERPRINT)
     lease: FencedLeaseTokenV2
     outcome: Literal["completed", "failed", "cancelled"]
+    rendered_inputs: tuple[tuple[str | None, str, str | None], ...] = ()
     prepared_object: PreparedContentObjectV2 | None = None
     asset_id: str | None = Field(default=None, max_length=160)
     version_id: str | None = Field(default=None, max_length=160)

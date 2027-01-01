@@ -9,15 +9,12 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from pydantic import TypeAdapter
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, or_, select, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.persistence.agent_canvas_requirement_repository import (
     AgentCanvasRequirementRepository,
-)
-from app.persistence.agent_canvas_guided_interaction_rebase import (
-    rebase_open_guided_interactions_in_transaction,
 )
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
@@ -30,6 +27,7 @@ from app.persistence.models import (
     AgentCanvasIdempotencyRow,
     AgentCanvasMaterializationCommitRow,
     AgentCanvasNodeRow,
+    AgentCanvasRequirementLedgerRow,
 )
 from app.schemas.agent_canvas_requirements import (
     CharacterOccurrenceV1,
@@ -56,6 +54,10 @@ from app.schemas.agent_canvas_creative_session import (
 )
 from app.services.agent_canvas_requirement_directives import (
     canonicalize_requirement_directives,
+)
+from app.services.agent_canvas_production_journey import (
+    parse_production_journey,
+    reconcile_character_occurrences,
 )
 from app.services.agent_canvas_character_occurrence_authority import (
     CharacterOccurrenceAuthorityError,
@@ -201,12 +203,6 @@ class AgentCanvasRequirementService:
                             now,
                             events=self._events,
                         )
-                        _supersede_stale_proposals(
-                            connection,
-                            workflow_id,
-                            revision.revision_id,
-                            now,
-                        )
                         self._events.append_in_transaction(
                             connection,
                             V2EventInsert(
@@ -335,7 +331,6 @@ class AgentCanvasRequirementService:
                 now,
                 events=self._events,
             )
-            _supersede_stale_proposals(connection, workflow_id, revision.revision_id, now)
             self._append_update_event(
                 connection,
                 workflow_id=workflow_id,
@@ -901,6 +896,8 @@ def update_requirement_compatibility_projection_in_transaction(
     advance_session_revision: bool = True,
     events: EventRepository | None = None,
 ) -> None:
+    if advance_session_revision:
+        _supersede_stale_proposals(connection, workflow_id, updated_at)
     session = (
         connection.execute(
             select(AgentCanvasGuidanceSessionRow).where(
@@ -940,31 +937,32 @@ def update_requirement_compatibility_projection_in_transaction(
             ),
             "updated_at": updated_at,
         }
-        if advance_session_revision:
+        journey = (
+            parse_production_journey(session["journey_state_json"])
+            if advance_session_revision
+            else None
+        )
+        if journey is not None:
             values["revision"] = int(session["revision"]) + 1
+            projected_journey = reconcile_character_occurrences(
+                journey, ledger.character_occurrences
+            )
+            if projected_journey != journey:
+                values["journey_state_json"] = projected_journey.model_dump_json()
         connection.execute(
             update(AgentCanvasGuidanceSessionRow)
             .where(AgentCanvasGuidanceSessionRow.session_id == session["session_id"])
             .values(**values)
         )
-        if advance_session_revision and events is not None:
-            previous_revision = int(session["revision"])
-            next_revision = previous_revision + 1
-            checkpoint_json = (
-                str(session["current_checkpoint_json"])
-                if session["current_checkpoint_json"] is not None
-                else None
+        if journey is not None and events is not None and journey.suspended_action is None:
+            from app.persistence.agent_canvas_conversation_repository import (
+                AgentCanvasConversationRepository,
             )
-            rebase_open_guided_interactions_in_transaction(
-                connection,
-                events,
-                workflow_id=workflow_id,
-                session_id=str(session["session_id"]),
-                previous_session_revision=previous_revision,
-                next_session_revision=next_revision,
-                previous_checkpoint_json=checkpoint_json,
-                next_checkpoint_json=checkpoint_json,
-                updated_at=updated_at,
+
+            AgentCanvasConversationRepository(
+                events.database, events
+            ).reconcile_guidance_in_transaction(
+                connection, session, int(session["revision"]) + 1, updated_at
             )
     duration = controls.get("duration_seconds")
     memory_values = {
@@ -981,14 +979,23 @@ def update_requirement_compatibility_projection_in_transaction(
 def _supersede_stale_proposals(
     connection,
     workflow_id: str,
-    current_requirement_revision_id: str,
     updated_at: str,
 ) -> None:
+    current_requirement_revision_id = (
+        select(AgentCanvasRequirementLedgerRow.current_revision_id)
+        .where(AgentCanvasRequirementLedgerRow.workflow_id == workflow_id)
+        .scalar_subquery()
+    )
     connection.execute(
         update(AgentCanvasConceptProposalRow)
         .where(
             AgentCanvasConceptProposalRow.workflow_id == workflow_id,
             AgentCanvasConceptProposalRow.availability == "open",
+            # A queued or working selection has already passed the submission checks.
+            or_(
+                AgentCanvasConceptProposalRow.materialization_status.is_(None),
+                AgentCanvasConceptProposalRow.materialization_status.not_in(("queued", "working")),
+            ),
             AgentCanvasConceptProposalRow.requirement_revision_id
             != current_requirement_revision_id,
         )

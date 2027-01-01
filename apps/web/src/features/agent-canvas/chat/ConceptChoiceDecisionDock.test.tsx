@@ -204,42 +204,28 @@ describe("ConceptChoiceDecisionDock", () => {
     expect(screen.getByRole("button", { name: "确认方向" })).toBeTruthy();
   });
 
-  it("tags appended options until a choice is made and resets on a new revision", () => {
+  it("tags appended options and keeps an unfinished answer until the question changes", () => {
+    const card = (interaction: GuidedInteractionV1) => (
+      <ConceptChoiceDecisionDock
+        interaction={interaction}
+        pending={false}
+        issue={null}
+        selectedOptionId={null}
+        onSelectOption={vi.fn()}
+        onSubmitCustom={vi.fn(async () => true)}
+      />
+    );
     const first = brandInteraction();
-    const { rerender } = render(
-      <ConceptChoiceDecisionDock
-        interaction={first}
-        pending={false}
-        issue={null}
-        selectedOptionId={null}
-        onSelectOption={vi.fn()}
-        onSubmitCustom={vi.fn(async () => true)}
-      />,
-    );
+    const { rerender } = render(card(first));
     const republished = { ...brandInteraction(6), revision: first.revision + 1 };
-    rerender(
-      <ConceptChoiceDecisionDock
-        interaction={republished}
-        pending={false}
-        issue={null}
-        selectedOptionId={null}
-        onSelectOption={vi.fn()}
-        onSubmitCustom={vi.fn(async () => true)}
-      />,
-    );
+    rerender(card(republished));
     expect(screen.getAllByText("New")).toHaveLength(3);
     fireEvent.click(screen.getByRole("radio", { name: /Other \(custom\)/i }));
-    expect(screen.getByRole("textbox")).toBeTruthy();
-    rerender(
-      <ConceptChoiceDecisionDock
-        interaction={{ ...republished, revision: republished.revision + 1 }}
-        pending={false}
-        issue={null}
-        selectedOptionId={null}
-        onSelectOption={vi.fn()}
-        onSubmitCustom={vi.fn(async () => true)}
-      />,
-    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Closer to the sea" } });
+    const rebased = { ...republished, revision: republished.revision + 1 };
+    rerender(card(rebased));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Closer to the sea");
+    rerender(card({ ...rebased, content: { ...rebased.content, action_id: "next-question" } }));
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 });

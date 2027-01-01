@@ -35,7 +35,9 @@ class AgentCanvasExecutionParameterResolver:
     def __init__(self, registry: AdMediaRoleRegistry | None = None) -> None:
         self._registry = registry or AdMediaRoleRegistry()
 
-    def resolve(self, node: CanvasNodeV2) -> ResolvedExecutionParameters:
+    def resolve(
+        self, node: CanvasNodeV2, *, allow_fractional_duration: bool = False
+    ) -> ResolvedExecutionParameters:
         parameters = dict(node.parameters)
         if node.node_type != "audio" or node.semantic_role != "bgm":
             return ResolvedExecutionParameters(parameters=parameters)
@@ -47,24 +49,27 @@ class AgentCanvasExecutionParameterResolver:
         if not isinstance(content, BgmContentV2):
             raise _error("invalid_role_content", "BGM structured content is invalid.")
 
-        if "duration_seconds" in parameters:
-            parameters["duration_seconds"] = _positive_integer_duration(
-                parameters["duration_seconds"]
-            )
-            return ResolvedExecutionParameters(parameters=parameters)
-
-        parameters["duration_seconds"] = _positive_integer_duration(
-            node.structured_content.get("duration_seconds", content.duration_seconds)
+        derived = "duration_seconds" not in parameters
+        parameters["duration_seconds"] = _duration(
+            parameters.get(
+                "duration_seconds",
+                node.structured_content.get("duration_seconds", content.duration_seconds),
+            ),
+            allow_fractional=allow_fractional_duration,
+            code="model_parameter_unsupported",
+            label="BGM duration_seconds",
         )
         return ResolvedExecutionParameters(
             parameters=parameters,
-            normalizations=("bgm_duration_derived_from_structured_content",),
+            normalizations=("bgm_duration_derived_from_structured_content",) if derived else (),
         )
 
-    def freeze_node(self, node: CanvasNodeV2) -> tuple[CanvasNodeV2, tuple[str, ...]]:
+    def freeze_node(
+        self, node: CanvasNodeV2, *, allow_fractional_duration: bool = False
+    ) -> tuple[CanvasNodeV2, tuple[str, ...]]:
         """Return a copied node suitable for one immutable run attempt."""
 
-        resolved = self.resolve(node)
+        resolved = self.resolve(node, allow_fractional_duration=allow_fractional_duration)
         return node.model_copy(update={"parameters": resolved.parameters}), resolved.normalizations
 
     def resolve_video(
@@ -219,6 +224,7 @@ class AgentCanvasExecutionParameterResolver:
                 node,
                 include_user_explicit=True,
                 include_structured_content=True,
+                allow_fractional_duration=capability.provider == "codex",
             )
             binding_candidates = _direct_typed_binding_candidates(
                 binding_snapshots,
@@ -307,23 +313,19 @@ class AgentCanvasExecutionParameterResolver:
         )
 
 
-def _positive_integer_duration(value: object) -> int:
+def _duration(
+    value: object, *, allow_fractional: bool, code: str, label: str = "duration_seconds"
+) -> int | float:
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
         or (isinstance(value, float) and not math.isfinite(value))
+        or value <= 0
+        or (not allow_fractional and int(value) != value)
     ):
-        raise _error(
-            "model_parameter_unsupported",
-            "BGM duration_seconds must be a positive integer.",
-        )
-    duration = int(value)
-    if duration <= 0 or duration != value:
-        raise _error(
-            "model_parameter_unsupported",
-            "BGM duration_seconds must be a positive integer.",
-        )
-    return duration
+        expected = "number" if allow_fractional else "integer"
+        raise _error(code, f"{label} must be a positive {expected}.")
+    return int(value) if int(value) == value else value
 
 
 def _manual_parameters(
@@ -331,6 +333,7 @@ def _manual_parameters(
     *,
     include_user_explicit: bool = False,
     include_structured_content: bool = False,
+    allow_fractional_duration: bool = False,
 ) -> tuple[dict[str, object], dict[str, CanvasParameterProvenanceV2]]:
     values: dict[str, object] = {}
     provenance: dict[str, CanvasParameterProvenanceV2] = {}
@@ -347,7 +350,9 @@ def _manual_parameters(
             )
         ):
             continue
-        scalar = _validated_platform_value(field, value)
+        scalar = _validated_platform_value(
+            field, value, allow_fractional_duration=allow_fractional_duration
+        )
         values[field] = scalar
         provenance[field] = item or CanvasParameterProvenanceV2(
             origin="manual",
@@ -384,7 +389,9 @@ def _direct_typed_binding_candidates(
                     "Typed binding parameter is not supported by the selected model.",
                     details={"binding_id": binding.binding_id, "field": field},
                 )
-            scalar = _validated_platform_value(field, value)
+            scalar = _validated_platform_value(
+                field, value, allow_fractional_duration=capability.provider == "codex"
+            )
             candidates.append(
                 VideoParameterCandidateV2(
                     field=field,
@@ -463,17 +470,13 @@ def _validated_platform_value(
     value: object,
     *,
     agent_value: bool = False,
+    allow_fractional_duration: bool = False,
 ) -> int | float | str | bool:
     invalid_code = (
         "node_parameter_compilation_failed" if agent_value else "node_parameter_unsupported"
     )
     if field == "duration_seconds":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise _error(invalid_code, "duration_seconds must be a positive integer.")
-        duration = int(value)
-        if duration <= 0 or duration != value:
-            raise _error(invalid_code, "duration_seconds must be a positive integer.")
-        return duration
+        return _duration(value, allow_fractional=allow_fractional_duration, code=invalid_code)
     if field in {"resolution", "aspect_ratio"}:
         if not isinstance(value, str) or not value.strip():
             raise _error(invalid_code, f"{field} must be a non-empty string.")
@@ -522,7 +525,9 @@ def _normalize_video_parameters(
     effective: dict[str, object] = {}
     normalizations: list[VideoParameterNormalizationV2] = []
     for field, raw_value in requested.items():
-        value = _validated_platform_value(field, raw_value)
+        value = _validated_platform_value(
+            field, raw_value, allow_fractional_duration=capability.provider == "codex"
+        )
         if field not in capability.supported_parameters:
             if field == "generate_audio" and value is False:
                 effective[field] = False
@@ -550,7 +555,7 @@ def _normalize_video_parameters(
                     "Selected model has incomplete duration capability metadata.",
                 )
             minimum, maximum = bounds
-            clamped = min(max(int(value), int(minimum)), int(maximum))
+            clamped = min(max(value, int(minimum)), int(maximum))
             if clamped != value:
                 code = (
                     "duration_clamped_to_minimum"

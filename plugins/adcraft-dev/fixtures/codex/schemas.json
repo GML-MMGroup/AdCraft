@@ -1,0 +1,4289 @@
+{
+ "$defs": {
+  "BriefFactV1": {
+   "additionalProperties": false,
+   "description": "Something already settled. The main agent must not ask for it again.",
+   "properties": {
+    "decided_by": {
+     "enum": [
+      "user",
+      "accepted_proposal",
+      "project"
+     ],
+     "title": "Decided By",
+     "type": "string"
+    },
+    "key": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Key",
+     "type": "string"
+    },
+    "label": {
+     "maxLength": 200,
+     "minLength": 1,
+     "title": "Label",
+     "type": "string"
+    },
+    "value": {
+     "maxLength": 8000,
+     "minLength": 1,
+     "title": "Value",
+     "type": "string"
+    }
+   },
+   "required": [
+    "key",
+    "label",
+    "value",
+    "decided_by"
+   ],
+   "title": "BriefFactV1",
+   "type": "object"
+  },
+  "BriefMaterialV1": {
+   "additionalProperties": false,
+   "properties": {
+    "asset_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Asset Id",
+     "type": "string"
+    },
+    "content_url": {
+     "maxLength": 600,
+     "minLength": 1,
+     "title": "Content Url",
+     "type": "string"
+    },
+    "creative_role": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Creative Role"
+    },
+    "duration_seconds": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Duration Seconds"
+    },
+    "height": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Height"
+    },
+    "media_type": {
+     "enum": [
+      "image",
+      "video",
+      "audio"
+     ],
+     "title": "Media Type",
+     "type": "string"
+    },
+    "node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Node Id"
+    },
+    "origin": {
+     "enum": [
+      "user_upload",
+      "codex",
+      "provider",
+      "editing_export",
+      "derived",
+      "library",
+      "unknown"
+     ],
+     "title": "Origin",
+     "type": "string"
+    },
+    "title": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    },
+    "version_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Version Id",
+     "type": "string"
+    },
+    "version_no": {
+     "minimum": 1,
+     "title": "Version No",
+     "type": "integer"
+    },
+    "width": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Width"
+    }
+   },
+   "required": [
+    "asset_id",
+    "version_id",
+    "version_no",
+    "title",
+    "media_type",
+    "origin",
+    "content_url"
+   ],
+   "title": "BriefMaterialV1",
+   "type": "object"
+  },
+  "BriefNodeV1": {
+   "additionalProperties": false,
+   "properties": {
+    "asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Asset Id"
+    },
+    "creative_role": {
+     "enum": [
+      "creative_brief",
+      "world_setting",
+      "script",
+      "product",
+      "prop",
+      "character",
+      "scene",
+      "storyboard_sequence",
+      "storyboard_video",
+      "bgm",
+      "general_text",
+      "general_image",
+      "general_video",
+      "general_audio",
+      "editing"
+     ],
+     "title": "Creative Role",
+     "type": "string"
+    },
+    "excerpt": {
+     "anyOf": [
+      {
+       "maxLength": 1200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Excerpt"
+    },
+    "executor": {
+     "enum": [
+      "provider",
+      "codex"
+     ],
+     "title": "Executor",
+     "type": "string"
+    },
+    "has_result": {
+     "title": "Has Result",
+     "type": "boolean"
+    },
+    "input_asset_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Input Asset Ids",
+     "type": "array"
+    },
+    "input_node_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Input Node Ids",
+     "type": "array"
+    },
+    "item_key": {
+     "anyOf": [
+      {
+       "maxLength": 60,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Item Key"
+    },
+    "node_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Node Id",
+     "type": "string"
+    },
+    "node_type": {
+     "enum": [
+      "text",
+      "script",
+      "image",
+      "video",
+      "audio",
+      "editing"
+     ],
+     "title": "Node Type",
+     "type": "string"
+    },
+    "origin": {
+     "anyOf": [
+      {
+       "enum": [
+        "user_upload",
+        "codex",
+        "provider",
+        "editing_export",
+        "derived",
+        "library",
+        "unknown"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Origin"
+    },
+    "shot_number": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Shot Number"
+    },
+    "shot_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Shot Seconds"
+    },
+    "status": {
+     "enum": [
+      "draft",
+      "working",
+      "ready",
+      "failed"
+     ],
+     "title": "Status",
+     "type": "string"
+    },
+    "title": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    },
+    "version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Version Id"
+    }
+   },
+   "required": [
+    "node_id",
+    "node_type",
+    "creative_role",
+    "title",
+    "status",
+    "executor",
+    "has_result"
+   ],
+   "title": "BriefNodeV1",
+   "type": "object"
+  },
+  "BriefPlanV1": {
+   "additionalProperties": false,
+   "properties": {
+    "exists": {
+     "title": "Exists",
+     "type": "boolean"
+    },
+    "item_count": {
+     "minimum": 0,
+     "title": "Item Count",
+     "type": "integer"
+    },
+    "planned_seconds": {
+     "minimum": 0,
+     "title": "Planned Seconds",
+     "type": "number"
+    },
+    "shot_count": {
+     "minimum": 0,
+     "title": "Shot Count",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "exists",
+    "item_count",
+    "shot_count",
+    "planned_seconds"
+   ],
+   "title": "BriefPlanV1",
+   "type": "object"
+  },
+  "BriefQuestionV1": {
+   "additionalProperties": false,
+   "properties": {
+    "interaction_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Interaction Id"
+    },
+    "options": {
+     "default": [],
+     "items": {
+      "maxLength": 2000,
+      "type": "string"
+     },
+     "title": "Options",
+     "type": "array"
+    },
+    "question": {
+     "maxLength": 4000,
+     "minLength": 1,
+     "title": "Question",
+     "type": "string"
+    }
+   },
+   "required": [
+    "question"
+   ],
+   "title": "BriefQuestionV1",
+   "type": "object"
+  },
+  "CodexAbilityV1": {
+   "additionalProperties": false,
+   "description": "One separately checked ability. ``unavailable`` always says why.",
+   "properties": {
+    "model": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Model"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "maxLength": 400,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reason"
+    },
+    "runs_in": {
+     "anyOf": [
+      {
+       "enum": [
+        "main",
+        "subagent",
+        "both"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Runs In"
+    },
+    "state": {
+     "enum": [
+      "available",
+      "unavailable",
+      "unknown"
+     ],
+     "title": "State",
+     "type": "string"
+    },
+    "tool": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Tool"
+    }
+   },
+   "required": [
+    "state"
+   ],
+   "title": "CodexAbilityV1",
+   "type": "object"
+  },
+  "CodexAgentModelV1": {
+   "additionalProperties": false,
+   "description": "The subagent model the user asked for, and the one really used.",
+   "properties": {
+    "available": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "maxItems": 40,
+     "title": "Available",
+     "type": "array"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "maxLength": 400,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reason"
+    },
+    "requested": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Requested"
+    },
+    "used": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Used"
+    }
+   },
+   "title": "CodexAgentModelV1",
+   "type": "object"
+  },
+  "CodexConnectionV1": {
+   "additionalProperties": false,
+   "properties": {
+    "connected": {
+     "title": "Connected",
+     "type": "boolean"
+    },
+    "session": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexSessionV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "connected"
+   ],
+   "title": "CodexConnectionV1",
+   "type": "object"
+  },
+  "CodexMediaFactsV1": {
+   "additionalProperties": false,
+   "description": "Measured by AdCraft on the stored file, not taken from the sender.",
+   "properties": {
+    "duration_seconds": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Duration Seconds"
+    },
+    "frame_rate": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Frame Rate"
+    },
+    "has_audio": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Has Audio"
+    },
+    "height": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Height"
+    },
+    "mime_type": {
+     "maxLength": 120,
+     "minLength": 1,
+     "title": "Mime Type",
+     "type": "string"
+    },
+    "sha256": {
+     "pattern": "^[a-f0-9]{64}$",
+     "title": "Sha256",
+     "type": "string"
+    },
+    "size_bytes": {
+     "minimum": 1,
+     "title": "Size Bytes",
+     "type": "integer"
+    },
+    "width": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Width"
+    }
+   },
+   "required": [
+    "mime_type",
+    "size_bytes",
+    "sha256"
+   ],
+   "title": "CodexMediaFactsV1",
+   "type": "object"
+  },
+  "CodexNodeStateV1": {
+   "additionalProperties": false,
+   "properties": {
+    "executor": {
+     "enum": [
+      "provider",
+      "codex"
+     ],
+     "title": "Executor",
+     "type": "string"
+    },
+    "executor_source": {
+     "enum": [
+      "project",
+      "node"
+     ],
+     "title": "Executor Source",
+     "type": "string"
+    },
+    "node_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Node Id",
+     "type": "string"
+    },
+    "queued": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexQueuedNodeV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "rewritten": {
+     "default": false,
+     "title": "Rewritten",
+     "type": "boolean"
+    },
+    "task": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "node_id",
+    "executor",
+    "executor_source"
+   ],
+   "title": "CodexNodeStateV1",
+   "type": "object"
+  },
+  "CodexOutputSpecV1": {
+   "additionalProperties": false,
+   "description": "What the returned result has to be. Unset values are not checked.",
+   "properties": {
+    "aspect_ratio": {
+     "anyOf": [
+      {
+       "pattern": "^\\d{1,4}:\\d{1,4}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Aspect Ratio"
+    },
+    "aspect_ratio_tolerance": {
+     "default": 0.03,
+     "maximum": 0.5,
+     "minimum": 0,
+     "title": "Aspect Ratio Tolerance",
+     "type": "number"
+    },
+    "duration_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Duration Seconds"
+    },
+    "maximum_bytes": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Maximum Bytes"
+    },
+    "maximum_duration_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Maximum Duration Seconds"
+    },
+    "media_type": {
+     "enum": [
+      "text",
+      "image",
+      "video",
+      "audio"
+     ],
+     "title": "Media Type",
+     "type": "string"
+    },
+    "mime_types": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Mime Types",
+     "type": "array"
+    },
+    "minimum_duration_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Minimum Duration Seconds"
+    },
+    "needs_audio": {
+     "default": false,
+     "title": "Needs Audio",
+     "type": "boolean"
+    },
+    "preferred_height": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Preferred Height"
+    },
+    "preferred_width": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Preferred Width"
+    }
+   },
+   "required": [
+    "media_type"
+   ],
+   "title": "CodexOutputSpecV1",
+   "type": "object"
+  },
+  "CodexPlanInputV1": {
+   "additionalProperties": false,
+   "description": "Exactly one source: another plan item, an existing node, or a stored asset version.",
+   "properties": {
+    "asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Asset Id"
+    },
+    "instruction": {
+     "anyOf": [
+      {
+       "maxLength": 400,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Instruction"
+    },
+    "item_key": {
+     "anyOf": [
+      {
+       "pattern": "^[a-z0-9][a-z0-9_-]{0,59}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Item Key"
+    },
+    "node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Node Id"
+    },
+    "version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Version Id"
+    }
+   },
+   "title": "CodexPlanInputV1",
+   "type": "object"
+  },
+  "CodexPlanItemResultV1": {
+   "additionalProperties": false,
+   "properties": {
+    "action": {
+     "enum": [
+      "created",
+      "updated",
+      "unchanged",
+      "kept_finished"
+     ],
+     "title": "Action",
+     "type": "string"
+    },
+    "item_key": {
+     "pattern": "^[a-z0-9][a-z0-9_-]{0,59}$",
+     "title": "Item Key",
+     "type": "string"
+    },
+    "node_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Node Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "item_key",
+    "node_id",
+    "action"
+   ],
+   "title": "CodexPlanItemResultV1",
+   "type": "object"
+  },
+  "CodexPlanItemV1": {
+   "additionalProperties": false,
+   "properties": {
+    "aspect_ratio": {
+     "anyOf": [
+      {
+       "pattern": "^\\d{1,4}:\\d{1,4}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Aspect Ratio"
+    },
+    "inputs": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/CodexPlanInputV1"
+     },
+     "maxItems": 20,
+     "title": "Inputs",
+     "type": "array"
+    },
+    "item_key": {
+     "pattern": "^[a-z0-9][a-z0-9_-]{0,59}$",
+     "title": "Item Key",
+     "type": "string"
+    },
+    "needs_audio": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Needs Audio"
+    },
+    "prompt": {
+     "anyOf": [
+      {
+       "maxLength": 20000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Prompt"
+    },
+    "purpose": {
+     "enum": [
+      "script",
+      "note",
+      "product_main",
+      "product_view",
+      "keyframe",
+      "picture",
+      "clip",
+      "music",
+      "voice",
+      "film"
+     ],
+     "title": "Purpose",
+     "type": "string"
+    },
+    "seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "maximum": 600,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Seconds"
+    },
+    "shot": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexPlanShotV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "text": {
+     "anyOf": [
+      {
+       "maxLength": 60000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Text"
+    },
+    "title": {
+     "maxLength": 200,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    },
+    "use_node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Use Node Id"
+    }
+   },
+   "required": [
+    "item_key",
+    "purpose",
+    "title"
+   ],
+   "title": "CodexPlanItemV1",
+   "type": "object"
+  },
+  "CodexPlanRequestV1": {
+   "additionalProperties": false,
+   "properties": {
+    "agent": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskAgentV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "aspect_ratio": {
+     "anyOf": [
+      {
+       "pattern": "^\\d{1,4}:\\d{1,4}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Aspect Ratio"
+    },
+    "items": {
+     "items": {
+      "$ref": "#/$defs/CodexPlanItemV1"
+     },
+     "maxItems": 80,
+     "minItems": 1,
+     "title": "Items",
+     "type": "array"
+    },
+    "replace_finished": {
+     "default": false,
+     "title": "Replace Finished",
+     "type": "boolean"
+    },
+    "request_key": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Request Key",
+     "type": "string"
+    },
+    "target_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "maximum": 600,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Target Seconds"
+    }
+   },
+   "required": [
+    "request_key",
+    "items"
+   ],
+   "title": "CodexPlanRequestV1",
+   "type": "object"
+  },
+  "CodexPlanResultV1": {
+   "additionalProperties": false,
+   "properties": {
+    "items": {
+     "items": {
+      "$ref": "#/$defs/CodexPlanItemResultV1"
+     },
+     "title": "Items",
+     "type": "array"
+    },
+    "planned_seconds": {
+     "minimum": 0,
+     "title": "Planned Seconds",
+     "type": "number"
+    },
+    "replayed": {
+     "title": "Replayed",
+     "type": "boolean"
+    },
+    "shot_count": {
+     "minimum": 0,
+     "title": "Shot Count",
+     "type": "integer"
+    },
+    "target_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Target Seconds"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    },
+    "workflow_revision": {
+     "minimum": 1,
+     "title": "Workflow Revision",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "workflow_id",
+    "workflow_revision",
+    "replayed",
+    "items",
+    "shot_count",
+    "planned_seconds"
+   ],
+   "title": "CodexPlanResultV1",
+   "type": "object"
+  },
+  "CodexPlanShotV1": {
+   "additionalProperties": false,
+   "properties": {
+    "number": {
+     "maximum": 60,
+     "minimum": 1,
+     "title": "Number",
+     "type": "integer"
+    },
+    "seconds": {
+     "exclusiveMinimum": 0,
+     "maximum": 60,
+     "title": "Seconds",
+     "type": "number"
+    }
+   },
+   "required": [
+    "number",
+    "seconds"
+   ],
+   "title": "CodexPlanShotV1",
+   "type": "object"
+  },
+  "CodexProjectBriefV1": {
+   "additionalProperties": false,
+   "properties": {
+    "aspect_ratio": {
+     "anyOf": [
+      {
+       "maxLength": 20,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Aspect Ratio"
+    },
+    "facts": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/BriefFactV1"
+     },
+     "title": "Facts",
+     "type": "array"
+    },
+    "generation_executor": {
+     "enum": [
+      "provider",
+      "codex"
+     ],
+     "title": "Generation Executor",
+     "type": "string"
+    },
+    "language": {
+     "enum": [
+      "zh",
+      "en"
+     ],
+     "title": "Language",
+     "type": "string"
+    },
+    "materials": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/BriefMaterialV1"
+     },
+     "title": "Materials",
+     "type": "array"
+    },
+    "media_execution_mode": {
+     "enum": [
+      "manual",
+      "automatic"
+     ],
+     "title": "Media Execution Mode",
+     "type": "string"
+    },
+    "nodes": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/BriefNodeV1"
+     },
+     "title": "Nodes",
+     "type": "array"
+    },
+    "open_question": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/BriefQuestionV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "plan": {
+     "$ref": "#/$defs/BriefPlanV1"
+    },
+    "project_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Project Id",
+     "type": "string"
+    },
+    "project_name": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Project Name",
+     "type": "string"
+    },
+    "target_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Target Seconds"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    },
+    "workflow_revision": {
+     "minimum": 1,
+     "title": "Workflow Revision",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "project_id",
+    "workflow_id",
+    "project_name",
+    "workflow_revision",
+    "language",
+    "generation_executor",
+    "media_execution_mode",
+    "plan"
+   ],
+   "title": "CodexProjectBriefV1",
+   "type": "object"
+  },
+  "CodexProjectStateV1": {
+   "additionalProperties": false,
+   "properties": {
+    "connection": {
+     "$ref": "#/$defs/CodexConnectionV1"
+    },
+    "counts": {
+     "additionalProperties": {
+      "type": "integer"
+     },
+     "propertyNames": {
+      "enum": [
+       "waiting",
+       "claimed",
+       "publishing",
+       "succeeded",
+       "blocked",
+       "failed",
+       "cancelled",
+       "superseded"
+      ]
+     },
+     "title": "Counts",
+     "type": "object"
+    },
+    "generation_executor": {
+     "enum": [
+      "provider",
+      "codex"
+     ],
+     "title": "Generation Executor",
+     "type": "string"
+    },
+    "nodes": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/CodexNodeStateV1"
+     },
+     "title": "Nodes",
+     "type": "array"
+    },
+    "project_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Project Id",
+     "type": "string"
+    },
+    "project_name": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Project Name",
+     "type": "string"
+    },
+    "provider_node_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Provider Node Ids",
+     "type": "array"
+    },
+    "queued_count": {
+     "default": 0,
+     "minimum": 0,
+     "title": "Queued Count",
+     "type": "integer"
+    },
+    "updated_at": {
+     "format": "date-time",
+     "title": "Updated At",
+     "type": "string"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "project_id",
+    "workflow_id",
+    "project_name",
+    "generation_executor",
+    "connection",
+    "updated_at"
+   ],
+   "title": "CodexProjectStateV1",
+   "type": "object"
+  },
+  "CodexQueuedNodeV1": {
+   "additionalProperties": false,
+   "description": "A node of the active run that has no task yet.",
+   "properties": {
+    "kind": {
+     "enum": [
+      "text",
+      "image",
+      "video",
+      "audio"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "node_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Node Id",
+     "type": "string"
+    },
+    "shot_number": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Shot Number"
+    },
+    "title": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    },
+    "waiting_for_node_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Waiting For Node Ids",
+     "type": "array"
+    }
+   },
+   "required": [
+    "node_id",
+    "title",
+    "kind"
+   ],
+   "title": "CodexQueuedNodeV1",
+   "type": "object"
+  },
+  "CodexSessionListV1": {
+   "additionalProperties": false,
+   "properties": {
+    "sessions": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/CodexSessionV1"
+     },
+     "title": "Sessions",
+     "type": "array"
+    }
+   },
+   "title": "CodexSessionListV1",
+   "type": "object"
+  },
+  "CodexSessionReportV1": {
+   "additionalProperties": false,
+   "properties": {
+    "abilities": {
+     "additionalProperties": {
+      "$ref": "#/$defs/CodexAbilityV1"
+     },
+     "propertyNames": {
+      "enum": [
+       "text",
+       "reference_input",
+       "image",
+       "video",
+       "audio",
+       "file_return"
+      ]
+     },
+     "title": "Abilities",
+     "type": "object"
+    },
+    "agent_model": {
+     "$ref": "#/$defs/CodexAgentModelV1",
+     "default": {
+      "available": [],
+      "reason": null,
+      "requested": null,
+      "used": null
+     }
+    },
+    "client_version": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Client Version"
+    },
+    "label": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Label"
+    },
+    "session_id": {
+     "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
+     "title": "Session Id",
+     "type": "string"
+    },
+    "workflow_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Workflow Id"
+    }
+   },
+   "required": [
+    "session_id",
+    "abilities"
+   ],
+   "title": "CodexSessionReportV1",
+   "type": "object"
+  },
+  "CodexSessionV1": {
+   "additionalProperties": false,
+   "properties": {
+    "abilities": {
+     "additionalProperties": {
+      "$ref": "#/$defs/CodexAbilityV1"
+     },
+     "propertyNames": {
+      "enum": [
+       "text",
+       "reference_input",
+       "image",
+       "video",
+       "audio",
+       "file_return"
+      ]
+     },
+     "title": "Abilities",
+     "type": "object"
+    },
+    "agent_model": {
+     "$ref": "#/$defs/CodexAgentModelV1",
+     "default": {
+      "available": [],
+      "reason": null,
+      "requested": null,
+      "used": null
+     }
+    },
+    "client_version": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Client Version"
+    },
+    "connected": {
+     "title": "Connected",
+     "type": "boolean"
+    },
+    "created_at": {
+     "format": "date-time",
+     "title": "Created At",
+     "type": "string"
+    },
+    "ended_at": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Ended At"
+    },
+    "label": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Label"
+    },
+    "last_seen_at": {
+     "format": "date-time",
+     "title": "Last Seen At",
+     "type": "string"
+    },
+    "session_id": {
+     "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
+     "title": "Session Id",
+     "type": "string"
+    },
+    "workflow_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Workflow Id"
+    }
+   },
+   "required": [
+    "session_id",
+    "abilities",
+    "connected",
+    "created_at",
+    "last_seen_at"
+   ],
+   "title": "CodexSessionV1",
+   "type": "object"
+  },
+  "CodexShotV1": {
+   "additionalProperties": false,
+   "properties": {
+    "number": {
+     "maximum": 200,
+     "minimum": 1,
+     "title": "Number",
+     "type": "integer"
+    },
+    "seconds": {
+     "exclusiveMinimum": 0,
+     "maximum": 600,
+     "title": "Seconds",
+     "type": "number"
+    },
+    "start_seconds": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Start Seconds"
+    },
+    "total": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Total"
+    }
+   },
+   "required": [
+    "number",
+    "seconds"
+   ],
+   "title": "CodexShotV1",
+   "type": "object"
+  },
+  "CodexSubmissionReceiptV1": {
+   "additionalProperties": false,
+   "properties": {
+    "released_node_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Released Node Ids",
+     "type": "array"
+    },
+    "replayed": {
+     "title": "Replayed",
+     "type": "boolean"
+    },
+    "task": {
+     "$ref": "#/$defs/CodexTaskV1"
+    }
+   },
+   "required": [
+    "replayed",
+    "task"
+   ],
+   "title": "CodexSubmissionReceiptV1",
+   "type": "object"
+  },
+  "CodexTaskAgentV1": {
+   "additionalProperties": false,
+   "properties": {
+    "label": {
+     "maxLength": 80,
+     "minLength": 1,
+     "title": "Label",
+     "type": "string"
+    },
+    "model": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Model"
+    },
+    "role": {
+     "enum": [
+      "main",
+      "planning",
+      "storyboard",
+      "image",
+      "video",
+      "audio",
+      "review",
+      "other"
+     ],
+     "title": "Role",
+     "type": "string"
+    }
+   },
+   "required": [
+    "role",
+    "label"
+   ],
+   "title": "CodexTaskAgentV1",
+   "type": "object"
+  },
+  "CodexTaskBriefV1": {
+   "additionalProperties": false,
+   "properties": {
+    "full_prompt": {
+     "maxLength": 120000,
+     "title": "Full Prompt",
+     "type": "string"
+    },
+    "inputs": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/CodexTaskInputV1"
+     },
+     "title": "Inputs",
+     "type": "array"
+    },
+    "language": {
+     "default": "zh",
+     "enum": [
+      "zh",
+      "en"
+     ],
+     "title": "Language",
+     "type": "string"
+    },
+    "negative_prompt": {
+     "anyOf": [
+      {
+       "maxLength": 20000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Negative Prompt"
+    },
+    "output": {
+     "$ref": "#/$defs/CodexOutputSpecV1"
+    },
+    "parameters": {
+     "additionalProperties": {
+      "$ref": "#/$defs/JsonValue"
+     },
+     "title": "Parameters",
+     "type": "object"
+    },
+    "previous_result": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskInputV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "project_name": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Project Name",
+     "type": "string"
+    },
+    "request": {
+     "maxLength": 60000,
+     "title": "Request",
+     "type": "string"
+    },
+    "scope": {
+     "$ref": "#/$defs/CodexTaskScopeV1",
+     "default": {
+      "allowed_version_ids": [],
+      "extra_payment_allowed": false,
+      "outside_providers_allowed": false,
+      "replaces_current_result": false
+     }
+    },
+    "shot": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexShotV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "world_setting": {
+     "anyOf": [
+      {
+       "maxLength": 60000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "World Setting"
+    }
+   },
+   "required": [
+    "project_name",
+    "request",
+    "full_prompt",
+    "output"
+   ],
+   "title": "CodexTaskBriefV1",
+   "type": "object"
+  },
+  "CodexTaskClaimRequestV1": {
+   "additionalProperties": false,
+   "properties": {
+    "agent": {
+     "$ref": "#/$defs/CodexTaskAgentV1"
+    },
+    "own_file": {
+     "default": false,
+     "title": "Own File",
+     "type": "boolean"
+    },
+    "session_id": {
+     "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
+     "title": "Session Id",
+     "type": "string"
+    },
+    "take_over": {
+     "default": false,
+     "title": "Take Over",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "session_id",
+    "agent"
+   ],
+   "title": "CodexTaskClaimRequestV1",
+   "type": "object"
+  },
+  "CodexTaskClaimResultV1": {
+   "additionalProperties": false,
+   "properties": {
+    "claim_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Claim Id",
+     "type": "string"
+    },
+    "replayed": {
+     "default": false,
+     "title": "Replayed",
+     "type": "boolean"
+    },
+    "task": {
+     "$ref": "#/$defs/CodexTaskV1"
+    }
+   },
+   "required": [
+    "claim_id",
+    "task"
+   ],
+   "title": "CodexTaskClaimResultV1",
+   "type": "object"
+  },
+  "CodexTaskClaimV1": {
+   "additionalProperties": false,
+   "properties": {
+    "agent": {
+     "$ref": "#/$defs/CodexTaskAgentV1"
+    },
+    "claimed_at": {
+     "format": "date-time",
+     "title": "Claimed At",
+     "type": "string"
+    },
+    "count": {
+     "minimum": 1,
+     "title": "Count",
+     "type": "integer"
+    },
+    "expired": {
+     "title": "Expired",
+     "type": "boolean"
+    },
+    "expires_at": {
+     "format": "date-time",
+     "title": "Expires At",
+     "type": "string"
+    },
+    "own_file": {
+     "default": false,
+     "title": "Own File",
+     "type": "boolean"
+    },
+    "session_id": {
+     "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
+     "title": "Session Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id",
+    "agent",
+    "claimed_at",
+    "expires_at",
+    "expired",
+    "count"
+   ],
+   "title": "CodexTaskClaimV1",
+   "type": "object"
+  },
+  "CodexTaskErrorV1": {
+   "additionalProperties": false,
+   "properties": {
+    "code": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Code",
+     "type": "string"
+    },
+    "details": {
+     "additionalProperties": {
+      "$ref": "#/$defs/JsonValue"
+     },
+     "title": "Details",
+     "type": "object"
+    },
+    "message": {
+     "maxLength": 1024,
+     "minLength": 1,
+     "title": "Message",
+     "type": "string"
+    },
+    "retryable": {
+     "default": false,
+     "title": "Retryable",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "code",
+    "message"
+   ],
+   "title": "CodexTaskErrorV1",
+   "type": "object"
+  },
+  "CodexTaskExecutionV1": {
+   "additionalProperties": false,
+   "description": "Who really made the result, and with what.",
+   "properties": {
+    "agent": {
+     "$ref": "#/$defs/CodexTaskAgentV1"
+    },
+    "method": {
+     "enum": [
+      "native_tool",
+      "model_text",
+      "local_composition",
+      "user_file"
+     ],
+     "title": "Method",
+     "type": "string"
+    },
+    "model": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Model"
+    },
+    "tool": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Tool"
+    }
+   },
+   "required": [
+    "agent",
+    "method"
+   ],
+   "title": "CodexTaskExecutionV1",
+   "type": "object"
+  },
+  "CodexTaskFailRequestV1": {
+   "additionalProperties": false,
+   "description": "Ends one attempt. ``blocked`` means nothing was tried because something is missing.",
+   "properties": {
+    "claim_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Claim Id"
+    },
+    "message": {
+     "maxLength": 1024,
+     "minLength": 1,
+     "title": "Message",
+     "type": "string"
+    },
+    "outcome": {
+     "enum": [
+      "blocked",
+      "failed"
+     ],
+     "title": "Outcome",
+     "type": "string"
+    },
+    "problem": {
+     "enum": [
+      "ability_missing",
+      "permission_denied",
+      "quota_exhausted",
+      "model_unavailable",
+      "content_refused",
+      "input_unusable",
+      "tool_error",
+      "other"
+     ],
+     "title": "Problem",
+     "type": "string"
+    },
+    "retryable": {
+     "default": false,
+     "title": "Retryable",
+     "type": "boolean"
+    },
+    "session_id": {
+     "pattern": "^cxs_[A-Za-z0-9_-]{8,80}$",
+     "title": "Session Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id",
+    "outcome",
+    "problem",
+    "message"
+   ],
+   "title": "CodexTaskFailRequestV1",
+   "type": "object"
+  },
+  "CodexTaskInputV1": {
+   "additionalProperties": false,
+   "description": "One input the task may use, pinned to an exact version.",
+   "properties": {
+    "asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Asset Id"
+    },
+    "content_url": {
+     "anyOf": [
+      {
+       "maxLength": 600,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Content Url"
+    },
+    "creative_role": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Creative Role"
+    },
+    "duration_seconds": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Duration Seconds"
+    },
+    "file_name": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "File Name"
+    },
+    "has_audio": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Has Audio"
+    },
+    "height": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Height"
+    },
+    "input_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Input Id",
+     "type": "string"
+    },
+    "input_role": {
+     "enum": [
+      "text_context",
+      "image_reference",
+      "video_reference",
+      "audio_reference"
+     ],
+     "title": "Input Role",
+     "type": "string"
+    },
+    "instruction": {
+     "anyOf": [
+      {
+       "maxLength": 2000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Instruction"
+    },
+    "label": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Label",
+     "type": "string"
+    },
+    "media_type": {
+     "enum": [
+      "text",
+      "image",
+      "video",
+      "audio"
+     ],
+     "title": "Media Type",
+     "type": "string"
+    },
+    "mime_type": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Mime Type"
+    },
+    "order": {
+     "minimum": 1,
+     "title": "Order",
+     "type": "integer"
+    },
+    "origin": {
+     "default": "unknown",
+     "enum": [
+      "user_upload",
+      "codex",
+      "provider",
+      "editing_export",
+      "derived",
+      "library",
+      "unknown"
+     ],
+     "title": "Origin",
+     "type": "string"
+    },
+    "sha256": {
+     "anyOf": [
+      {
+       "pattern": "^[a-f0-9]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Sha256"
+    },
+    "size_bytes": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Size Bytes"
+    },
+    "source_node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Source Node Id"
+    },
+    "text": {
+     "anyOf": [
+      {
+       "maxLength": 60000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Text"
+    },
+    "title": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    },
+    "version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Version Id"
+    },
+    "version_no": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Version No"
+    },
+    "width": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Width"
+    }
+   },
+   "required": [
+    "input_id",
+    "order",
+    "label",
+    "media_type",
+    "input_role",
+    "title"
+   ],
+   "title": "CodexTaskInputV1",
+   "type": "object"
+  },
+  "CodexTaskListV1": {
+   "additionalProperties": false,
+   "properties": {
+    "queued": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/CodexQueuedNodeV1"
+     },
+     "title": "Queued",
+     "type": "array"
+    },
+    "tasks": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/CodexTaskV1"
+     },
+     "title": "Tasks",
+     "type": "array"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "workflow_id"
+   ],
+   "title": "CodexTaskListV1",
+   "type": "object"
+  },
+  "CodexTaskProgressRequestV1": {
+   "additionalProperties": false,
+   "properties": {
+    "agent": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskAgentV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "claim_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Claim Id",
+     "type": "string"
+    },
+    "note": {
+     "anyOf": [
+      {
+       "maxLength": 300,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Note"
+    },
+    "stage": {
+     "enum": [
+      "preparing",
+      "designing",
+      "generating",
+      "checking",
+      "submitting"
+     ],
+     "title": "Stage",
+     "type": "string"
+    }
+   },
+   "required": [
+    "claim_id",
+    "stage"
+   ],
+   "title": "CodexTaskProgressRequestV1",
+   "type": "object"
+  },
+  "CodexTaskReleaseRequestV1": {
+   "additionalProperties": false,
+   "properties": {
+    "claim_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Claim Id",
+     "type": "string"
+    },
+    "note": {
+     "anyOf": [
+      {
+       "maxLength": 300,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Note"
+    }
+   },
+   "required": [
+    "claim_id"
+   ],
+   "title": "CodexTaskReleaseRequestV1",
+   "type": "object"
+  },
+  "CodexTaskResultV1": {
+   "additionalProperties": false,
+   "properties": {
+    "asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Asset Id"
+    },
+    "contains_version_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "maxItems": 8,
+     "title": "Contains Version Ids",
+     "type": "array"
+    },
+    "execution": {
+     "$ref": "#/$defs/CodexTaskExecutionV1"
+    },
+    "media": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexMediaFactsV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "notices": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/CodexTaskErrorV1"
+     },
+     "title": "Notices",
+     "type": "array"
+    },
+    "review_note": {
+     "anyOf": [
+      {
+       "maxLength": 600,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Review Note"
+    },
+    "submitted_at": {
+     "format": "date-time",
+     "title": "Submitted At",
+     "type": "string"
+    },
+    "text_version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Text Version Id"
+    },
+    "version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Version Id"
+    },
+    "version_no": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Version No"
+    }
+   },
+   "required": [
+    "execution",
+    "submitted_at"
+   ],
+   "title": "CodexTaskResultV1",
+   "type": "object"
+  },
+  "CodexTaskScopeV1": {
+   "additionalProperties": false,
+   "description": "What the user's permission for this task covers.",
+   "properties": {
+    "allowed_version_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Allowed Version Ids",
+     "type": "array"
+    },
+    "extra_payment_allowed": {
+     "const": false,
+     "default": false,
+     "title": "Extra Payment Allowed",
+     "type": "boolean"
+    },
+    "outside_providers_allowed": {
+     "const": false,
+     "default": false,
+     "title": "Outside Providers Allowed",
+     "type": "boolean"
+    },
+    "replaces_current_result": {
+     "default": false,
+     "title": "Replaces Current Result",
+     "type": "boolean"
+    }
+   },
+   "title": "CodexTaskScopeV1",
+   "type": "object"
+  },
+  "CodexTaskSubmissionV1": {
+   "additionalProperties": false,
+   "description": "The ``submission`` form field that accompanies the returned file or text.",
+   "properties": {
+    "claim_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Claim Id",
+     "type": "string"
+    },
+    "contains_version_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "maxItems": 8,
+     "title": "Contains Version Ids",
+     "type": "array"
+    },
+    "execution": {
+     "$ref": "#/$defs/CodexTaskExecutionV1"
+    },
+    "file_sha256": {
+     "anyOf": [
+      {
+       "pattern": "^[a-f0-9]{64}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "File Sha256"
+    },
+    "input_version": {
+     "pattern": "^[a-f0-9]{64}$",
+     "title": "Input Version",
+     "type": "string"
+    },
+    "review_note": {
+     "maxLength": 600,
+     "minLength": 1,
+     "title": "Review Note",
+     "type": "string"
+    },
+    "structured_content": {
+     "anyOf": [
+      {
+       "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+       },
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Structured Content"
+    },
+    "text": {
+     "anyOf": [
+      {
+       "maxLength": 60000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Text"
+    }
+   },
+   "required": [
+    "claim_id",
+    "input_version",
+    "execution",
+    "review_note"
+   ],
+   "title": "CodexTaskSubmissionV1",
+   "type": "object"
+  },
+  "CodexTaskV1": {
+   "additionalProperties": false,
+   "properties": {
+    "attempt_no": {
+     "minimum": 1,
+     "title": "Attempt No",
+     "type": "integer"
+    },
+    "brief": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskBriefV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "claim": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskClaimV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "created_at": {
+     "format": "date-time",
+     "title": "Created At",
+     "type": "string"
+    },
+    "creative_role": {
+     "enum": [
+      "creative_brief",
+      "world_setting",
+      "script",
+      "product",
+      "prop",
+      "character",
+      "scene",
+      "storyboard_sequence",
+      "storyboard_video",
+      "bgm",
+      "general_text",
+      "general_image",
+      "general_video",
+      "general_audio",
+      "editing"
+     ],
+     "title": "Creative Role",
+     "type": "string"
+    },
+    "error": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskErrorV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "execution_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Execution Id",
+     "type": "string"
+    },
+    "finished_at": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Finished At"
+    },
+    "input_version": {
+     "pattern": "^[a-f0-9]{64}$",
+     "title": "Input Version",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "text",
+      "image",
+      "video",
+      "audio"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "node_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Node Id",
+     "type": "string"
+    },
+    "node_type": {
+     "enum": [
+      "text",
+      "script",
+      "image",
+      "video",
+      "audio",
+      "editing"
+     ],
+     "title": "Node Type",
+     "type": "string"
+    },
+    "project_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Project Id",
+     "type": "string"
+    },
+    "result": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskResultV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "revision": {
+     "minimum": 1,
+     "title": "Revision",
+     "type": "integer"
+    },
+    "shot_number": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Shot Number"
+    },
+    "stage": {
+     "anyOf": [
+      {
+       "enum": [
+        "preparing",
+        "designing",
+        "generating",
+        "checking",
+        "submitting"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Stage"
+    },
+    "stage_note": {
+     "anyOf": [
+      {
+       "maxLength": 300,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Stage Note"
+    },
+    "status": {
+     "enum": [
+      "waiting",
+      "claimed",
+      "publishing",
+      "succeeded",
+      "blocked",
+      "failed",
+      "cancelled",
+      "superseded"
+     ],
+     "title": "Status",
+     "type": "string"
+    },
+    "task_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Task Id",
+     "type": "string"
+    },
+    "title": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    },
+    "updated_at": {
+     "format": "date-time",
+     "title": "Updated At",
+     "type": "string"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "task_id",
+    "project_id",
+    "workflow_id",
+    "execution_id",
+    "node_id",
+    "attempt_no",
+    "kind",
+    "node_type",
+    "creative_role",
+    "title",
+    "status",
+    "input_version",
+    "revision",
+    "created_at",
+    "updated_at"
+   ],
+   "title": "CodexTaskV1",
+   "type": "object"
+  },
+  "FilmAssembleRequestV1": {
+   "additionalProperties": false,
+   "properties": {
+    "allow_incomplete": {
+     "default": false,
+     "title": "Allow Incomplete",
+     "type": "boolean"
+    },
+    "editing_node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "minLength": 1,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Editing Node Id"
+    }
+   },
+   "title": "FilmAssembleRequestV1",
+   "type": "object"
+  },
+  "FilmAssembleResultV1": {
+   "additionalProperties": false,
+   "properties": {
+    "changed": {
+     "title": "Changed",
+     "type": "boolean"
+    },
+    "film": {
+     "$ref": "#/$defs/FilmCheckV1"
+    }
+   },
+   "required": [
+    "changed",
+    "film"
+   ],
+   "title": "FilmAssembleResultV1",
+   "type": "object"
+  },
+  "FilmCheckV1": {
+   "additionalProperties": false,
+   "properties": {
+    "editing_node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Editing Node Id"
+    },
+    "export": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FilmExportV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "exporting": {
+     "default": false,
+     "title": "Exporting",
+     "type": "boolean"
+    },
+    "hand_cut": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/FilmHandCutV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "missing_shot_numbers": {
+     "default": [],
+     "items": {
+      "type": "integer"
+     },
+     "title": "Missing Shot Numbers",
+     "type": "array"
+    },
+    "planned_seconds": {
+     "minimum": 0,
+     "title": "Planned Seconds",
+     "type": "number"
+    },
+    "problems": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/FilmProblemV1"
+     },
+     "title": "Problems",
+     "type": "array"
+    },
+    "shots": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/FilmShotV1"
+     },
+     "title": "Shots",
+     "type": "array"
+    },
+    "sound": {
+     "$ref": "#/$defs/FilmSoundV1"
+    },
+    "state": {
+     "enum": [
+      "incomplete",
+      "ready_to_export",
+      "preview",
+      "final"
+     ],
+     "title": "State",
+     "type": "string"
+    },
+    "target_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Target Seconds"
+    },
+    "timeline_seconds": {
+     "minimum": 0,
+     "title": "Timeline Seconds",
+     "type": "number"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "workflow_id",
+    "state",
+    "planned_seconds",
+    "timeline_seconds",
+    "sound"
+   ],
+   "title": "FilmCheckV1",
+   "type": "object"
+  },
+  "FilmExportV1": {
+   "additionalProperties": false,
+   "properties": {
+    "asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Asset Id"
+    },
+    "created_at": {
+     "anyOf": [
+      {
+       "format": "date-time",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Created At"
+    },
+    "export_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Export Id"
+    },
+    "frame_rate": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Frame Rate"
+    },
+    "is_current": {
+     "title": "Is Current",
+     "type": "boolean"
+    },
+    "node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Node Id"
+    },
+    "seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Seconds"
+    },
+    "version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Version Id"
+    }
+   },
+   "required": [
+    "is_current"
+   ],
+   "title": "FilmExportV1",
+   "type": "object"
+  },
+  "FilmHandCutV1": {
+   "additionalProperties": false,
+   "description": "A timeline that a person changed in the page's editor. The server cannot check it.",
+   "properties": {
+    "export_asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Export Asset Id"
+    },
+    "export_is_current": {
+     "default": false,
+     "title": "Export Is Current",
+     "type": "boolean"
+    }
+   },
+   "title": "FilmHandCutV1",
+   "type": "object"
+  },
+  "FilmProblemV1": {
+   "additionalProperties": false,
+   "properties": {
+    "code": {
+     "enum": [
+      "no_shots",
+      "clip_missing",
+      "clip_not_ready",
+      "clip_too_short",
+      "clip_outdated",
+      "clip_not_on_timeline",
+      "clip_length_wrong",
+      "clip_order_wrong",
+      "timeline_gap",
+      "timeline_length_wrong",
+      "music_missing",
+      "voice_missing",
+      "sound_missing",
+      "clip_is_local_composition",
+      "timeline_edited_by_hand",
+      "export_missing",
+      "export_outdated",
+      "export_length_wrong"
+     ],
+     "title": "Code",
+     "type": "string"
+    },
+    "message": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Message",
+     "type": "string"
+    },
+    "severity": {
+     "enum": [
+      "blocking",
+      "notice"
+     ],
+     "title": "Severity",
+     "type": "string"
+    },
+    "shot_number": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Shot Number"
+    }
+   },
+   "required": [
+    "code",
+    "severity",
+    "message"
+   ],
+   "title": "FilmProblemV1",
+   "type": "object"
+  },
+  "FilmShotV1": {
+   "additionalProperties": false,
+   "properties": {
+    "clip_has_audio": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Clip Has Audio"
+    },
+    "clip_method": {
+     "anyOf": [
+      {
+       "enum": [
+        "native_tool",
+        "model_text",
+        "local_composition",
+        "user_file"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Clip Method"
+    },
+    "clip_node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Clip Node Id"
+    },
+    "clip_origin": {
+     "anyOf": [
+      {
+       "enum": [
+        "user_upload",
+        "codex",
+        "provider",
+        "editing_export",
+        "derived",
+        "library",
+        "unknown"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Clip Origin"
+    },
+    "clip_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Clip Seconds"
+    },
+    "clip_state": {
+     "enum": [
+      "missing",
+      "waiting",
+      "working",
+      "ready",
+      "blocked",
+      "failed",
+      "cancelled"
+     ],
+     "title": "Clip State",
+     "type": "string"
+    },
+    "clip_version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Clip Version Id"
+    },
+    "keyframe_node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Keyframe Node Id"
+    },
+    "keyframe_version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Keyframe Version Id"
+    },
+    "number": {
+     "minimum": 1,
+     "title": "Number",
+     "type": "integer"
+    },
+    "planned_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Planned Seconds"
+    },
+    "timeline_seconds": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Timeline Seconds"
+    },
+    "timeline_start_seconds": {
+     "anyOf": [
+      {
+       "minimum": 0,
+       "type": "number"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Timeline Start Seconds"
+    },
+    "title": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    }
+   },
+   "required": [
+    "number",
+    "title",
+    "clip_state"
+   ],
+   "title": "FilmShotV1",
+   "type": "object"
+  },
+  "FilmSoundV1": {
+   "additionalProperties": false,
+   "properties": {
+    "music_node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Music Node Id"
+    },
+    "music_on_timeline": {
+     "default": false,
+     "title": "Music On Timeline",
+     "type": "boolean"
+    },
+    "music_ready": {
+     "default": false,
+     "title": "Music Ready",
+     "type": "boolean"
+    },
+    "shots_with_sound": {
+     "default": [],
+     "items": {
+      "type": "integer"
+     },
+     "title": "Shots With Sound",
+     "type": "array"
+    },
+    "silent": {
+     "title": "Silent",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "silent"
+   ],
+   "title": "FilmSoundV1",
+   "type": "object"
+  },
+  "JsonValue": {},
+  "NodeExecutorRequestV1": {
+   "additionalProperties": false,
+   "properties": {
+    "confirm_provider_billing": {
+     "default": false,
+     "title": "Confirm Provider Billing",
+     "type": "boolean"
+    },
+    "executor": {
+     "enum": [
+      "inherit",
+      "provider",
+      "codex"
+     ],
+     "title": "Executor",
+     "type": "string"
+    }
+   },
+   "required": [
+    "executor"
+   ],
+   "title": "NodeExecutorRequestV1",
+   "type": "object"
+  },
+  "NodeExecutorV1": {
+   "additionalProperties": false,
+   "properties": {
+    "choice": {
+     "enum": [
+      "inherit",
+      "provider",
+      "codex"
+     ],
+     "title": "Choice",
+     "type": "string"
+    },
+    "executor": {
+     "enum": [
+      "provider",
+      "codex"
+     ],
+     "title": "Executor",
+     "type": "string"
+    },
+    "node_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Node Id",
+     "type": "string"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "workflow_id",
+    "node_id",
+    "choice",
+    "executor"
+   ],
+   "title": "NodeExecutorV1",
+   "type": "object"
+  },
+  "NodeVersionInputV1": {
+   "additionalProperties": false,
+   "properties": {
+    "asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Asset Id"
+    },
+    "title": {
+     "maxLength": 400,
+     "minLength": 1,
+     "title": "Title",
+     "type": "string"
+    },
+    "version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Version Id"
+    }
+   },
+   "required": [
+    "title"
+   ],
+   "title": "NodeVersionInputV1",
+   "type": "object"
+  },
+  "NodeVersionListV1": {
+   "additionalProperties": false,
+   "properties": {
+    "node_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Node Id",
+     "type": "string"
+    },
+    "versions": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/NodeVersionV1"
+     },
+     "title": "Versions",
+     "type": "array"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "workflow_id",
+    "node_id"
+   ],
+   "title": "NodeVersionListV1",
+   "type": "object"
+  },
+  "NodeVersionRestoreRequestV1": {
+   "additionalProperties": false,
+   "properties": {
+    "expected_current_version_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Expected Current Version Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "expected_current_version_id"
+   ],
+   "title": "NodeVersionRestoreRequestV1",
+   "type": "object"
+  },
+  "NodeVersionRestoreResultV1": {
+   "additionalProperties": false,
+   "properties": {
+    "changed": {
+     "title": "Changed",
+     "type": "boolean"
+    },
+    "versions": {
+     "$ref": "#/$defs/NodeVersionListV1"
+    }
+   },
+   "required": [
+    "changed",
+    "versions"
+   ],
+   "title": "NodeVersionRestoreResultV1",
+   "type": "object"
+  },
+  "NodeVersionV1": {
+   "additionalProperties": false,
+   "properties": {
+    "asset_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Asset Id"
+    },
+    "contains_version_ids": {
+     "default": [],
+     "items": {
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "title": "Contains Version Ids",
+     "type": "array"
+    },
+    "content_url": {
+     "anyOf": [
+      {
+       "maxLength": 600,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Content Url"
+    },
+    "created_at": {
+     "format": "date-time",
+     "title": "Created At",
+     "type": "string"
+    },
+    "execution": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexTaskExecutionV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "inputs": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/NodeVersionInputV1"
+     },
+     "title": "Inputs",
+     "type": "array"
+    },
+    "is_current": {
+     "title": "Is Current",
+     "type": "boolean"
+    },
+    "kind": {
+     "enum": [
+      "text",
+      "image",
+      "video",
+      "audio"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "media": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexMediaFactsV1"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "model_id": {
+     "anyOf": [
+      {
+       "maxLength": 320,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Model Id"
+    },
+    "origin": {
+     "enum": [
+      "user_upload",
+      "codex",
+      "provider",
+      "editing_export",
+      "derived",
+      "library",
+      "unknown"
+     ],
+     "title": "Origin",
+     "type": "string"
+    },
+    "preview_url": {
+     "anyOf": [
+      {
+       "maxLength": 600,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Preview Url"
+    },
+    "prompt": {
+     "anyOf": [
+      {
+       "maxLength": 120000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Prompt"
+    },
+    "provider": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Provider"
+    },
+    "restored_from_version_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Restored From Version Id"
+    },
+    "review_note": {
+     "anyOf": [
+      {
+       "maxLength": 600,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Review Note"
+    },
+    "task_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Task Id"
+    },
+    "text": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Text"
+    },
+    "version_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Version Id",
+     "type": "string"
+    },
+    "version_no": {
+     "minimum": 1,
+     "title": "Version No",
+     "type": "integer"
+    }
+   },
+   "required": [
+    "version_id",
+    "version_no",
+    "kind",
+    "is_current",
+    "origin",
+    "created_at"
+   ],
+   "title": "NodeVersionV1",
+   "type": "object"
+  },
+  "OutsideCallListV1": {
+   "additionalProperties": false,
+   "properties": {
+    "calls": {
+     "default": [],
+     "items": {
+      "$ref": "#/$defs/OutsideCallV1"
+     },
+     "title": "Calls",
+     "type": "array"
+    },
+    "refused_count": {
+     "minimum": 0,
+     "title": "Refused Count",
+     "type": "integer"
+    },
+    "sent_count": {
+     "minimum": 0,
+     "title": "Sent Count",
+     "type": "integer"
+    },
+    "sent_under_codex_count": {
+     "minimum": 0,
+     "title": "Sent Under Codex Count",
+     "type": "integer"
+    },
+    "workflow_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Workflow Id",
+     "type": "string"
+    }
+   },
+   "required": [
+    "workflow_id",
+    "sent_count",
+    "refused_count",
+    "sent_under_codex_count"
+   ],
+   "title": "OutsideCallListV1",
+   "type": "object"
+  },
+  "OutsideCallV1": {
+   "additionalProperties": false,
+   "properties": {
+    "call_id": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Call Id",
+     "type": "string"
+    },
+    "created_at": {
+     "format": "date-time",
+     "title": "Created At",
+     "type": "string"
+    },
+    "decision": {
+     "enum": [
+      "sent",
+      "refused"
+     ],
+     "title": "Decision",
+     "type": "string"
+    },
+    "executor": {
+     "enum": [
+      "provider",
+      "codex"
+     ],
+     "title": "Executor",
+     "type": "string"
+    },
+    "kind": {
+     "enum": [
+      "text",
+      "image",
+      "video",
+      "audio",
+      "analysis"
+     ],
+     "title": "Kind",
+     "type": "string"
+    },
+    "model_id": {
+     "anyOf": [
+      {
+       "maxLength": 320,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Model Id"
+    },
+    "node_id": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Node Id"
+    },
+    "operation": {
+     "maxLength": 160,
+     "minLength": 1,
+     "title": "Operation",
+     "type": "string"
+    },
+    "provider": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Provider"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "maxLength": 400,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Reason"
+    }
+   },
+   "required": [
+    "call_id",
+    "kind",
+    "operation",
+    "decision",
+    "executor",
+    "created_at"
+   ],
+   "title": "OutsideCallV1",
+   "type": "object"
+  }
+ }
+}

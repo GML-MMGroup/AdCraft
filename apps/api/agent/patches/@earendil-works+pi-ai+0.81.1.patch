@@ -1,8 +1,45 @@
+diff --git a/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.d.ts b/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.d.ts
+index c2d65ec..fdd0380 100644
+--- a/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.d.ts
++++ b/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.d.ts
+@@ -13,6 +13,7 @@ type ResolvedOpenAICompletionsCompat = Omit<Required<OpenAICompletionsCompat>, "
+     cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
+     deferredToolsMode?: OpenAICompletionsCompat["deferredToolsMode"];
+ };
++export declare function withClient(client: import("openai").default): { stream: typeof stream; streamSimple: typeof streamSimple };
+ export declare const stream: StreamFunction<"openai-completions", OpenAICompletionsOptions>;
+ export declare const streamSimple: StreamFunction<"openai-completions", SimpleStreamOptions>;
+ export declare function convertMessages(model: Model<"openai-completions">, context: Context, compat: ResolvedOpenAICompletionsCompat): ChatCompletionMessageParam[];
 diff --git a/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js b/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js
-index a7718b4..d8256ee 100644
+index a7718b4..b13d6ab 100644
 --- a/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js
 +++ b/node_modules/@earendil-works/pi-ai/dist/api/openai-completions.js
-@@ -221,7 +221,7 @@ export const stream = (model, context, options) => {
+@@ -97,7 +97,14 @@ function resolveCacheRetention(cacheRetention, env) {
+     }
+     return "short";
+ }
+-export const stream = (model, context, options) => {
++export const withClient = (client) => {
++    if (!client) throw new Error("A model client is required.");
++    return {
++        stream: (model, context, options) => stream(model, context, options, client),
++        streamSimple: (model, context, options) => streamSimple(model, context, options, client),
++    };
++};
++export const stream = (model, context, options, injectedClient) => {
+     const stream = new AssistantMessageEventStream();
+     (async () => {
+         const output = {
+@@ -122,7 +129,7 @@ export const stream = (model, context, options) => {
+             const compat = getCompat(model);
+             const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
+             const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
+-            const client = createClient(model, context, apiKey, options?.headers, cacheSessionId, compat);
++            const client = injectedClient ?? createClient(model, context, apiKey, options?.headers, cacheSessionId, compat);
+             let params = buildParams(model, context, options, compat, cacheRetention);
+             const nextParams = await options?.onPayload?.(params, model);
+             if (nextParams !== undefined) {
+@@ -221,7 +228,7 @@ export const stream = (model, context, options) => {
                      block = {
                          type: "toolCall",
                          id: toolCall.id || "",
@@ -11,7 +48,7 @@ index a7718b4..d8256ee 100644
                          arguments: {},
                          partialArgs: "",
                          streamIndex,
-@@ -327,8 +327,8 @@ export const stream = (model, context, options) => {
+@@ -327,8 +334,8 @@ export const stream = (model, context, options) => {
                                  block.id = toolCall.id;
                                  toolCallBlocksById.set(toolCall.id, block);
                              }
@@ -22,3 +59,21 @@ index a7718b4..d8256ee 100644
                              }
                              let delta = "";
                              if (toolCall.function?.arguments) {
+@@ -402,7 +409,7 @@ export const stream = (model, context, options) => {
+     })();
+     return stream;
+ };
+-export const streamSimple = (model, context, options) => {
++export const streamSimple = (model, context, options, injectedClient) => {
+     getClientApiKey(model.provider, options?.apiKey, options?.headers);
+     const base = buildBaseOptions(model, context, options, options?.apiKey);
+     const clampedReasoning = options?.reasoning ? clampThinkingLevel(model, options.reasoning) : undefined;
+@@ -412,7 +419,7 @@ export const streamSimple = (model, context, options) => {
+         ...base,
+         reasoningEffort,
+         toolChoice,
+-    });
++    }, injectedClient);
+ };
+ function createClient(model, context, apiKey, optionsHeaders, sessionId, compat = getCompat(model)) {
+     const headers = { ...model.headers };

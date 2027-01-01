@@ -84,7 +84,7 @@ class ChatTurnRetryService:
             return AgentCanvasMaterializationRepository(
                 self._conversations.database,
                 self._conversations.events,
-            ).retry_storyboard_turn(workflow_id, turn_id, request, idempotency_key=idempotency_key)
+            ).retry_publication_turn(workflow_id, turn_id, request, idempotency_key=idempotency_key)
         replay = self._conversations.get_turn_by_idempotency_key(idempotency_key)
         if replay is not None:
             source = self._conversations.get_turn(turn_id)

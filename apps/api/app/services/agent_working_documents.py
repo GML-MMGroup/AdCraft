@@ -411,6 +411,8 @@ class AgentWorkingDocumentService:
     ) -> AgentWorkingDocumentV2:
         """Apply a validated document mutation without taking ownership of the transaction."""
 
+        if isinstance(next_content, StoryboardProductionPlanContentV3):
+            self._validate_v3_storyboard_content(workflow_id, next_content, connection=connection)
         request_digest = self._documents.digest_mutation(
             document_id=document_id,
             expected_revision=expected_revision,
@@ -924,9 +926,11 @@ class AgentWorkingDocumentService:
         self,
         workflow_id: str,
         content: StoryboardProductionPlanContentV3,
+        *,
+        connection: Connection | None = None,
     ) -> None:
         for record in content.planned_nodes:
-            node = self._workflows.get_node(workflow_id, record.node_id)
+            node = self._workflows.get_node(workflow_id, record.node_id, connection=connection)
             if node.revision < record.node_revision:
                 raise _error(
                     "agent_storyboard_plan_invalid",

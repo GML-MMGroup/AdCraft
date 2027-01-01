@@ -1043,6 +1043,8 @@ describe("Agent Canvas normalizers", () => {
       capability_display_name: "World Setting Designer",
       options: [{
         option_id: "option_59d7f6dce6bb15c9ba2b8ff9e49ef022",
+        creative_method_id: "absence-reveal",
+        creative_method_version: "1.0.0",
         title: "Warm family routine",
         public_summary: "A bright modern home shaped by calm morning and evening routines.",
       }, {
@@ -1070,7 +1072,22 @@ describe("Agent Canvas normalizers", () => {
     });
 
     expect(proposal.options).toHaveLength(3);
+    expect(proposal.options[0]).toMatchObject({
+      creative_method_id: "absence-reveal",
+      creative_method_version: "1.0.0",
+    });
     expect(proposal.options.every((option) => option.key_decisions.length === 0)).toBe(true);
+
+    const revised = {
+      ...proposal, proposal_revision: 2, source_proposal_id: proposal.proposal_id, proposal_id: "proposal-new",
+      options: [...proposal.options, ...proposal.options.map(option => ({
+        ...option, option_id: `new-${option.option_id}`, title: `New ${option.title}`,
+      }))],
+    };
+    expect(normalizeConceptProposalV2(revised).options).toHaveLength(6);
+    expect(() => normalizeConceptProposalV2({
+      ...revised, options: [...revised.options, { ...revised.options[0], option_id: "seventh" }],
+    })).toThrow(/options/);
   });
 
   it("accepts retry lineage and safe operation recovery state for chat turns", () => {
@@ -1439,7 +1456,7 @@ describe("Agent Canvas normalizers", () => {
     expect(session.awaiting?.kind).toBe("concept_selection");
   });
 
-  it("allows expanded option counts only for Brand hypothesis and Treatment cards", () => {
+  it("accepts revised production choices on the timeline and keeps separate Brand limits", () => {
     const options = (count: number) => Array.from({ length: count }, (_, index) => ({
       option_id: `option-${index + 1}`,
       title: `Option ${index + 1}`,
@@ -1479,6 +1496,16 @@ describe("Agent Canvas normalizers", () => {
       },
     });
 
+    for (const count of [3, 4, 5, 6]) {
+      const session = payload("scene_design", count);
+      const timeline = normalizeAgentCanvasChatTimelineV2({
+        workflow_id: session.workflow_id, conversation_id: "conversation-1", guidance_session: session,
+        items: [], continuations: [], current_session_actions: [], next_cursor: 0,
+      });
+      expect(timeline.guidanceSession?.interaction?.content).toMatchObject({ options: options(count) });
+    }
+    expect(() => normalizeGuidedSessionStateV2(payload("scene_design", 2))).toThrow(/concept options/);
+    expect(() => normalizeGuidedSessionStateV2(payload("scene_design", 7))).toThrow(/concept options/);
     expect(normalizeGuidedSessionStateV2(payload("brand_hypothesis", 12)).interaction?.content).toMatchObject({
       content_kind: "concept_choice",
       options: expect.arrayContaining([expect.objectContaining({ option_id: "option-12" })]),

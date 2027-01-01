@@ -18,6 +18,13 @@ import {
 import "./AgentCanvasConnectedNodeMenu.css";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 
+const INPUT_ROLE_LABELS = {
+  text_context: "text context",
+  image_reference: "image reference",
+  video_reference: "video reference",
+  audio_reference: "audio reference",
+} as const satisfies Record<CanvasBindingInputRoleV2, string>;
+
 interface AgentCanvasConnectedNodeMenuProps {
   anchorNode: CanvasNodeV2;
   direction: "upstream" | "downstream";
@@ -79,7 +86,7 @@ export function AgentCanvasConnectedNodeMenu({
         className="agent-canvas-connected-menu"
         role="menu"
         tabIndex={-1}
-        aria-label={t("Add {direction} node", { direction })}
+        aria-label={t("Add {direction} node", { direction: t(direction) })}
         style={{
           left: point.x,
           top: point.y,
@@ -91,22 +98,23 @@ export function AgentCanvasConnectedNodeMenu({
           const rule = connectionRuleForPair(policy, sourceType, targetType);
           if (!rule) return null;
           const selectedRole = selectedRoles[nodeType] ?? rule.default_role;
+          const type = t(AGENT_CANVAS_NODE_LABELS[nodeType]);
           return (
             <div className="agent-canvas-connected-menu__option" key={nodeType}>
               <button
                 type="button"
                 role="menuitem"
-                aria-label={t("Create connected {type} node", { type: AGENT_CANVAS_NODE_LABELS[nodeType] })}
+                aria-label={t("Create connected {type} node", { type })}
                 onClick={() => onSelect(nodeType, selectedRole)}
               >
                 <AgentCanvasNodeIcon nodeType={nodeType} />
                 <span>
-                  <strong>{AGENT_CANVAS_NODE_LABELS[nodeType]}</strong>
+                  <strong>{type}</strong>
                 </span>
               </button>
               {rule.roles.length > 1 ? (
                 <select
-                  aria-label={`Input role for ${AGENT_CANVAS_NODE_LABELS[nodeType]}`}
+                  aria-label={t("Input role for {type}", { type })}
                   value={selectedRole}
                   onChange={(event) => setSelectedRoles((current) => ({
                     ...current,
@@ -114,14 +122,14 @@ export function AgentCanvasConnectedNodeMenu({
                   }))}
                 >
                   {rule.roles.map((role) => (
-                    <option value={role} key={role}>{role.replaceAll("_", " ")}</option>
+                    <option value={role} key={role}>{t(INPUT_ROLE_LABELS[role])}</option>
                   ))}
                 </select>
               ) : null}
             </div>
           );
         }) : (
-          <p>{t("No compatible {direction} node types.", { direction })}</p>
+          <p>{t("No compatible {direction} node types.", { direction: t(direction) })}</p>
         )}
       </div>
     </>

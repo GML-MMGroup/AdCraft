@@ -21,6 +21,7 @@ from app.schemas.remake_script import (
     RemakeShotList,
 )
 from app.services.agent_canvas_assets import AgentCanvasAssetService
+from app.services.agent_request_admission import post_remake
 from app.services.agent_trace import V2AgentTraceWriter, utc_now
 from app.services.provider_credentials import ProviderCredentialRegistry
 
@@ -148,7 +149,11 @@ def _read_clip(path: Path, settings: Settings, segment: str) -> tuple[float, flo
 
 
 def _analyze(
-    path: Path, settings: Settings, request: RemakeScriptRequest, images: list[dict[str, str]]
+    path: Path,
+    settings: Settings,
+    request: RemakeScriptRequest,
+    images: list[dict[str, str]],
+    workflow_id: str,
 ) -> RemakeScriptResult:
     origin = urlsplit(settings.llm_base_url or "")
     provider = ProviderCredentialRegistry().get("volcengine_ark")
@@ -164,10 +169,13 @@ def _analyze(
         )
     start, duration, aspect, video = _read_clip(path, settings, request.segment)
     try:
-        response = httpx.post(
-            settings.agent_runtime_base_url.rstrip("/") + "/internal/v1/remake-script",
-            headers={"Authorization": "Bearer " + settings.agent_runtime_internal_token},
-            json={
+        response = post_remake(
+            settings,
+            "remake_script",
+            workflow_id,
+            provider="volcengine_ark",
+            model_id=MODEL,
+            payload={
                 "baseUrl": settings.llm_base_url,
                 "model": MODEL,
                 "apiKey": settings.llm_api_key,
@@ -177,10 +185,7 @@ def _analyze(
                 "images": images,
                 "locale": request.locale,
             },
-            timeout=120,
-            trust_env=False,
         )
-        response.raise_for_status()
         content = format_shots(RemakeShotList.model_validate_json(response.content).shots, duration)
     except (httpx.HTTPError, ValueError) as exc:
         raise _error(
@@ -239,6 +244,7 @@ def analyze_workflow_clip(
             return RemakeScriptResult.model_validate_json(result_path.read_bytes())
         started = utc_now()
         result = None
+        error_code = "remake_script_failed"
         try:
             images = []
             for ref in request.images:
@@ -254,14 +260,18 @@ def analyze_workflow_clip(
                         + base64.b64encode(preview.body).decode("ascii"),
                     }
                 )
-            result = _analyze(path, settings, request, images)
+            result = _analyze(path, settings, request, images, workflow_id)
             temporary = result_path.with_suffix(".tmp")
             temporary.write_text(result.model_dump_json(), encoding="utf-8")
             temporary.replace(result_path)
             return result
+        except V2PersistenceError as exc:
+            error_code = exc.code
+            raise
         finally:
             finished = utc_now()
             trace.append(
+                operation="remake_script",
                 agent="video_agent",
                 model=MODEL,
                 prompt=request.direction,
@@ -269,7 +279,7 @@ def analyze_workflow_clip(
                 finished_at=finished,
                 duration_ms=round((finished - started).total_seconds() * 1000),
                 output=result.model_dump() if result else None,
-                error=None if result else "remake_script_failed",
+                error=None if result else error_code,
                 metadata={
                     "trace_role": "skill",
                     "core_agent": "video_agent",

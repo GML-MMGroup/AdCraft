@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -15,6 +16,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.persistence.agent_canvas_storyboard_journey_recovery import (
     recover_failed_materialization_stage_in_transaction,
 )
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -402,6 +404,7 @@ class AgentCanvasContinuationOutboxRepository:
                         connection.execute(
                             select(AgentCanvasContinuationOutboxRow)
                             .where(
+                                provider_workflow(AgentCanvasContinuationOutboxRow.workflow_id),
                                 or_(
                                     and_(
                                         AgentCanvasContinuationOutboxRow.status.in_(
@@ -415,7 +418,7 @@ class AgentCanvasContinuationOutboxRepository:
                                         AgentCanvasContinuationOutboxRow.lease_expires_at
                                         <= now_value,
                                     ),
-                                )
+                                ),
                             )
                             .order_by(
                                 AgentCanvasContinuationOutboxRow.next_attempt_at.asc(),
@@ -580,6 +583,22 @@ class AgentCanvasContinuationOutboxRepository:
             error_message=error_message,
         )
 
+    def pause_for_executor(
+        self,
+        continuation_id: str,
+        *,
+        worker_id: str,
+        lease_generation: int,
+        now: datetime,
+    ) -> ContinuationDeliveryV2:
+        return self._finish_owned(
+            continuation_id,
+            worker_id=worker_id,
+            lease_generation=lease_generation,
+            status="queued",
+            now=now,
+        )
+
     def defer_for_runtime(
         self,
         continuation_id: str,
@@ -713,13 +732,18 @@ class AgentCanvasContinuationOutboxRepository:
         expected_lease_generation: int,
         expected_error_code: str,
         now: datetime,
+        connection: Connection | None = None,
     ) -> ContinuationDeliveryV2:
         """Requeue one inspected failure without replacing its publication identity."""
 
         timestamp = _utc(now)
+        owns_transaction = connection is None
         try:
-            with self._database.engine.connect() as connection:
-                connection.exec_driver_sql("BEGIN IMMEDIATE")
+            with (
+                self._database.engine.connect() if owns_transaction else nullcontext(connection)
+            ) as connection:
+                if owns_transaction:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
                 try:
                     row = _select_one(connection, continuation_id)
                     if (
@@ -787,10 +811,12 @@ class AgentCanvasContinuationOutboxRepository:
                         ),
                         created_at=timestamp,
                     )
-                    connection.commit()
+                    if owns_transaction:
+                        connection.commit()
                     return _delivery(updated)
                 except BaseException:
-                    connection.rollback()
+                    if owns_transaction:
+                        connection.rollback()
                     raise
         except V2PersistenceError:
             raise
@@ -824,12 +850,15 @@ class AgentCanvasContinuationOutboxRepository:
         *,
         reason: str,
         now: datetime,
+        connection: Connection | None = None,
     ) -> ContinuationDeliveryV2:
-        """Terminally supersede one queued delivery without dispatching it."""
+        """Retire a nonterminal delivery, optionally together with its replacement."""
 
         timestamp = _utc(now)
         try:
-            with self._database.engine.begin() as connection:
+            with (
+                nullcontext(connection) if connection is not None else self._database.engine.begin()
+            ) as connection:
                 row = _select_one(connection, continuation_id)
                 if row is None:
                     raise _error(
@@ -856,6 +885,8 @@ class AgentCanvasContinuationOutboxRepository:
                     update(AgentCanvasContinuationOutboxRow)
                     .where(
                         AgentCanvasContinuationOutboxRow.continuation_id == continuation_id,
+                        AgentCanvasContinuationOutboxRow.lease_generation
+                        == row["lease_generation"],
                         AgentCanvasContinuationOutboxRow.status.in_(
                             ("queued", "leased", "retry_wait")
                         ),
@@ -958,6 +989,9 @@ class AgentCanvasContinuationOutboxRepository:
                 if result.rowcount != 1:
                     raise _stale_lease_error()
                 updated = {**row, **values}
+                if status == "queued":
+                    # A paused lease is neither a failed attempt nor a scheduled retry.
+                    return _delivery(updated)
                 event_type = {
                     "completed": "continuation_completed",
                     "retry_wait": "continuation_retry_scheduled",

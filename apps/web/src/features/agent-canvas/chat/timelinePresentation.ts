@@ -2,8 +2,12 @@ import type {
   ChatTimelineItemV2,
   ChatTimelinePresentationViewItemV2,
 } from "../../../types-v2.ts";
+import { translateUi } from "../../../i18n/uiMessages.ts";
+import { promptInterruptionMessage } from "./planningNoise.ts";
 
 type PresentationMessageKey =
+  | "action.reference_skipped"
+  | "action.reference_applied"
   | "concept_proposal.review"
   | "planning_progress.next_action"
   | "storyboard.authoring_progress"
@@ -22,6 +26,8 @@ type PresentationTemplate = (
 ) => string | null;
 
 const EN_MESSAGES: Record<PresentationMessageKey, PresentationTemplate> = {
+  "action.reference_skipped": () => "You skipped the reference. Authoring has resumed.",
+  "action.reference_applied": () => "The selected reference is applied and authoring has resumed.",
   "concept_proposal.review": (args) => {
     const count = positiveIntegerArgument(args, "option_count");
     return count === null ? null : `Review ${count} option${count === 1 ? "" : "s"}.`;
@@ -43,6 +49,8 @@ const EN_MESSAGES: Record<PresentationMessageKey, PresentationTemplate> = {
 };
 
 const ZH_MESSAGES: Record<PresentationMessageKey, PresentationTemplate> = {
+  "action.reference_skipped": () => "你已跳过参考素材，创作已继续。",
+  "action.reference_applied": () => "已应用所选参考素材，创作已继续。",
   "concept_proposal.review": (args) => {
     const count = positiveIntegerArgument(args, "option_count");
     return count === null ? null : `请查看 ${count} 个方案。`;
@@ -131,6 +139,8 @@ function promptFailureMessage(
   const title = args.node_title;
   if (typeof title !== "string" || !title.trim()) return null;
   const code = typeof args.error_code === "string" ? args.error_code : "";
+  const interrupted = promptInterruptionMessage(title.trim(), code, key => translateUi(locale, key));
+  if (interrupted) return interrupted;
   const reason = PROMPT_FAILURE_REASONS[code]?.[locale] ?? code;
   if (locale === "zh") {
     return `「${title.trim()}」的提示词生成失败${reason ? `（${reason}）` : ""}。回复「继续」即可重试。`;

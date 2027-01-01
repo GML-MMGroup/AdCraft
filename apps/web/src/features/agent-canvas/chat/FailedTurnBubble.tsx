@@ -10,7 +10,7 @@ export function FailedTurnBubble({
 }: {
   turn: AgentCanvasChatTurnV2;
   retrying: boolean;
-  onRetry: () => void;
+  onRetry?: () => void;
 }) {
   const t = useTranslation();
   const mediaMessage = turnMediaReferenceMessage(turn);
@@ -27,7 +27,7 @@ export function FailedTurnBubble({
     >
       <strong>{t("Agent response failed")}</strong>
       <p>{detail}</p>
-      {canRetry ? (
+      {canRetry && onRetry ? (
         <button
           type="button"
           aria-label="Retry failed Agent response"

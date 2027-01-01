@@ -1,0 +1,6 @@
+{
+  "workflow_id": "adwf_v2_example",
+  "node_id": "node_clip_3",
+  "choice": "provider",
+  "executor": "provider"
+}

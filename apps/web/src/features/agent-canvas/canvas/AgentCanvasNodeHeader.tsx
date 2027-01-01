@@ -11,6 +11,7 @@ interface AgentCanvasNodeHeaderProps {
   status: CanvasNodeStatusV2;
   dimensions?: { width: number; height: number } | null;
   activityLabel?: string;
+  taskTitle?: string;
 }
 
 export function AgentCanvasNodeHeader({
@@ -18,9 +19,10 @@ export function AgentCanvasNodeHeader({
   status,
   dimensions,
   activityLabel,
+  taskTitle,
 }: AgentCanvasNodeHeaderProps) {
   const t = useTranslation();
-  const name = canvasNodeDisplayName(node, t);
+  const name = taskTitle || canvasNodeDisplayName(node, t);
   const showDimensions = node.node_type === "image" || node.node_type === "video";
 
   return (
@@ -28,7 +30,7 @@ export function AgentCanvasNodeHeader({
       <span
         className="agent-canvas-node__header-icon"
         role="img"
-        aria-label={`${name} node type`}
+        aria-label={t("{name} node type", { name })}
       >
         <AgentCanvasNodeIcon nodeType={node.node_type} />
       </span>

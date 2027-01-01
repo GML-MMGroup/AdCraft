@@ -316,6 +316,24 @@ it("keeps file-picker cancellation inside the input and restores the project dra
   expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
 });
 
+it("keeps the remake draft when admission is refused after a project change", async () => {
+  const onSubmissionChange = vi.fn();
+  const createNode = vi.fn().mockResolvedValue({ node_id: "v", node_type: "video", status: "draft" });
+  const view = render(<VideoRemakeDialog
+    workflow={{ workflow_id: "wf", project_id: "pf", workflow_schema_version: 2, canvas_model: "agent_canvas_v1",
+      revision: 1, layout_revision: 1, nodes: [], bindings: [], assets: [] }}
+    actions={{ createNode, patchNode: vi.fn(), createBinding: vi.fn() }}
+    origin={() => ({ x: 0, y: 0 })} onClose={vi.fn()} onDraftReady={vi.fn()}
+    onGenerate={vi.fn().mockResolvedValue("refused")} onSubmissionChange={onSubmissionChange} />);
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep the cut" } });
+  fireEvent.click(screen.getByRole("button", { name: "Generate video" }));
+  await waitFor(() => expect(onSubmissionChange).toHaveBeenCalledTimes(2));
+  view.unmount();
+  openRemake();
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("Keep the cut");
+  expect(onSubmissionChange).toHaveBeenLastCalledWith("refused");
+});
+
 it("closes immediately, continues creating the video, and restores the same draft if submission fails", async () => {
   const node = { node_id: "target", node_type: "video", status: "draft" } as CanvasNodeV2;
   let finishCreating!: (value: CanvasNodeV2) => void;

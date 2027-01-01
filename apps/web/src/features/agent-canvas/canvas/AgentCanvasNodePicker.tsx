@@ -25,11 +25,11 @@ export function AgentCanvasNodePicker({
           type="button"
           role="menuitem"
           key={type}
-          aria-label={t("Add {type} node", { type: AGENT_CANVAS_NODE_LABELS[type] })}
+          aria-label={t("Add {type} node", { type: t(AGENT_CANVAS_NODE_LABELS[type]) })}
           onClick={() => onSelect(type)}
         >
           <AgentCanvasNodeIcon nodeType={type} />
-          <span>{t(AGENT_CANVAS_NODE_LABELS[type] as "Text" | "Script" | "Image" | "Video" | "Audio" | "Editing")}</span>
+          <span>{t(AGENT_CANVAS_NODE_LABELS[type])}</span>
         </button>
       ))}
     </div>

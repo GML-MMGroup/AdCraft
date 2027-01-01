@@ -193,6 +193,23 @@ describe("expert activity timeline presentation", () => {
 });
 
 describe("timeline presentation reconciliation", () => {
+  it.each([
+    ["en-US", "codex_executor_active", /paused.*Codex.*Open this node/],
+    ["en-US", "provider_billing_confirmation_required", /paused.*provider charges.*Open this node/],
+    ["zh-CN", "codex_executor_active", /Codex.*打开.*节点/],
+    ["zh-CN", "provider_billing_confirmation_required", /供应商费用.*打开.*节点/],
+  ] as const)("points to the node when prompt preparation is interrupted in %s by %s", (locale, code, reason) => {
+    const item = localizeTimelinePresentationItem({
+      ...mediaReviewPresentation(locale, []),
+      message_key: "prompt_preparation.failed",
+      message_args: { node_title: "Shot 2", error_code: code },
+    });
+    if (item.item_type !== "message") throw new Error("Expected a prompt message");
+    expect(item.text).toContain("Shot 2");
+    expect(item.text).toMatch(reason);
+    expect(item.text).not.toMatch(/Reply|回复|codex_executor_active|provider_billing_confirmation_required/);
+  });
+
   it("tells the user to reply continue after a prompt preparation failure", () => {
     const failure = (locale: string, errorCode: string) => localizeTimelinePresentationItem({
       ...mediaReviewPresentation(locale, []),
@@ -207,6 +224,22 @@ describe("timeline presentation reconciliation", () => {
     expect(failure("en", "agent_unknown")).toMatchObject({
       text: 'Storyboard Grid 2: prompt preparation failed (agent_unknown). Reply "continue" to retry.',
     });
+  });
+
+  it.each([
+    ["action.reference_skipped", "en-US", "You skipped the reference. Authoring has resumed."],
+    ["action.reference_skipped", "zh-CN", "你已跳过参考素材，创作已继续。"],
+    ["action.reference_applied", "en-US", "The selected reference is applied and authoring has resumed."],
+    ["action.reference_applied", "zh-CN", "已应用所选参考素材，创作已继续。"],
+  ])("localizes %s in %s", (message_key, response_locale, text) => {
+    const item = localizeTimelinePresentationItem({
+      ...acknowledgementPresentation({
+        sequence: 20, sourceEntryIds: ["entry"], messageId: "reference", text: "Backend fallback",
+      }),
+      message_key,
+      response_locale,
+    });
+    expect(item).toMatchObject({ item_type: "message", text });
   });
 
   it("uses the later sequence when the same key has the same revision", () => {

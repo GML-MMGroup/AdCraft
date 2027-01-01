@@ -162,6 +162,8 @@ class WorkflowModelCallStore:
             except FileExistsError:
                 if path.is_symlink() or path.read_text(encoding="utf-8") != content:
                     raise WorkflowModelCallError("agent_model_call_conflict", 409) from None
+            if not hasattr(os, "O_DIRECTORY"):
+                return
             directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(directory_fd)

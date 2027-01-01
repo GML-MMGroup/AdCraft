@@ -18,10 +18,14 @@ from app.persistence.agent_canvas_storyboard_journey_recovery import (
     recovery_conflict,
     release_suppressed_reservation_in_transaction,
 )
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.agent_canvas_auto_run_repository import (
     AgentCanvasAutomaticRunRepository,
+)
+from app.persistence.agent_canvas_capability_supersession_repository import (
+    AgentCanvasCapabilitySupersessionRepository,
 )
 from app.persistence.agent_canvas_continuation_repository import (
     AgentCanvasContinuationOutboxRepository,
@@ -48,10 +52,15 @@ from app.persistence.agent_canvas_guided_interaction_repository import (
     current_guided_interaction_row,
     project_guided_interaction,
 )
+from app.persistence.agent_canvas_guided_interaction_rebase import (
+    rebase_open_guided_interactions_in_transaction,
+)
 from app.persistence.models import (
     AgentCanvasActionReceiptRow,
     AgentCanvasChatEntryRow,
     AgentCanvasChatTurnRow,
+    AgentCanvasCommandPlanRow,
+    AgentCanvasGuidedInteractionSubmissionRow,
     AgentCanvasContinuationOutboxRow,
     AgentCanvasCreativeMemoryRow,
     AgentCanvasConceptOptionRow,
@@ -71,6 +80,7 @@ from app.persistence.models import (
     AgentCanvasBindingRow,
     AgentCanvasSkillRunRow,
     AgentCanvasWorkflowRow,
+    AgentRunRow,
     WorkflowEventRow,
 )
 from app.schemas.agent_canvas_requirements import CharacterOccurrenceV1
@@ -124,11 +134,13 @@ from app.schemas.agent_canvas_guidance import (
     ContinuationTurnRetrySnapshotV1,
     GuidanceAdvanceAuthorityPlanV1,
     GuidanceAdvanceCommitReceiptV1,
+    GuidedActionExecutionLeafV1,
 )
 from app.schemas.agent_canvas_guided_checkpoint import GuidedCheckpointOriginV1
 from app.schemas.agent_canvas_guided_interactions import (
     GuidanceAwaitingV2,
     GuidedChoiceOptionV1,
+    GuidedConceptChoiceV2,
     GuidedInteractionV1,
     GuidedQuestionnaireV1,
     GuidedQuestionV1,
@@ -488,6 +500,277 @@ class AgentCanvasConversationRepository:
                 "Conversation storage failed.",
             ) from error
 
+    def targeted_draft_receipt(self, workflow_id: str, turn_id: str) -> str | None:
+        """Find an already committed side draft before recovering a message."""
+
+        with self._database.engine.connect() as connection:
+            return connection.execute(
+                select(AgentCanvasActionReceiptRow.receipt_id)
+                .join(AgentCanvasCommandPlanRow)
+                .where(
+                    AgentCanvasCommandPlanRow.workflow_id == workflow_id,
+                    AgentCanvasCommandPlanRow.source_turn_id == turn_id,
+                    AgentCanvasActionReceiptRow.workflow_id == workflow_id,
+                    AgentCanvasCommandPlanRow.idempotency_key == f"targeted-authoring:{turn_id}",
+                    AgentCanvasCommandPlanRow.status == "applied",
+                )
+            ).scalar_one_or_none()
+
+    def refresh_guided_step(
+        self,
+        workflow_id: str,
+        *,
+        connection: Connection | None = None,
+    ) -> bool:
+        """Replace obsolete guided work in the transaction that advanced its authority."""
+
+        with (
+            nullcontext(connection)
+            if connection is not None
+            else self._database.engine.begin() as tx
+        ):
+            if connection is None:
+                tx.exec_driver_sql("BEGIN IMMEDIATE")
+            outbox = AgentCanvasContinuationOutboxRepository(self._database, self._events)
+            delivery = outbox.get_active_for_workflow_in_transaction(tx, workflow_id)
+            if delivery is not None:
+                # A legacy card refresh must never displace a running step.
+                if connection is None:
+                    return False
+                return self._replace_pending_step(tx, outbox, delivery)
+            row = (
+                tx.execute(
+                    select(AgentCanvasGuidanceSessionRow, AgentCanvasConceptProposalRow.turn_id)
+                    .join(
+                        AgentCanvasConceptProposalRow,
+                        AgentCanvasConceptProposalRow.proposal_id
+                        == AgentCanvasGuidanceSessionRow.active_proposal_id,
+                    )
+                    .join(
+                        AgentCanvasRequirementLedgerRow,
+                        AgentCanvasRequirementLedgerRow.workflow_id
+                        == AgentCanvasGuidanceSessionRow.workflow_id,
+                    )
+                    .where(
+                        AgentCanvasGuidanceSessionRow.workflow_id == workflow_id,
+                        AgentCanvasGuidanceSessionRow.status == "active",
+                        AgentCanvasConceptProposalRow.workflow_id == workflow_id,
+                        AgentCanvasConceptProposalRow.guidance_session_id
+                        == AgentCanvasGuidanceSessionRow.session_id,
+                        AgentCanvasConceptProposalRow.availability == "superseded",
+                        AgentCanvasConceptProposalRow.materialization_id.is_(None),
+                        AgentCanvasConceptProposalRow.requirement_revision_id
+                        != AgentCanvasRequirementLedgerRow.current_revision_id,
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if row is None:
+                return False
+            turn = _require_turn(tx, row["turn_id"])
+            if turn["workflow_id"] != workflow_id or turn["status"] != "completed":
+                return False
+            session = _guidance_session(tx, row)
+            journey, interaction, awaiting = session.journey, session.interaction, session.awaiting
+            if (
+                journey.suspended_action is not None
+                or journey.active_action is None
+                or journey.stage_status != "waiting_user"
+                or interaction is None
+                or not isinstance(interaction.content, GuidedConceptChoiceV2)
+                or interaction.content.proposal_id != session.active_proposal_id
+                or interaction.content.action_id != journey.active_action.action_id
+                or awaiting is None
+                or awaiting.kind != "concept_selection"
+                or awaiting.interaction_id != interaction.interaction_id
+                or awaiting.checkpoint_id != interaction.checkpoint_id
+                or awaiting.stage != journey.stage
+                or awaiting.stage_revision != journey.stage_revision
+            ):
+                return False
+            now = _now()
+            tx.execute(
+                update(AgentCanvasGuidedInteractionRow)
+                .where(AgentCanvasGuidedInteractionRow.interaction_id == interaction.interaction_id)
+                .values(status="superseded", revision=interaction.revision + 1, updated_at=now)
+            )
+            tx.execute(
+                delete(AgentCanvasGuidanceAwaitingRow).where(
+                    AgentCanvasGuidanceAwaitingRow.awaiting_id == awaiting.awaiting_id
+                )
+            )
+            journey = journey.model_copy(update={"stage_status": "working", "active_action": None})
+            tx.execute(
+                update(AgentCanvasGuidanceSessionRow)
+                .where(AgentCanvasGuidanceSessionRow.session_id == session.session_id)
+                .values(
+                    active_proposal_id=None,
+                    journey_state_json=journey.model_dump_json(),
+                    revision=session.revision + 1,
+                    updated_at=now,
+                )
+            )
+            key = self._queue_replacement_step(tx, turn, interaction.interaction_id, now)
+            self._events.append_in_transaction(
+                tx,
+                V2EventInsert(
+                    workflow_id=workflow_id,
+                    event_type="guided_interaction_superseded",
+                    transition_key=key,
+                    created_at=now,
+                    payload={
+                        "interaction_id": interaction.interaction_id,
+                        "proposal_id": session.active_proposal_id,
+                        "session_revision": session.revision + 1,
+                    },
+                ),
+            )
+            return True
+
+    def _replace_pending_step(
+        self,
+        tx: Connection,
+        outbox: AgentCanvasContinuationOutboxRepository,
+        delivery: ContinuationDeliveryV2,
+    ) -> bool:
+        if delivery.operation not in {"next_action", "capability_command"}:
+            return False
+        turn = _require_turn(tx, delivery.continuation_turn_id)
+        if (
+            turn["workflow_id"] != delivery.workflow_id
+            or turn["conversation_id"] != delivery.conversation_id
+            or turn["status"] not in {"queued", "running"}
+        ):
+            return False
+        workflow_id = delivery.workflow_id
+        envelopes = AgentCanvasOperationEnvelopeRepository(self._database)
+        envelope = envelopes.validate_identity_in_transaction(
+            tx,
+            envelope_id=delivery.envelope_id,
+            workflow_id=workflow_id,
+            operation=delivery.operation,
+            continuation_turn_id=delivery.continuation_turn_id,
+        )
+        if not isinstance(envelope, (NextActionEnvelopeV1, CapabilityCommandEnvelopeV2)):
+            return False
+        if envelope.session_id is None or envelope.expected_session_revision is None:
+            return False
+        session = _guidance_session(tx, _require_guidance_session_row_by_workflow(tx, workflow_id))
+        journey = session.journey
+        action = journey.active_action
+        if (
+            session.status != "active"
+            or session.session_id != envelope.session_id
+            or session.revision <= envelope.expected_session_revision
+            or journey.stage_status not in {"ready", "working"}
+            or journey.suspended_action is not None
+            or awaiting_blocks_authoring(
+                session.awaiting, stage=journey.stage, stage_revision=journey.stage_revision
+            )
+        ):
+            return False
+        if isinstance(envelope, NextActionEnvelopeV1):
+            # Before reservation, only the current change may separate us from dispatch.
+            if envelope.action_owner != "guided_journey" or (
+                action is None and envelope.expected_session_revision != session.revision - 1
+            ):
+                return False
+            owner = envelope.next_action_turn_id
+        else:
+            if (
+                envelope.source_proposal_id is not None
+                or action is None
+                or (envelope.journey_stage is not None and envelope.journey_stage != journey.stage)
+            ):
+                return False
+            owner = envelope.source_turn_id
+        if action is not None:
+            # A reserved editing action reconciles its own receipt on replay.
+            if action.turn_id != owner or action.status != "reserved":
+                return False
+            journey = journey.model_copy(update={"active_action": None, "stage_status": "working"})
+            step = GuidedProductionJourneyPolicyService().evaluate(journey)
+            if step.action not in {"invoke_capability", "invoke_internal_checkpoint"}:
+                return False
+            if action.action_kind != f"{step.action}:{step.capability_id}":
+                return False
+            if isinstance(envelope, CapabilityCommandEnvelopeV2) and (
+                step.capability_id != envelope.capability_id
+                or (step.action == "invoke_internal_checkpoint")
+                != (envelope.publication_kind == "internal_document")
+            ):
+                return False
+
+        now = _now()
+        outbox.supersede(
+            delivery.continuation_id,
+            reason="Guidance changed before the current step was published.",
+            now=datetime.fromisoformat(now),
+            connection=tx,
+        )
+        AgentCanvasCapabilitySupersessionRepository(
+            self._database, self._events
+        ).publish_superseded_turn_in_transaction(
+            tx,
+            turn=turn,
+            continuation_id=delivery.continuation_id,
+            timestamp=now,
+            publish_continuation=False,
+        )
+        if journey != session.journey:
+            tx.execute(
+                update(AgentCanvasGuidanceSessionRow)
+                .where(AgentCanvasGuidanceSessionRow.session_id == session.session_id)
+                .values(journey_state_json=journey.model_dump_json(), updated_at=now)
+            )
+        self._queue_replacement_step(
+            tx,
+            turn,
+            delivery.continuation_id,
+            now,
+            previous=envelope if isinstance(envelope, NextActionEnvelopeV1) else None,
+        )
+        return True
+
+    def _queue_replacement_step(
+        self,
+        tx: Connection,
+        turn: RowMapping,
+        source_id: str,
+        now: str,
+        *,
+        previous: NextActionEnvelopeV1 | None = None,
+    ) -> str:
+        # Keep one successor per turn even when several edits precede dispatch.
+        key = f"replace-concept:{source_id}"
+        identity = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        action_id = source_id
+        if previous and previous.resume_materialization_envelope_id:
+            # A reference answer resumes its committed parent and keeps its interaction ID.
+            action_id = ContinuationTurnRetrySnapshotV1.model_validate_json(
+                turn["retry_snapshot_json"]
+            ).logical_action_id
+        self.insert_continuation_in_transaction(
+            tx,
+            workflow_id=turn["workflow_id"],
+            conversation_id=turn["conversation_id"],
+            continuation=ContinuationCommitV2(
+                continuation_id=f"continuation_{identity[:24]}",
+                continuation_turn_id=f"turn_{identity[24:56]}",
+                source_turn_id=turn["turn_id"],
+                source_action_id=action_id,
+                occurrence_id=previous.occurrence_id if previous else None,
+                character_phase=previous.character_phase if previous else None,
+                resume_materialization_envelope_id=(
+                    previous.resume_materialization_envelope_id if previous else None
+                ),
+                idempotency_key=key,
+            ),
+            now=now,
+        )
+        return key
+
     def create_guidance_session(
         self,
         workflow_id: str,
@@ -699,6 +982,14 @@ class AgentCanvasConversationRepository:
                             "journey_revision_conflict",
                             "Journey state changed before this transition.",
                         )
+                    targeted_finished = (
+                        event_payload.get("evidence_kind") == "targeted_action_finished"
+                    )
+                    if targeted_finished or (
+                        event_type == "journey_character_roster_changed"
+                        and journey.suspended_action is None
+                    ):
+                        self.reconcile_guidance_in_transaction(connection, row, next_revision, now)
                     self._events.append_in_transaction(
                         connection,
                         V2EventInsert(
@@ -731,6 +1022,23 @@ class AgentCanvasConversationRepository:
                 "conversation_persistence_unavailable",
                 "Conversation storage failed.",
             ) from error
+
+    def reconcile_guidance_in_transaction(
+        self, connection: Connection, row: RowMapping, next_revision: int, now: str
+    ) -> None:
+        rebase_open_guided_interactions_in_transaction(
+            connection,
+            self._events,
+            workflow_id=row["workflow_id"],
+            session_id=row["session_id"],
+            previous_session_revision=row["revision"],
+            next_session_revision=next_revision,
+            previous_checkpoint_json=row["current_checkpoint_json"],
+            next_checkpoint_json=row["current_checkpoint_json"],
+            updated_at=now,
+            active_proposal_id=row["active_proposal_id"],
+        )
+        self.refresh_guided_step(row["workflow_id"], connection=connection)
 
     def complete_turn_with_clarification(
         self,
@@ -2442,7 +2750,7 @@ class AgentCanvasConversationRepository:
                             connection.commit()
                         return _guidance_accepted(connection, receipt)
 
-                    _validate_guidance_advance_authority(
+                    recovery = _validate_guidance_advance_authority(
                         connection,
                         plan=plan,
                         requirements=self._requirements,
@@ -2489,20 +2797,57 @@ class AgentCanvasConversationRepository:
                         )
                     )
 
-                    continuation = ContinuationCommitV2(
-                        continuation_id=plan.continuation_id,
-                        continuation_turn_id=plan.executable_turn_id,
-                        source_turn_id=plan.command_turn_id,
-                        source_action_id=plan.target.source_id,
-                        idempotency_key=plan.continuation_idempotency_key,
-                    )
-                    self.insert_continuation_in_transaction(
-                        connection,
-                        workflow_id=workflow_id,
-                        conversation_id=conversation_id,
-                        continuation=continuation,
-                        now=now,
-                    )
+                    if recovery is not None:
+                        assert recovery.recoverable_derivative is not None
+                        assert recovery.error_code is not None
+                        outbox.reopen_failed_materialization(
+                            plan.continuation_id,
+                            workflow_id=workflow_id,
+                            envelope_id=recovery.recoverable_derivative.envelope_id,
+                            expected_lease_generation=recovery.recoverable_derivative.lease_generation,
+                            expected_error_code=recovery.error_code,
+                            now=plan.created_at,
+                            connection=connection,
+                        )
+                        connection.execute(
+                            update(AgentCanvasChatTurnRow)
+                            .where(AgentCanvasChatTurnRow.turn_id == recovery.leaf_turn_id)
+                            .values(
+                                status="queued",
+                                retryable=False,
+                                retry_attempt_no=recovery.retry_attempt_no + 1,
+                                operation_stage=None,
+                                operation_failure_json=None,
+                                error_code=None,
+                                error_message=None,
+                                updated_at=now,
+                            )
+                        )
+                        connection.execute(
+                            update(AgentCanvasExpertActivityRow)
+                            .where(AgentCanvasExpertActivityRow.turn_id == recovery.leaf_turn_id)
+                            .values(
+                                status="working",
+                                error_code=None,
+                                error_message=None,
+                                updated_at=now,
+                            )
+                        )
+                    else:
+                        continuation = ContinuationCommitV2(
+                            continuation_id=plan.continuation_id,
+                            continuation_turn_id=plan.executable_turn_id,
+                            source_turn_id=plan.command_turn_id,
+                            source_action_id=plan.target.source_id,
+                            idempotency_key=plan.continuation_idempotency_key,
+                        )
+                        self.insert_continuation_in_transaction(
+                            connection,
+                            workflow_id=workflow_id,
+                            conversation_id=conversation_id,
+                            continuation=continuation,
+                            now=now,
+                        )
 
                     accepted_event = self._events.append_in_transaction(
                         connection,
@@ -2534,7 +2879,7 @@ class AgentCanvasConversationRepository:
                         event_cursor=accepted_event.seq,
                         request_digest=plan.request_digest,
                         retry_of_turn_id=None,
-                        retry_attempt_no=1,
+                        retry_attempt_no=recovery.retry_attempt_no + 1 if recovery else 1,
                         replayed=False,
                     )
                     if owns_transaction:
@@ -2785,6 +3130,26 @@ class AgentCanvasConversationRepository:
                 "agent_conversation_unavailable", "Conversation storage failed."
             ) from error
 
+    def next_queued_message(self, workflow_id: str) -> str | None:
+        """Use acceptance order, including retries without a new user entry."""
+        turn = AgentCanvasChatTurnRow
+        event = WorkflowEventRow
+        with self._database.engine.connect() as connection:
+            return connection.execute(
+                select(turn.turn_id)
+                .join(event, func.json_extract(event.payload_json, "$.turn_id") == turn.turn_id)
+                .where(
+                    provider_workflow(turn.workflow_id),
+                    turn.workflow_id == workflow_id,
+                    turn.turn_kind == "message",
+                    turn.status == "queued",
+                    event.workflow_id == workflow_id,
+                    event.event_type == "agent_turn_queued",
+                )
+                .order_by(event.seq)
+                .limit(1)
+            ).scalar_one_or_none()
+
     def mark_turn_running(self, turn_id: str) -> ChatTurnV2:
         return self._set_turn_status(turn_id, "running", "chat_turn_started")
 
@@ -2812,8 +3177,9 @@ class AgentCanvasConversationRepository:
                         operation_stage="provider_waiting",
                         retry_snapshot_json=_dump(
                             {
-                                **json.loads(str(turn["retry_snapshot_json"])),
+                                # A retry has no new user entry. Preserve its original cursor.
                                 "source_message_id": self._message_id_for_turn(connection, turn_id),
+                                **json.loads(str(turn["retry_snapshot_json"])),
                                 "frozen_agent_request_digest": frozen_agent_request_digest,
                                 "response_locale": response_locale,
                             }
@@ -2873,6 +3239,8 @@ class AgentCanvasConversationRepository:
                             updated_at=now,
                         )
                     )
+                    if parse_production_journey(row["journey_state_json"]).suspended_action is None:
+                        self.reconcile_guidance_in_transaction(connection, row, next_revision, now)
                     updated = _require_guidance_session_row_by_workflow(connection, workflow_id)
                     result = _guidance_session(connection, updated)
                     connection.commit()
@@ -4028,6 +4396,21 @@ class AgentCanvasConversationRepository:
                 "agent_conversation_unavailable", "Conversation storage failed."
             ) from error
 
+    def reference_action_for_turn(self, workflow_id: str, turn_id: str) -> str | None:
+        # The continuation retains the original interaction ID across worker retries.
+        interaction_id = self.get_retry_snapshot(turn_id).get("logical_action_id")
+        submission = AgentCanvasGuidedInteractionSubmissionRow
+        with self._database.engine.connect() as connection:
+            return connection.execute(
+                select(func.json_extract(submission.request_json, "$.action")).where(
+                    submission.workflow_id == workflow_id,
+                    submission.interaction_id == interaction_id,
+                    func.json_extract(submission.request_json, "$.submission_kind")
+                    == "reference_source",
+                    submission.result_json.is_not(None),
+                )
+            ).scalar_one_or_none()
+
     def get_retry_snapshot(self, turn_id: str) -> dict[str, object]:
         try:
             with self._database.engine.connect() as connection:
@@ -4115,9 +4498,10 @@ class AgentCanvasConversationRepository:
                     "capability_command",
                 }
                 if not is_typed_continuation_snapshot:
-                    retry_snapshot["source_message_id"] = self._message_id_for_turn(
-                        connection, turn_id
-                    )
+                    if not retry_snapshot.get("source_message_id"):
+                        retry_snapshot["source_message_id"] = self._message_id_for_turn(
+                            connection, turn_id
+                        )
                     if frozen_agent_request_digest is not None:
                         retry_snapshot["frozen_agent_request_digest"] = frozen_agent_request_digest
                     else:
@@ -4799,6 +5183,23 @@ class AgentCanvasConversationRepository:
                         item for item in element_decisions if item.element_kind != topic_kind
                     ) + (replacement,)
                 topic_status = "deferred" if action == "defer_topic" else "excluded"
+                journey_json = str(session["journey_state_json"])
+                current_topic_id = None
+                if action == "defer_topic" and continuation is None:
+                    current = _guidance_session(connection, session)
+                    journey = current.journey
+                    # A matching open card goes through guided submit at the endpoint.
+                    if awaiting_blocks_authoring(
+                        current.awaiting, stage=journey.stage, stage_revision=journey.stage_revision
+                    ) or (
+                        journey.active_action is not None
+                        and not _proposal_owns_journey_action(connection, proposal_row, journey)
+                    ):
+                        raise _error("proposal_action_stale", "Proposal is not current.")
+                    current_topic_id = proposal.topic_id
+                    journey_json = journey.model_copy(
+                        update={"stage_status": "waiting_user", "active_action": None}
+                    ).model_dump_json()
                 connection.execute(
                     update(AgentCanvasGuidanceTopicRow)
                     .where(
@@ -4831,8 +5232,9 @@ class AgentCanvasConversationRepository:
                         element_decisions_json=_dump(
                             [item.model_dump(mode="json") for item in element_decisions]
                         ),
-                        current_topic_id=None,
+                        current_topic_id=current_topic_id,
                         active_proposal_id=None,
+                        journey_state_json=journey_json,
                         revision=next_revision,
                         updated_at=now,
                     )
@@ -5276,19 +5678,36 @@ class AgentCanvasConversationRepository:
         )
 
     def list_recoverable_turn_ids(self) -> tuple[str, ...]:
+        turn = AgentCanvasChatTurnRow
+        run = AgentRunRow
+        run_turn = func.json_extract(run.audit_metadata_json, "$.invocation_scope.turn_id")
+        live_lease = select(run.run_id).where(
+            run.status.in_(("queued", "running")),
+            run.lease_owner_id.is_not(None),
+            func.julianday(run.lease_expires_at) > func.julianday("now"),
+            run.workflow_id == turn.workflow_id,
+            # Proposal revisions and command replans have no turn ID in their scope.
+            (run_turn == turn.turn_id)
+            | (run_turn.is_(None) & (turn.turn_kind != "message") & (turn.status == "running")),
+        )
         try:
             with self._database.engine.connect() as connection:
                 return tuple(
                     str(value)
                     for value in connection.execute(
-                        select(AgentCanvasChatTurnRow.turn_id)
+                        select(turn.turn_id)
                         .where(
-                            AgentCanvasChatTurnRow.status.in_(("queued", "running")),
-                            AgentCanvasChatTurnRow.turn_id.not_in(
+                            provider_workflow(turn.workflow_id),
+                            turn.status.in_(("queued", "running")),
+                            # Guided actions attach their turn just after creating it.
+                            turn.turn_kind.in_(("message", "proposal_action", "command_action"))
+                            | turn.turn_id.in_(select(AgentCanvasGuidedActionRow.apply_turn_id)),
+                            ~live_lease.exists(),
+                            turn.turn_id.not_in(
                                 select(AgentCanvasContinuationOutboxRow.continuation_turn_id)
                             ),
                         )
-                        .order_by(AgentCanvasChatTurnRow.created_at.asc())
+                        .order_by(turn.created_at)
                     ).scalars()
                 )
         except SQLAlchemyError as error:
@@ -5557,11 +5976,16 @@ class AgentCanvasConversationRepository:
         try:
             with self._database.engine.begin() as connection:
                 turn = _require_turn(connection, turn_id)
-                connection.execute(
+                changed = connection.execute(
                     update(AgentCanvasChatTurnRow)
-                    .where(AgentCanvasChatTurnRow.turn_id == turn_id)
+                    .where(
+                        AgentCanvasChatTurnRow.turn_id == turn_id,
+                        AgentCanvasChatTurnRow.status != "superseded",
+                    )
                     .values(status=status, operation_stage=status, updated_at=now)
                 )
+                if changed.rowcount != 1:
+                    raise _error("continuation_lease_stale", "The turn has been superseded.")
                 self._events.append_in_transaction(
                     connection,
                     V2EventInsert(
@@ -5668,7 +6092,7 @@ def _validate_guidance_advance_authority(
     plan: GuidanceAdvanceAuthorityPlanV1,
     requirements: AgentCanvasRequirementRepository,
     continuations: AgentCanvasContinuationOutboxRepository,
-) -> None:
+) -> GuidedActionExecutionLeafV1 | None:
     del continuations
     snapshot = GuidanceAdvanceAuthoritySnapshotRepository(requirements).read_in_transaction(
         connection, plan.workflow_id
@@ -5682,6 +6106,8 @@ def _validate_guidance_advance_authority(
             stage="guidance_advance_commit",
         )
     require_guidance_advance_eligible(snapshot)
+    leaf = snapshot.execution_leaf
+    recovery = leaf if leaf is not None and leaf.recoverable_derivative is not None else None
     if (
         plan.session_id != submitted.session_id
         or plan.session_status != submitted.session_status
@@ -5692,6 +6118,9 @@ def _validate_guidance_advance_authority(
         or plan.open_proposal_id != snapshot.open_proposal_id
         or plan.open_decision_bundle_id != snapshot.open_decision_bundle_id
         or plan.active_continuation_id != snapshot.active_continuation_id
+        or (plan.target.source_kind == "resume_derivative") != (recovery is not None)
+        or (recovery is not None and plan.executable_turn_id != recovery.leaf_turn_id)
+        or (recovery is not None and plan.continuation_id != recovery.continuation_id)
         or plan.target.source_id != submitted.source_id
         or plan.target.journey_stage != submitted.journey_stage
         or plan.target.journey_stage_revision != submitted.journey_stage_revision
@@ -5703,6 +6132,7 @@ def _validate_guidance_advance_authority(
             snapshot,
             stage="guidance_advance_commit",
         )
+    return recovery
 
 
 def _guidance_replay_receipt(
@@ -7202,6 +7632,35 @@ def _historical_proposal_action_descriptors(
     return tuple(descriptors)
 
 
+def _proposal_owns_journey_action(
+    connection: Connection, proposal: RowMapping, journey: GuidedProductionJourneyV2
+) -> bool:
+    action = journey.active_action
+    if (
+        action is None
+        or action.status != "reserved"
+        or journey.suspended_action is not None
+        or action.action_kind != f"invoke_capability:{proposal['capability_id']}"
+    ):
+        return False
+    # The closed card retains the reservation identity even for revised proposals.
+    card = AgentCanvasGuidedInteractionRow
+    return (
+        connection.execute(
+            select(card.interaction_id).where(
+                card.session_id == proposal["guidance_session_id"],
+                card.kind == "concept_choice",
+                card.status == "closed",
+                func.json_extract(card.content_json, "$.proposal_id") == proposal["proposal_id"],
+                func.json_extract(card.content_json, "$.action_id") == action.action_id,
+                func.json_extract(card.content_json, "$.stage") == action.stage,
+                func.json_extract(card.content_json, "$.stage_revision") == action.stage_revision,
+            )
+        ).scalar_one_or_none()
+        is not None
+    )
+
+
 def _guidance_session(
     connection: Connection,
     row: RowMapping,
@@ -7243,6 +7702,40 @@ def _guidance_session(
         if persisted_awaiting is not None
         else _derive_historical_manual_awaiting(connection, row, journey)
     )
+    current_topic_id = row["current_topic_id"]
+    if (
+        journey.stage_status == "waiting_user"
+        and journey.active_action is not None
+        and current_topic_id is None
+        and row["active_proposal_id"] is None
+        and (interaction_row is None or interaction_row["kind"] == "media_review")
+        and not awaiting_blocks_authoring(
+            awaiting, stage=journey.stage, stage_revision=journey.stage_revision
+        )
+    ):
+        # Older deferrals closed the card but left its reservation behind. Project the
+        # idle state until the next revision-checked reservation replaces it.
+        for topic in topic_rows:
+            if topic["status"] != "deferred":
+                continue
+            proposal = (
+                connection.execute(
+                    select(AgentCanvasConceptProposalRow).where(
+                        AgentCanvasConceptProposalRow.proposal_id == topic["source_proposal_id"],
+                        AgentCanvasConceptProposalRow.guidance_session_id == row["session_id"],
+                        AgentCanvasConceptProposalRow.topic_id == topic["topic_id"],
+                        AgentCanvasConceptProposalRow.availability == "superseded",
+                    )
+                )
+                .mappings()
+                .one_or_none()
+            )
+            if proposal is not None and _proposal_owns_journey_action(
+                connection, proposal, journey
+            ):
+                current_topic_id = topic["topic_id"]
+                journey = journey.model_copy(update={"active_action": None})
+                break
     return GuidedSessionStateV2(
         session_id=str(row["session_id"]),
         workflow_id=str(row["workflow_id"]),
@@ -7266,9 +7759,7 @@ def _guidance_session(
             CreativeElementDecisionV2.model_validate(item)
             for item in json.loads(str(row["element_decisions_json"]))
         ),
-        current_topic_id=(
-            str(row["current_topic_id"]) if row["current_topic_id"] is not None else None
-        ),
+        current_topic_id=current_topic_id,
         topics=tuple(
             GuidanceTopicStateV2(
                 topic_id=str(topic["topic_id"]),

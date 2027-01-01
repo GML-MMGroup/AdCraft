@@ -56,6 +56,7 @@ describe("Agent Canvas SSE subscriptions", () => {
       "guided_media_resume_queued",
       "guided_media_resume_completed",
       "guided_media_resume_failed",
+      "node_restored",
       "storyboard_sequence_outline_planned",
       "storyboard_segment_materialized",
       "guided_editing_updated",

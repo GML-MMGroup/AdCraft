@@ -18,6 +18,8 @@ from app.schemas.language import canonicalize_bcp47_tag
 
 
 PresentationMessageKey = Literal[
+    "action.reference_skipped",
+    "action.reference_applied",
     "concept_proposal.review",
     "planning_progress.next_action",
     "storyboard.authoring_progress",

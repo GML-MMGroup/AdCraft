@@ -14,11 +14,17 @@ from app.schemas.agent_canvas_editing import (
     EditingOutputSettingsV2,
     EditingVideoEntryV2,
 )
-from app.services.agent_canvas_editing import ResolvedEditingInputs, ResolvedEditingMedia
+from app.services.agent_canvas_editing import (
+    CODEX_CLIP_TOLERANCE,
+    ResolvedEditingInputs,
+    ResolvedEditingMedia,
+)
 from app.services.agent_canvas_editing_timeline import TIMELINE_EPSILON
+from app.services.agent_canvas_export_files import render_writer
 from app.services.v2_final_composition_renderer import (
     V2MediaProbe,
     V2MediaProbeResult,
+    local_media_input,
 )
 from app.services.v2_media_toolchain_capabilities import V2MediaToolchainCapabilityService
 
@@ -39,6 +45,8 @@ class EditingRenderResult:
 
 class AgentCanvasCompositionRenderer:
     """Normalize ordered clips, preserve native audio, and optionally mix BGM."""
+
+    _film_identity: tuple[object, dict[str, object]] | None = None
 
     def __init__(
         self,
@@ -80,13 +88,15 @@ class AgentCanvasCompositionRenderer:
         )
         staging_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            completed = self._runner(
-                command,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=3600,
-            )
+            with render_writer(staging_path) as options:
+                completed = self._runner(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=3600,
+                    **options,
+                )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise _error(
                 "editing_ffmpeg_failed",
@@ -98,7 +108,6 @@ class AgentCanvasCompositionRenderer:
                 _safe_ffmpeg_error(completed.stderr or completed.stdout),
             )
         if cancelled():
-            staging_path.unlink(missing_ok=True)
             raise _error("editing_export_cancelled", "Editing Export was cancelled.")
         rendered = self._probe(staging_path, "video")
         if (
@@ -106,7 +115,7 @@ class AgentCanvasCompositionRenderer:
             or rendered.width != width
             or rendered.height != height
             or not staging_path.is_file()
-            or not _duration_matches(rendered.duration_seconds, timeline_duration)
+            or not _duration_matches(rendered.duration_seconds, timeline_duration, fps)
         ):
             raise _error(
                 "editing_output_invalid",
@@ -130,19 +139,17 @@ class AgentCanvasCompositionRenderer:
     ) -> EditingRenderResult:
         """Validate and reuse a completed staging file after process restart."""
 
-        first = self._require_video(inputs.videos[0].path)
-        width, height = _output_geometry(output, first)
-        timeline_duration = _timeline_duration(
-            inputs,
-            tuple(self._require_video(item.path) for item in inputs.videos),
-        )
+        probes = tuple(self._require_video(item.path) for item in inputs.videos)
+        width, height = _output_geometry(output, probes[0])
+        fps = output.fps or probes[0].fps or 30.0
+        timeline_duration = _timeline_duration(inputs, probes)
         rendered = self._probe(staging_path, "video")
         if (
             rendered.error
             or rendered.width != width
             or rendered.height != height
             or not staging_path.is_file()
-            or not _duration_matches(rendered.duration_seconds, timeline_duration)
+            or not _duration_matches(rendered.duration_seconds, timeline_duration, fps)
         ):
             raise _error(
                 "editing_output_invalid",
@@ -157,12 +164,21 @@ class AgentCanvasCompositionRenderer:
             video_encoder=self._encoder or self._configured_encoder(),
         )
 
+    def film_fingerprint_payload(self) -> dict[str, object]:
+        """Reuse the tool identity across polls until a binary or its configuration changes."""
+        key = (self._encoder, V2MediaToolchainCapabilityService(self._settings)._probe_key())
+        cached = type(self)._film_identity
+        if cached is None or cached[0] != key:
+            cached = (key, self.fingerprint_payload())
+            type(self)._film_identity = cached
+        return cached[1]
+
     def fingerprint_payload(self) -> dict[str, object]:
         """Return non-secret renderer identity used by export idempotency."""
 
         snapshot = V2MediaToolchainCapabilityService(self._settings).snapshot()
         return {
-            "contract": "agent-canvas-composition-renderer-v4",
+            "contract": "agent-canvas-composition-renderer-v5",
             "ffmpeg_fingerprint": snapshot.ffmpeg_fingerprint,
             "ffprobe_fingerprint": snapshot.ffprobe_fingerprint,
             "video_encoder": self._encoder or snapshot.selected_video_encoder,
@@ -181,13 +197,30 @@ class AgentCanvasCompositionRenderer:
         timeline_duration: float,
         staging_path: Path,
     ) -> list[str]:
-        command = [self._settings.ffmpeg_path, "-y"]
+        # FFmpeg otherwise waits for a standard input that the parent process is reading.
+        command = [self._settings.ffmpeg_path, "-nostdin", "-y"]
         for item in inputs.videos:
-            command.extend(["-i", item.path.as_posix()])
+            command.extend(local_media_input(item.path))
         if inputs.bgm is not None:
-            command.extend(["-stream_loop", "-1", "-i", inputs.bgm.path.as_posix()])
+            command.extend(soundtrack_input(inputs.bgm.path))
         filters: list[str] = []
-        concat_inputs: list[str] = []
+        video_inputs: list[str] = []
+        audio_inputs: list[str] = []
+
+        def append_gap(start: int, end: int) -> None:
+            if start >= end:
+                return
+            index = len(video_inputs)
+            filters.append(
+                f"color=c=black:s={width}x{height}:r={fps:.6f},trim=end_frame={end - start},"
+                f"format=yuv420p[vgap{index}]"
+            )
+            filters.append(
+                f"anullsrc=r=48000:cl=stereo,atrim=end_sample={_samples(start, end, fps)}[agap{index}]"
+            )
+            video_inputs.append(f"[vgap{index}]")
+            audio_inputs.append(f"[agap{index}]")
+
         render_items = sorted(
             zip(range(len(inputs.videos)), inputs.videos, probes, strict=True),
             key=lambda item: (
@@ -198,11 +231,12 @@ class AgentCanvasCompositionRenderer:
                 item[0],
             ),
         )
+        total_frames = _frame_at(timeline_duration, fps)
         cursor = 0.0
-        piece_index = 0
+        cursor_frame = 0
         for input_index, media, probe in render_items:
             entry = _video_entry(media)
-            duration = _effective_duration(entry, probe)
+            duration = _effective_duration(entry, probe, allow_padding=media.allow_clip_padding)
             start = entry.timeline_start_seconds
             if start is None:
                 start = cursor
@@ -211,146 +245,78 @@ class AgentCanvasCompositionRenderer:
                     "editing_timeline_overlap",
                     "Editing video inputs overlap on the fixed timeline.",
                 )
-            if start > cursor + TIMELINE_EPSILON:
-                gap_duration = start - cursor
-                filters.extend(
-                    _gap_filters(
-                        piece_index,
-                        gap_duration,
-                        width=width,
-                        height=height,
-                        fps=fps,
-                    )
-                )
-                concat_inputs.extend((f"[vgap{piece_index}]", f"[agap{piece_index}]"))
-                piece_index += 1
-            trim = _trim_filter(
-                entry.trim_start_seconds,
-                entry.trim_end_seconds,
-            )
-            geometry = _geometry_filter(entry.fit_mode, width=width, height=height)
-            video_filters = [
-                trim,
-                geometry,
-                "setsar=1",
-            ]
-            # FFmpeg 7.1 can drop the last source frame at EOF. Give fps one
-            # lookahead frame only when we know where to discard the padding.
-            known_end = entry.trim_end_seconds is not None or probe.duration_seconds is not None
-            if known_end:
-                video_filters.append("tpad=stop_mode=clone:stop=1")
-            video_filters.append(f"fps={fps:.6f}")
-            if known_end:
-                video_filters.append(f"trim=duration={duration:.6f}")
-            video_filters.append("format=yuv420p")
-            if entry.transition == "fade" and entry.transition_duration_seconds > 0:
-                fade_start = max(duration - entry.transition_duration_seconds, 0.0)
-                video_filters.append(
-                    f"fade=t=out:st={fade_start:.6f}:d={entry.transition_duration_seconds:.6f}"
-                )
-            video_filters.append("setpts=PTS-STARTPTS")
-            filters.append(f"[{input_index}:v:0]" + ",".join(video_filters) + f"[v{piece_index}]")
-            if probe.has_audio and entry.preserve_native_audio:
-                audio_filters = [
-                    _trim_filter(
-                        entry.trim_start_seconds,
-                        entry.trim_end_seconds,
-                        audio=True,
-                    ),
-                    f"volume={entry.volume:.6f}",
-                ]
-                if entry.transition == "fade" and entry.transition_duration_seconds > 0:
-                    fade_start = max(duration - entry.transition_duration_seconds, 0.0)
-                    audio_filters.append(
-                        f"afade=t=out:st={fade_start:.6f}:d={entry.transition_duration_seconds:.6f}"
-                    )
-                audio_filters.extend(
-                    (
-                        "aresample=48000",
-                        "aformat=sample_fmts=fltp:channel_layouts=stereo",
-                        "asetpts=PTS-STARTPTS",
-                    )
-                )
-                filters.append(
-                    f"[{input_index}:a:0]" + ",".join(audio_filters) + f"[a{piece_index}]"
-                )
-            else:
-                filters.append(
-                    "anullsrc=r=48000:cl=stereo,"
-                    f"atrim=duration={duration:.6f},asetpts=PTS-STARTPTS[a{piece_index}]"
-                )
-            concat_inputs.extend((f"[v{piece_index}]", f"[a{piece_index}]"))
-            piece_index += 1
-            cursor = start + duration
-            if cursor > timeline_duration + TIMELINE_EPSILON:
+            end = start + duration
+            if end > timeline_duration + TIMELINE_EPSILON:
                 raise _error(
                     "editing_timeline_out_of_bounds",
                     "Editing video inputs exceed the fixed timeline duration.",
                 )
-        if cursor < timeline_duration - TIMELINE_EPSILON:
-            gap_duration = timeline_duration - cursor
-            filters.extend(
-                _gap_filters(
-                    piece_index,
-                    gap_duration,
-                    width=width,
-                    height=height,
-                    fps=fps,
+            start_frame = (
+                cursor_frame if start <= cursor + TIMELINE_EPSILON else _frame_at(start, fps)
+            )
+            end_frame = (
+                total_frames if end >= timeline_duration - TIMELINE_EPSILON else _frame_at(end, fps)
+            )
+            frames = end_frame - start_frame
+            if duration + TIMELINE_EPSILON < 1 / fps or frames < 1:
+                raise _error(
+                    "editing_timeline_duration_invalid",
+                    f"Editing video input {input_index + 1} must last at least one frame at {fps:g} fps.",
+                )
+            append_gap(cursor_frame, start_frame)
+            piece_index = len(video_inputs)
+            duration = frames / fps
+            geometry = _geometry_filter(entry.fit_mode, width=width, height=height)
+            # Bound the source before extending its last picture. fps selects the
+            # picture visible at the in-point even when a still began much earlier.
+            video_filters = []
+            if entry.trim_end_seconds is not None:
+                video_filters.append(f"trim=end={entry.trim_end_seconds:.6f}")
+            video_filters.extend(
+                (
+                    "tpad=stop_mode=clone:stop=-1",
+                    f"fps={fps:.6f}:start_time={entry.trim_start_seconds:.6f}",
+                    f"trim=end_frame={frames}",
+                    "setpts=PTS-STARTPTS",
+                    geometry,
+                    "setsar=1",
+                    "format=yuv420p",
                 )
             )
-            concat_inputs.extend((f"[vgap{piece_index}]", f"[agap{piece_index}]"))
-            piece_index += 1
-        filters.append("".join(concat_inputs) + f"concat=n={piece_index}:v=1:a=1[vcat][acat]")
+            if fade := _transition_fade(entry, duration):
+                video_filters.append(fade)
+            filters.append(f"[{input_index}:v:0]" + ",".join(video_filters) + f"[v{piece_index}]")
+            native = native_audio_filters(entry, start_frame, end_frame, fps)
+            if probe.has_audio and native:
+                filters.append(f"[{input_index}:a:0]{native}[a{piece_index}]")
+            else:
+                samples = _samples(start_frame, end_frame, fps)
+                filters.append(
+                    f"anullsrc=r=48000:cl=stereo,atrim=end_sample={samples}[a{piece_index}]"
+                )
+            video_inputs.append(f"[v{piece_index}]")
+            audio_inputs.append(f"[a{piece_index}]")
+            cursor, cursor_frame = end, end_frame
+        append_gap(cursor_frame, total_frames)
+        # A combined concat pads the shorter stream at every cut. Keep each
+        # stream on its own exact frame or sample clock instead.
+        filters.append(
+            "".join(video_inputs)
+            + f"concat=n={len(video_inputs)}:v=1:a=0,settb=1/{fps:.6f},setpts=N[vout]"
+        )
+        filters.append(
+            "".join(audio_inputs) + f"concat=n={len(audio_inputs)}:v=0:a=1,asetpts=N/SR/TB[acat]"
+        )
         audio_label = "[acat]"
         if inputs.bgm is not None:
-            bgm_index = len(probes)
-            bgm_entry = _bgm_entry(inputs.bgm)
-            bgm_duration = (
-                bgm_entry.trim_end_seconds - bgm_entry.trim_start_seconds
-                if bgm_entry.trim_end_seconds is not None
-                else max(timeline_duration - bgm_entry.trim_start_seconds, 0.001)
-            )
-            bgm_filters = [
-                _trim_filter(
-                    bgm_entry.trim_start_seconds,
-                    bgm_entry.trim_end_seconds,
-                    audio=True,
-                ),
-                f"volume={bgm_entry.volume:.6f}",
-            ]
-            if bgm_entry.trim_end_seconds is None:
-                bgm_filters.append(f"atrim=duration={bgm_duration:.6f}")
-            if bgm_entry.fade_in_seconds > 0:
-                bgm_filters.append(f"afade=t=in:st=0:d={bgm_entry.fade_in_seconds:.6f}")
-            if bgm_entry.fade_out_seconds > 0:
-                fade_start = max(bgm_duration - bgm_entry.fade_out_seconds, 0.0)
-                bgm_filters.append(
-                    f"afade=t=out:st={fade_start:.6f}:d={bgm_entry.fade_out_seconds:.6f}"
-                )
-            bgm_filters.extend(
-                (
-                    "aresample=48000",
-                    "aformat=sample_fmts=fltp:channel_layouts=stereo",
-                )
-            )
-            filters.append(f"[{bgm_index}:a:0]" + ",".join(bgm_filters) + "[bgm]")
+            track = soundtrack_filters(_bgm_entry(inputs.bgm), timeline_duration, fps)
+            filters.append(f"[{len(probes)}:a:0]{track.filters}[bgm]")
             filters.append(
                 "[acat][bgm]amix=inputs=2:duration=first:"
                 "dropout_transition=0:normalize=0,"
                 "alimiter=limit=0.95[amixed]"
             )
             audio_label = "[amixed]"
-        # concat switches to a microsecond time base. Restore the final cadence
-        # after padding/trimming so the encoder retains the last sample's duration.
-        filters.append(
-            f"[vcat]tpad=stop_mode=add:stop_duration={timeline_duration:.6f},"
-            f"trim=duration={timeline_duration:.6f},setpts=PTS-STARTPTS,"
-            f"fps={fps:.6f}[vout]"
-        )
-        filters.append(
-            f"{audio_label}apad=pad_dur={timeline_duration:.6f},"
-            f"atrim=duration={timeline_duration:.6f},asetpts=PTS-STARTPTS[aout]"
-        )
         command.extend(
             [
                 "-filter_complex",
@@ -358,7 +324,10 @@ class AgentCanvasCompositionRenderer:
                 "-map",
                 "[vout]",
                 "-map",
-                "[aout]",
+                audio_label,
+                # Without the output cadence, MP4 can give the last packet zero duration.
+                "-r",
+                f"{fps:.6f}",
                 "-c:v",
                 encoder,
                 "-c:a",
@@ -414,6 +383,8 @@ def _bgm_entry(media: ResolvedEditingMedia) -> EditingBgmEntryV2:
 def _effective_duration(
     entry: EditingVideoEntryV2,
     probe: V2MediaProbeResult,
+    *,
+    allow_padding: bool = False,
 ) -> float:
     if (
         probe.duration_seconds is not None
@@ -423,15 +394,19 @@ def _effective_duration(
             "editing_timeline_duration_invalid",
             "Editing trim start exceeds the source media duration.",
         )
-    end = entry.trim_end_seconds
+    end = entry.trim_end_seconds or probe.duration_seconds
     if end is None:
-        end = probe.duration_seconds or entry.trim_start_seconds + 0.001
-    if probe.duration_seconds is not None and end > probe.duration_seconds + TIMELINE_EPSILON:
+        raise _error(
+            "editing_timeline_duration_invalid",
+            "Editing needs a source duration or trim end to place the clip.",
+        )
+    tolerance = CODEX_CLIP_TOLERANCE if allow_padding else TIMELINE_EPSILON
+    if probe.duration_seconds is not None and end > probe.duration_seconds + tolerance:
         raise _error(
             "editing_timeline_duration_invalid",
             "Editing trim end exceeds the source media duration.",
         )
-    return max(end - entry.trim_start_seconds, 0.001)
+    return end - entry.trim_start_seconds
 
 
 def _timeline_duration(
@@ -448,37 +423,80 @@ def _timeline_duration(
     return sum(probe.duration_seconds or 0.0 for probe in probes)
 
 
-def _duration_matches(actual: float | None, expected: float) -> bool:
-    return actual is not None and abs(actual - expected) <= max(0.05, expected * 0.02)
+def _frame_at(seconds: float, fps: float) -> int:
+    # Round half-frames forward so a one-frame interval between two ties stays one frame.
+    return int(seconds * fps + 0.5 + 1e-9)
 
 
-def _gap_filters(
-    index: int,
-    duration: float,
-    *,
-    width: int,
-    height: int,
-    fps: float,
-) -> tuple[str, str]:
-    return (
-        f"color=c=black:s={width}x{height}:r={fps:.6f}:d={duration:.6f},"
-        f"format=yuv420p,setpts=PTS-STARTPTS[vgap{index}]",
-        f"anullsrc=r=48000:cl=stereo,atrim=duration={duration:.6f},"
-        f"asetpts=PTS-STARTPTS[agap{index}]",
-    )
+def _samples(start: int, end: int, fps: float) -> int:
+    return round(end * 48000 / fps) - round(start * 48000 / fps)
 
 
-def _trim_filter(
-    start: float,
-    end: float | None,
-    *,
-    audio: bool = False,
-) -> str:
-    name = "atrim" if audio else "trim"
-    result = f"{name}=start={start:.6f}"
+def _duration_matches(actual: float | None, expected: float, fps: float) -> bool:
+    # Containers and audio encoders may round the reported length by up to one frame.
+    return actual is not None and abs(actual - expected) <= 1 / fps + 0.001
+
+
+def _audio_trim(start: float, end: float | None) -> str:
+    result = f"atrim=start={start:.6f}"
     if end is not None:
         result += f":end={end:.6f}"
-    return result
+    return f"{result},asetpts=PTS-STARTPTS"
+
+
+def _transition_fade(entry: EditingVideoEntryV2, duration: float) -> str | None:
+    length = min(duration, entry.transition_duration_seconds)
+    if entry.transition == "fade" and length > 0:
+        return f"fade=t=out:st={duration - length:.6f}:d={length:.6f}"
+    return None
+
+
+def native_audio_filters(
+    entry: EditingVideoEntryV2, start_frame: int, end_frame: int, fps: float
+) -> str | None:
+    if not entry.preserve_native_audio or end_frame <= start_frame:
+        return None
+    samples = _samples(start_frame, end_frame, fps)
+    filters = [
+        _audio_trim(entry.trim_start_seconds, entry.trim_end_seconds),
+        "aresample=48000",
+        "aformat=sample_fmts=fltp:channel_layouts=stereo",
+        f"apad=whole_len={samples}",
+        f"atrim=end_sample={samples}",
+        f"volume={entry.volume:.6f}",
+    ]
+    if fade := _transition_fade(entry, (end_frame - start_frame) / fps):
+        filters.append(f"a{fade}")
+    return ",".join(filters)
+
+
+def soundtrack_input(path: Path) -> list[str]:
+    return ["-stream_loop", "-1", *local_media_input(path)]
+
+
+@dataclass(frozen=True)
+class Soundtrack:
+    start: float
+    end: float
+    filters: str
+
+
+def soundtrack_filters(
+    entry: EditingBgmEntryV2, timeline_duration: float, fps: float
+) -> Soundtrack:
+    duration = _frame_at(timeline_duration, fps) / fps
+    start = entry.trim_start_seconds
+    if entry.trim_end_seconds is not None:
+        duration = min(duration, entry.trim_end_seconds - start)
+    end = start + duration
+    filters = [_audio_trim(start, end), f"volume={entry.volume:.6f}"]
+    if entry.fade_in_seconds > 0:
+        filters.append(f"afade=t=in:st=0:d={entry.fade_in_seconds:.6f}")
+    if entry.fade_out_seconds > 0:
+        fade_start = max(duration - entry.fade_out_seconds, 0.0)
+        filters.append(f"afade=t=out:st={fade_start:.6f}:d={entry.fade_out_seconds:.6f}")
+    filters.extend(("aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo"))
+    return Soundtrack(start, end, ",".join(filters))
 
 
 def _geometry_filter(mode: str, *, width: int, height: int) -> str:

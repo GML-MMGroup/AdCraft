@@ -95,6 +95,11 @@ export function toSourceNodeSelection(
   };
 }
 
+export function projectAssetName(asset: ProjectAssetSummaryV2, title = asset.display_name) {
+  const name = title.trim();
+  return name && name !== asset.source_node_id && !/^node_[0-9a-f]{32}$/i.test(name) ? name : null;
+}
+
 export function toProjectAssetBrowserItem(asset: ProjectAssetSummaryV2): AgentAssetBrowserItem {
   return {
     id: `project:${asset.asset_id}`,

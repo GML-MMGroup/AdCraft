@@ -18,6 +18,8 @@ from app.persistence.project_deletion_repository import (
     require_workflow_not_purged,
 )
 from app.persistence.models import (
+    AgentCanvasBindingRow,
+    AgentCanvasNodeRow,
     AssetBindingRow,
     AssetCatalogRow,
     AssetEntityMemberRow,
@@ -43,6 +45,37 @@ from app.schemas.v2_asset_library import (
     AssetVersionMetadataV2,
     UpdateAssetLibraryEntityRequestV2,
 )
+
+
+def canvas_asset_is_referenced(connection: Connection, asset_id: str) -> bool:
+    node = AgentCanvasNodeRow
+    if connection.scalar(select(node.node_id).where(node.output_asset_id == asset_id).limit(1)):
+        return True
+    binding = AgentCanvasBindingRow
+    if connection.scalar(
+        select(binding.binding_id).where(binding.source_asset_id == asset_id).limit(1)
+    ):
+        return True
+    video = func.json_each(node.structured_content_json, "$.manifest.video_entries").table_valued(
+        "value"
+    )
+    return (
+        connection.scalar(
+            select(node.node_id)
+            .where(
+                node.node_type == "editing",
+                or_(
+                    func.json_extract(node.structured_content_json, "$.manifest.bgm.asset_id")
+                    == asset_id,
+                    select(video.c.value)
+                    .where(func.json_extract(video.c.value, "$.asset_id") == asset_id)
+                    .exists(),
+                ),
+            )
+            .limit(1)
+        )
+        is not None
+    )
 
 
 class V2AssetLibraryRepository:
@@ -453,6 +486,7 @@ class V2AssetLibraryRepository:
 
         try:
             with self._database.engine.begin() as connection:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
                 bound = connection.execute(
                     select(AssetBindingRow.binding_id).where(
                         AssetBindingRow.asset_id == asset_id,
@@ -464,7 +498,11 @@ class V2AssetLibraryRepository:
                         AssetEntityMemberRow.asset_id == asset_id
                     )
                 ).first()
-                if bound is not None or member is not None:
+                if (
+                    bound is not None
+                    or member is not None
+                    or canvas_asset_is_referenced(connection, asset_id)
+                ):
                     raise V2PersistenceError(
                         "asset_is_referenced",
                         "Referenced assets cannot be permanently deleted.",

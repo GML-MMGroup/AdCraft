@@ -7,7 +7,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
+from app.persistence.agent_canvas_repository import (
+    AgentCanvasWorkflowRepository,
+    repeat_if_overtaken,
+)
 from app.persistence.errors import V2PersistenceError
 from app.persistence.agent_canvas_editing_default_export_repository import DEFAULT_EXPORT_INTENT
 from app.schemas.agent_canvas import (
@@ -26,11 +29,17 @@ from app.schemas.agent_canvas_editing import (
     EditingSkippedInputV2,
     EditingVideoEntryV2,
 )
-from app.services.agent_canvas_editing_timeline import normalize_manifest
+from app.services.agent_canvas_editing_timeline import CODEX_CLIP_TOLERANCE as CODEX_CLIP_TOLERANCE
+from app.services.agent_canvas_editing_timeline import (
+    fit_manifest,
+    metadata_after_edit,
+    normalize_manifest,
+    playable_duration,
+)
 
 
-AssetResolver = Callable[[str], ProjectAssetSummaryV2]
-AssetPathResolver = Callable[[str], Path]
+AssetResolver = Callable[[str, str | None], ProjectAssetSummaryV2]
+AssetPathResolver = Callable[[str, str | None], Path]
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +50,7 @@ class ResolvedEditingMedia:
     node_id: str | None = None
     video_entry: EditingVideoEntryV2 | None = None
     bgm_entry: EditingBgmEntryV2 | None = None
+    allow_clip_padding: bool = False
 
     @property
     def reference_id(self) -> str:
@@ -86,21 +96,17 @@ class EditingNodeService:
         if node.node_type != "editing":
             raise _error("node_type_mismatch", "Node is not an Editing node.")
         content = EditingNodeContentV2.model_validate(node.structured_content)
-        self._validate_manifest_bindings_from_snapshot(
-            workflow,
-            node_id,
-            content.manifest,
+        selected = self._validate_manifest_bindings_from_snapshot(
+            workflow, node_id, content.manifest, reading=True
         )
-        manifest = self._response_manifest(
-            workflow,
-            node_id,
-            content.manifest,
-            current_manifest=content.manifest,
-        )
+        durations = self.source_durations(workflow, node_id, selected)
+        fitted = fit_manifest(selected, durations)
+        manifest = self._response_manifest(fitted, durations)
         return content.model_copy(
             update={
                 "manifest": manifest,
-                "preview": self._preview_from_manifest(workflow, manifest),
+                "dirty": content.dirty or fitted != content.manifest,
+                "preview": self._preview_from_manifest(workflow, node_id, manifest),
             }
         )
 
@@ -112,6 +118,25 @@ class EditingNodeService:
         *,
         expected_revision: int,
         automatic_default: bool = False,
+    ) -> CanvasNodeV2:
+        return repeat_if_overtaken(
+            lambda: self._update_manifest(
+                workflow_id,
+                node_id,
+                manifest,
+                expected_revision=expected_revision,
+                automatic_default=automatic_default,
+            )
+        )
+
+    def _update_manifest(
+        self,
+        workflow_id: str,
+        node_id: str,
+        manifest: EditingManifestV2,
+        *,
+        expected_revision: int,
+        automatic_default: bool,
     ) -> CanvasNodeV2:
         node = self._require_editing_node(workflow_id, node_id)
         workflow = self._workflows.get_workflow(workflow_id)
@@ -143,7 +168,7 @@ class EditingNodeService:
             update={
                 "structured_content": updated_content.model_dump(mode="json"),
                 "metadata": {
-                    **node.metadata,
+                    **metadata_after_edit(node, current.manifest, updated_manifest),
                     **(
                         {DEFAULT_EXPORT_INTENT: False}
                         if not automatic_default and DEFAULT_EXPORT_INTENT in node.metadata
@@ -154,7 +179,11 @@ class EditingNodeService:
                 "updated_at": datetime.now(timezone.utc),
             }
         )
-        self._workflows.update_node(updated, expected_revision=expected_revision)
+        self._workflows.update_node(
+            updated,
+            expected_revision=expected_revision,
+            expected_updated_at=node.updated_at,
+        )
         return updated
 
     def build_preview(
@@ -180,6 +209,8 @@ class EditingNodeService:
             raise _error("node_not_found", "Node was not found.")
         if node.node_type != "editing":
             raise _error("node_type_mismatch", "Node is not an Editing node.")
+        if manifest is None:
+            return self.content_from_snapshot(workflow, node_id).preview
         current_manifest = EditingNodeContentV2.model_validate(node.structured_content).manifest
         selected = self._canonical_manifest(
             workflow,
@@ -187,15 +218,17 @@ class EditingNodeService:
             manifest or current_manifest,
             current_manifest=current_manifest,
         )
-        return self._preview_from_manifest(workflow, selected)
+        return self._preview_from_manifest(workflow, node_id, selected)
 
     def _preview_from_manifest(
         self,
         workflow: AgentCanvasWorkflowV2,
+        node_id: str,
         selected: EditingManifestV2,
     ) -> EditingPreviewV2:
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
         nodes = {item.node_id: item for item in workflow.nodes}
+        planned = nodes[node_id].metadata.get("codex_plan_purpose") == "film"
         clips: list[EditingPreviewClipV2] = []
         warnings: list[str] = []
         ordered_entries = sorted(
@@ -216,6 +249,7 @@ class EditingNodeService:
                 source=source,
                 resolver=self._asset_resolver,
             )
+            asset = _playable_asset(entry, asset, planned)
             warning = _entry_warning(entry, source=source, asset=asset)
             clips.append(
                 EditingPreviewClipV2(
@@ -272,28 +306,16 @@ class EditingNodeService:
             warnings=tuple(warnings),
         )
 
+    @staticmethod
     def _response_manifest(
-        self,
-        workflow: AgentCanvasWorkflowV2,
-        node_id: str,
-        manifest: EditingManifestV2,
-        *,
-        current_manifest: EditingManifestV2 | None = None,
+        manifest: EditingManifestV2, durations: dict[tuple[str, str], float]
     ) -> EditingManifestV2:
-        try:
-            return self._canonical_manifest(
-                workflow,
-                node_id,
-                manifest,
-                current_manifest=current_manifest,
-            )
-        except V2PersistenceError as error:
-            if (
-                error.code != "editing_timeline_duration_invalid"
-                or manifest.timeline_duration_seconds is not None
-            ):
-                raise
+        if manifest.timeline_duration_seconds is not None:
             return manifest
+        if any(durations.get(entry.source_key, 0) <= 0 for entry in manifest.video_entries):
+            return manifest
+        # Legacy provider timelines store an ordered list without a fixed extent.
+        return normalize_manifest(manifest, source_durations=durations)
 
     def _canonical_manifest(
         self,
@@ -306,10 +328,10 @@ class EditingNodeService:
         return normalize_manifest(
             manifest,
             current_manifest=current_manifest,
-            source_durations=self._source_durations(workflow, node_id, manifest),
+            source_durations=self.source_durations(workflow, node_id, manifest),
         )
 
-    def _source_durations(
+    def source_durations(
         self,
         workflow: AgentCanvasWorkflowV2,
         node_id: str,
@@ -317,61 +339,63 @@ class EditingNodeService:
     ) -> dict[tuple[str, str], float]:
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
         nodes = {node.node_id: node for node in workflow.nodes}
-        durations: dict[tuple[str, str], float] = {}
-        for entry in manifest.video_entries:
-            source = (
-                _source_node(bindings.get(entry.binding_id), nodes)
-                if entry.binding_id is not None
-                else None
-            )
-            asset = _entry_asset(entry, source=source, resolver=self._asset_resolver)
-            if asset is not None and asset.duration_seconds is not None:
-                durations[entry.source_key] = asset.duration_seconds
-        return durations
+        return _manifest_source_durations(
+            manifest,
+            bindings=bindings,
+            nodes=nodes,
+            resolver=self._asset_resolver,
+            planned=nodes[node_id].metadata.get("codex_plan_purpose") == "film",
+        )
 
     def _validate_manifest_bindings_from_snapshot(
         self,
         workflow: AgentCanvasWorkflowV2,
         node_id: str,
         manifest: EditingManifestV2,
-    ) -> None:
+        *,
+        reading: bool = False,
+    ) -> EditingManifestV2:
         nodes = {node.node_id: node for node in workflow.nodes}
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
-        for entry in manifest.video_entries:
-            if entry.binding_id is not None:
-                binding = bindings.get(entry.binding_id)
-                source = _manifest_binding_source(
-                    binding,
-                    nodes,
-                    target_node_id=node_id,
-                    input_role="video_reference",
-                )
-                if source.node_type != "video":
-                    raise _error(
-                        "editing_manifest_invalid",
-                        "Editing video bindings must reference Video nodes.",
-                    )
-                continue
-            asset = _required_asset(self._asset_resolver, entry.asset_id)
-            _validate_project_asset(workflow.workflow_id, workflow.project_id, asset, "video")
-        if manifest.bgm is None:
-            return
-        if manifest.bgm.binding_id is not None:
-            binding = bindings.get(manifest.bgm.binding_id)
+
+        def present(entry: EditingVideoEntryV2 | EditingBgmEntryV2) -> bool:
+            kind = "video" if isinstance(entry, EditingVideoEntryV2) else "audio"
+            if entry.binding_id is None:
+                resolve = _safe_asset if reading else _required_asset
+                asset = resolve(self._asset_resolver, entry.asset_id)
+                if asset is None:
+                    return False
+                validate_editing_asset(workflow, asset, kind)
+                return True
+            binding = bindings.get(entry.binding_id)
+            # Old databases can contain a saved cut whose edge was deleted.
+            # Keep new authoring strict while letting the user open and undo it.
+            if reading and _source_node(binding, nodes) is None:
+                return False
             source = _manifest_binding_source(
                 binding,
                 nodes,
                 target_node_id=node_id,
-                input_role="audio_reference",
+                input_role=f"{kind}_reference",
             )
-            if source.node_type != "audio" or source.creative_role != "bgm":
+            if kind == "video" and source.node_type != "video":
+                raise _error(
+                    "editing_manifest_invalid",
+                    "Editing video bindings must reference Video nodes.",
+                )
+            if kind == "audio" and (source.node_type != "audio" or source.creative_role != "bgm"):
                 raise _error(
                     "editing_audio_role_invalid",
                     "Editing audio input must use the bgm creative role.",
                 )
-            return
-        asset = _required_asset(self._asset_resolver, manifest.bgm.asset_id)
-        _validate_project_asset(workflow.workflow_id, workflow.project_id, asset, "audio")
+            return True
+
+        return manifest.model_copy(
+            update={
+                "video_entries": tuple(entry for entry in manifest.video_entries if present(entry)),
+                "bgm": manifest.bgm if manifest.bgm and present(manifest.bgm) else None,
+            }
+        )
 
     def _require_editing_node(self, workflow_id: str, node_id: str) -> CanvasNodeV2:
         node = self._workflows.get_node(workflow_id, node_id)
@@ -400,8 +424,18 @@ class EditingInputResolver:
         manifest: EditingManifestV2,
     ) -> ResolvedEditingInputs:
         workflow = self._workflows.get_workflow(workflow_id)
+        return self.resolve_snapshot(workflow, node_id, manifest)
+
+    def resolve_snapshot(
+        self,
+        workflow: AgentCanvasWorkflowV2,
+        node_id: str,
+        manifest: EditingManifestV2,
+    ) -> ResolvedEditingInputs:
+        """Resolve against the same graph used to read the manifest."""
         bindings = {binding.binding_id: binding for binding in workflow.bindings}
         nodes = {node.node_id: node for node in workflow.nodes}
+        planned = nodes[node_id].metadata.get("codex_plan_purpose") == "film"
         manifest = normalize_manifest(
             manifest,
             source_durations=_manifest_source_durations(
@@ -409,6 +443,7 @@ class EditingInputResolver:
                 bindings=bindings,
                 nodes=nodes,
                 resolver=self._asset_resolver,
+                planned=planned,
             ),
         )
         videos: list[ResolvedEditingMedia] = []
@@ -437,16 +472,13 @@ class EditingInputResolver:
                 asset = _required_asset(
                     self._asset_resolver,
                     source.output_asset_id if source is not None else entry.asset_id,
+                    source.output_asset_version_id if source is not None else None,
                 )
-                _validate_project_asset(
-                    workflow_id,
-                    workflow.project_id,
-                    asset,
-                    "video",
-                )
-                if asset.status != "ready" or not _entry_trim_is_valid(entry, asset):
+                validate_editing_asset(workflow, asset, "video", source=source)
+                playable = _playable_asset(entry, asset, planned)
+                if asset.status != "ready" or not _entry_trim_is_valid(entry, playable):
                     raise ValueError("Editing video input is not available.")
-                path = self._path_resolver(asset.asset_id)
+                path = self._path_resolver(asset.asset_id, asset.version_id)
                 if not path.is_file():
                     raise OSError("Editing video file is unavailable.")
             except (LookupError, OSError, ValueError, V2PersistenceError):
@@ -466,6 +498,7 @@ class EditingInputResolver:
                     binding_id=entry.binding_id,
                     node_id=source.node_id if source else None,
                     video_entry=entry,
+                    allow_clip_padding=planned,
                 )
             )
         if not videos:
@@ -487,16 +520,12 @@ class EditingInputResolver:
                     asset = _required_asset(
                         self._asset_resolver,
                         source.output_asset_id if source is not None else bgm_entry.asset_id,
+                        source.output_asset_version_id if source is not None else None,
                     )
-                    _validate_project_asset(
-                        workflow_id,
-                        workflow.project_id,
-                        asset,
-                        "audio",
-                    )
+                    validate_editing_asset(workflow, asset, "audio", source=source)
                     if asset.status != "ready" or not _entry_trim_is_valid(bgm_entry, asset):
                         raise ValueError("Editing BGM input is not available.")
-                    path = self._path_resolver(asset.asset_id)
+                    path = self._path_resolver(asset.asset_id, asset.version_id)
                     if not path.is_file():
                         raise OSError("Editing BGM file is unavailable.")
                     bgm = ResolvedEditingMedia(
@@ -543,6 +572,7 @@ def _entry_asset(
     return _safe_asset(
         resolver,
         source.output_asset_id if source is not None else entry.asset_id,
+        source.output_asset_version_id if source is not None else None,
     )
 
 
@@ -552,18 +582,33 @@ def _manifest_source_durations(
     bindings: dict[str, CanvasBindingV2],
     nodes: dict[str, CanvasNodeV2],
     resolver: AssetResolver,
+    planned: bool,
 ) -> dict[tuple[str, str], float]:
     durations: dict[tuple[str, str], float] = {}
-    for entry in manifest.video_entries:
+    for entry in (*manifest.video_entries, *((manifest.bgm,) if manifest.bgm else ())):
         source = (
             _source_node(bindings.get(entry.binding_id), nodes)
             if entry.binding_id is not None
             else None
         )
         asset = _entry_asset(entry, source=source, resolver=resolver)
+        if isinstance(entry, EditingVideoEntryV2):
+            asset = _playable_asset(entry, asset, planned)
         if asset is not None and asset.duration_seconds is not None:
             durations[entry.source_key] = asset.duration_seconds
     return durations
+
+
+def _playable_asset(
+    entry: EditingVideoEntryV2,
+    asset: ProjectAssetSummaryV2 | None,
+    planned: bool,
+) -> ProjectAssetSummaryV2 | None:
+    if planned and asset is not None and asset.duration_seconds:
+        duration = playable_duration(entry, asset.duration_seconds)
+        if duration != asset.duration_seconds:
+            return asset.model_copy(update={"duration_seconds": duration})
+    return asset
 
 
 def _entry_warning(
@@ -660,11 +705,12 @@ def _skip_reason(node: CanvasNodeV2) -> str | None:
 def _safe_asset(
     resolver: AssetResolver,
     asset_id: str | None,
+    version_id: str | None = None,
 ) -> ProjectAssetSummaryV2 | None:
     if asset_id is None:
         return None
     try:
-        return resolver(asset_id)
+        return resolver(asset_id, version_id)
     except (LookupError, V2PersistenceError):
         return None
 
@@ -672,8 +718,9 @@ def _safe_asset(
 def _required_asset(
     resolver: AssetResolver,
     asset_id: str | None,
+    version_id: str | None = None,
 ) -> ProjectAssetSummaryV2:
-    asset = _safe_asset(resolver, asset_id)
+    asset = _safe_asset(resolver, asset_id, version_id)
     if asset is None:
         raise _error(
             "editing_manifest_invalid",
@@ -682,18 +729,32 @@ def _required_asset(
     return asset
 
 
-def _validate_project_asset(
-    workflow_id: str,
-    project_id: str,
+def validate_editing_asset(
+    workflow: AgentCanvasWorkflowV2,
     asset: ProjectAssetSummaryV2,
     media_type: str,
+    *,
+    source: CanvasNodeV2 | None = None,
 ) -> None:
     if asset.media_type != media_type:
         raise _error(
             "editing_manifest_invalid",
             f"Editing {media_type} entries must reference {media_type} Assets.",
         )
-    if asset.workflow_id not in {None, workflow_id} and asset.project_id != project_id:
+    # Provider-era copies share the original asset. A binding grants access
+    # only to the immutable take selected on this project's source node.
+    if (
+        source is not None
+        and source.workflow_id == workflow.workflow_id
+        and source.output_asset_id == asset.asset_id
+        and source.output_asset_version_id
+        and source.output_asset_version_id == asset.version_id
+    ):
+        return
+    if (
+        asset.workflow_id not in {None, workflow.workflow_id}
+        and asset.project_id != workflow.project_id
+    ):
         raise _error(
             "editing_manifest_invalid",
             "Editing Asset references must belong to the current Project.",

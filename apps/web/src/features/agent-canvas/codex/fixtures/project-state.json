@@ -1,0 +1,355 @@
+{
+  "project_id": "proj_example",
+  "workflow_id": "adwf_v2_example",
+  "project_name": "宜宾燃面",
+  "generation_executor": "codex",
+  "provider_node_ids": [],
+  "connection": {
+    "connected": true,
+    "session": {
+      "session_id": "cxs_example0001",
+      "workflow_id": null,
+      "label": "宜宾燃面 · 主代理",
+      "client_version": "codex 0.180.0",
+      "abilities": {
+        "text": {
+          "state": "available",
+          "tool": null,
+          "model": "gpt-6.3-astra",
+          "runs_in": "both",
+          "reason": null
+        },
+        "reference_input": {
+          "state": "available",
+          "tool": "image_gen.imagegen",
+          "model": null,
+          "runs_in": "both",
+          "reason": null
+        },
+        "image": {
+          "state": "available",
+          "tool": "image_gen.imagegen",
+          "model": null,
+          "runs_in": "both",
+          "reason": null
+        },
+        "video": {
+          "state": "unavailable",
+          "tool": null,
+          "model": null,
+          "runs_in": null,
+          "reason": "当前会话没有视频生成工具。"
+        },
+        "audio": {
+          "state": "available",
+          "tool": "sound.generate_audio",
+          "model": null,
+          "runs_in": "both",
+          "reason": null
+        },
+        "file_return": {
+          "state": "available",
+          "tool": "adcraft_submit",
+          "model": null,
+          "runs_in": "main",
+          "reason": null
+        }
+      },
+      "agent_model": {
+        "requested": "gpt-6.3-astra",
+        "used": "gpt-6.3-astra",
+        "available": [
+          "gpt-6.3-astra",
+          "gpt-6.2-sol"
+        ],
+        "reason": null
+      },
+      "connected": true,
+      "created_at": "2026-12-30T10:00:00Z",
+      "last_seen_at": "2026-12-30T10:05:42Z",
+      "ended_at": null
+    }
+  },
+  "nodes": [
+    {
+      "node_id": "node_upload",
+      "executor": "codex",
+      "executor_source": "project",
+      "task": null,
+      "queued": null,
+      "rewritten": false
+    },
+    {
+      "node_id": "node_product_main",
+      "executor": "codex",
+      "executor_source": "project",
+      "task": {
+        "task_id": "cxt_1",
+        "project_id": "proj_example",
+        "workflow_id": "adwf_v2_example",
+        "execution_id": "exec_1",
+        "node_id": "node_product_main",
+        "attempt_no": 1,
+        "kind": "image",
+        "node_type": "image",
+        "creative_role": "product",
+        "title": "产品主图",
+        "shot_number": null,
+        "status": "succeeded",
+        "stage": null,
+        "stage_note": null,
+        "claim": {
+          "session_id": "cxs_example0001",
+          "agent": {
+            "role": "image",
+            "label": "图片子代理 1",
+            "model": "gpt-6.3-astra"
+          },
+          "claimed_at": "2026-12-30T10:02:10Z",
+          "expires_at": "2026-12-30T10:32:10Z",
+          "expired": false,
+          "count": 1,
+          "own_file": false
+        },
+        "input_version": "9a7100794fb76740bcf302148103fad9be10d18606fcad17f1976bfcba30d816",
+        "result": {
+          "execution": {
+            "agent": {
+              "role": "image",
+              "label": "图片子代理 1",
+              "model": "gpt-6.3-astra"
+            },
+            "method": "native_tool",
+            "tool": "image_gen.imagegen",
+            "model": null
+          },
+          "review_note": "单独一碗燃面，没有边框、文字和拼图。",
+          "asset_id": "asset_product",
+          "version_id": "version_product_1",
+          "version_no": 1,
+          "text_version_id": null,
+          "media": {
+            "mime_type": "image/png",
+            "size_bytes": 2583338,
+            "sha256": "2cea274d0bedc39ec4ab6ba9e59ec889e3ed6fb56a1cf088a64d9b383378dc97",
+            "width": 1672,
+            "height": 941,
+            "duration_seconds": null,
+            "frame_rate": null,
+            "has_audio": null
+          },
+          "contains_version_ids": [],
+          "notices": [
+            {
+              "code": "image_size_differs",
+              "message": "Returned 1672x941 instead of the preferred 2560x1440.",
+              "retryable": false,
+              "details": {
+                "width": 1672,
+                "height": 941
+              }
+            }
+          ],
+          "submitted_at": "2026-12-30T10:05:42Z"
+        },
+        "error": null,
+        "brief": null,
+        "revision": 5,
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:02:10Z",
+        "finished_at": "2026-12-30T10:05:42Z"
+      },
+      "queued": null,
+      "rewritten": false
+    },
+    {
+      "node_id": "node_keyframe_1",
+      "executor": "codex",
+      "executor_source": "project",
+      "task": {
+        "task_id": "cxt_2",
+        "project_id": "proj_example",
+        "workflow_id": "adwf_v2_example",
+        "execution_id": "exec_1",
+        "node_id": "node_keyframe_1",
+        "attempt_no": 1,
+        "kind": "image",
+        "node_type": "image",
+        "creative_role": "general_image",
+        "title": "第 1 镜关键帧",
+        "shot_number": 1,
+        "status": "claimed",
+        "stage": "generating",
+        "stage_note": "正在生成第 1 镜关键帧",
+        "claim": {
+          "session_id": "cxs_example0001",
+          "agent": {
+            "role": "image",
+            "label": "图片子代理 1",
+            "model": "gpt-6.3-astra"
+          },
+          "claimed_at": "2026-12-30T10:02:10Z",
+          "expires_at": "2026-12-30T10:32:10Z",
+          "expired": false,
+          "count": 1,
+          "own_file": false
+        },
+        "input_version": "9c62b3af222a209715636ea3d1b21b97e337469315773a62f8538aee71ab74f8",
+        "result": null,
+        "error": null,
+        "brief": null,
+        "revision": 3,
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:02:10Z",
+        "finished_at": null
+      },
+      "queued": null,
+      "rewritten": false
+    },
+    {
+      "node_id": "node_keyframe_2",
+      "executor": "codex",
+      "executor_source": "project",
+      "task": {
+        "task_id": "cxt_3",
+        "project_id": "proj_example",
+        "workflow_id": "adwf_v2_example",
+        "execution_id": "exec_1",
+        "node_id": "node_keyframe_2",
+        "attempt_no": 1,
+        "kind": "image",
+        "node_type": "image",
+        "creative_role": "general_image",
+        "title": "第 2 镜关键帧",
+        "shot_number": 2,
+        "status": "waiting",
+        "stage": null,
+        "stage_note": null,
+        "claim": null,
+        "input_version": "b7d5209e9cbb65a082b591f283b276a5523e3a6b888a1a9c37138b85bcbef820",
+        "result": null,
+        "error": null,
+        "brief": null,
+        "revision": 1,
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:02:10Z",
+        "finished_at": null
+      },
+      "queued": null,
+      "rewritten": false
+    },
+    {
+      "node_id": "node_clip_1",
+      "executor": "codex",
+      "executor_source": "project",
+      "task": null,
+      "queued": {
+        "node_id": "node_clip_1",
+        "title": "第 1 镜视频",
+        "kind": "video",
+        "shot_number": 1,
+        "waiting_for_node_ids": [
+          "node_keyframe_1"
+        ]
+      },
+      "rewritten": false
+    },
+    {
+      "node_id": "node_clip_3",
+      "executor": "codex",
+      "executor_source": "project",
+      "task": {
+        "task_id": "cxt_4",
+        "project_id": "proj_example",
+        "workflow_id": "adwf_v2_example",
+        "execution_id": "exec_1",
+        "node_id": "node_clip_3",
+        "attempt_no": 1,
+        "kind": "video",
+        "node_type": "video",
+        "creative_role": "general_video",
+        "title": "第 3 镜视频",
+        "shot_number": 3,
+        "status": "blocked",
+        "stage": null,
+        "stage_note": null,
+        "claim": null,
+        "input_version": "f5785a187afb357624d85db28dc27aee1f9366cc17da382273f0d0a00b7b8e47",
+        "result": null,
+        "error": {
+          "code": "codex_ability_missing",
+          "message": "当前会话没有视频生成工具。",
+          "retryable": false,
+          "details": {
+            "ability": "video"
+          }
+        },
+        "brief": null,
+        "revision": 2,
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:02:10Z",
+        "finished_at": "2026-12-30T10:02:10Z"
+      },
+      "queued": null,
+      "rewritten": false
+    },
+    {
+      "node_id": "node_music",
+      "executor": "codex",
+      "executor_source": "project",
+      "task": {
+        "task_id": "cxt_5",
+        "project_id": "proj_example",
+        "workflow_id": "adwf_v2_example",
+        "execution_id": "exec_1",
+        "node_id": "node_music",
+        "attempt_no": 1,
+        "kind": "audio",
+        "node_type": "audio",
+        "creative_role": "bgm",
+        "title": "背景音乐",
+        "shot_number": null,
+        "status": "failed",
+        "stage": null,
+        "stage_note": null,
+        "claim": {
+          "session_id": "cxs_example0001",
+          "agent": {
+            "role": "audio",
+            "label": "声音子代理",
+            "model": "gpt-6.3-astra"
+          },
+          "claimed_at": "2026-12-30T10:02:10Z",
+          "expires_at": "2026-12-30T10:32:10Z",
+          "expired": false,
+          "count": 1,
+          "own_file": false
+        },
+        "input_version": "5f9ab0c1093070ffe1c8a725847cf3bc219991ef40cdf769214c3dd4474b8ddd",
+        "result": null,
+        "error": {
+          "code": "codex_tool_error",
+          "message": "声音工具两次超时。",
+          "retryable": true,
+          "details": {}
+        },
+        "brief": null,
+        "revision": 4,
+        "created_at": "2026-12-30T10:00:00Z",
+        "updated_at": "2026-12-30T10:02:10Z",
+        "finished_at": "2026-12-30T10:05:42Z"
+      },
+      "queued": null,
+      "rewritten": false
+    }
+  ],
+  "counts": {
+    "waiting": 1,
+    "claimed": 1,
+    "succeeded": 1,
+    "blocked": 1,
+    "failed": 1
+  },
+  "queued_count": 1,
+  "updated_at": "2026-12-30T10:05:42Z"
+}

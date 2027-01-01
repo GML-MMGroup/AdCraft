@@ -296,7 +296,7 @@ class ParentDerivedMaterializationCoordinator:
             workflow_id=parent.workflow_id,
             conversation_id=conversation_id,
             action_turn_id=turn_id,
-            action="select_option",
+            action="custom_direction" if parent.action == "custom_direction" else "select_option",
             selection_actor="agent",
             selection_reason="Continue the accepted identity as its derived reference.",
             capability_id=parent.capability_id,

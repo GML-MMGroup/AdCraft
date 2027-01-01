@@ -5,20 +5,27 @@ from __future__ import annotations
 import hashlib
 import mimetypes
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
+from app.persistence.agent_canvas_codex_tasks import get_row, transaction
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.errors import V2PersistenceError
 from app.persistence.project_deletion_repository import (
     require_asset_not_purged,
     require_workflow_not_purged,
 )
-from app.schemas.agent_canvas import ProjectAssetSummaryV2
+from app.schemas.agent_canvas import (
+    AgentCanvasWorkflowV2,
+    OmittedOptionalInputV2,
+    ProjectAssetSummaryV2,
+)
 from app.schemas.agent_canvas_runtime import (
+    GeneratedAssetOmittedInputV2,
     GeneratedAssetProvenanceV2,
     PublishedMediaFactsV2,
 )
@@ -39,7 +46,9 @@ from app.schemas.v2_asset_library import (
     AssetVersionCreate,
     AssetVersionMetadataV2,
 )
+from app.services.agent_canvas_orphan_objects import remove_unreferenced_object
 from app.services.v2_storage_adapter import StorageAdapter
+from app.services.agent_canvas_codex_files import handoff_path
 from app.services.v2_asset_renditions import V2AssetRenditionService
 from app.services.agent_canvas_asset_reference_resolver import (
     AgentCanvasAssetReferenceResolver,
@@ -109,6 +118,7 @@ class AgentCanvasAssetService:
         media_type: str,
         idempotency_key: str,
         source_semantic_role: str | None = None,
+        cutia_editor_id: str | None = None,
     ) -> ProjectAssetSummaryV2:
         _validate_upload(media_type, mime_type, content, idempotency_key)
         asset_id = _stable_identifier("asset", workflow_id, idempotency_key)
@@ -133,7 +143,18 @@ class AgentCanvasAssetService:
         staging = self._data_dir / "v2" / "staging" / f"{uuid4().hex}.{extension}.upload"
         staging.parent.mkdir(parents=True, exist_ok=True)
         staging.write_bytes(content)
+        duration = None
+        if media_type in ("video", "audio"):
+            probe = self._media_facts_probe(staging, media_type)
+            if not probe.error and probe.duration_seconds and probe.duration_seconds > 0:
+                duration = probe.duration_seconds
         storage_key = self._storage.content_storage_key(checksum, extension)
+        # The library can copy a render before the editor saves its timeline.
+        pending = (
+            {"codex_preview_only": True, "cutia_pending_editor": cutia_editor_id}
+            if cutia_editor_id
+            else {}
+        )
         version = self._publish_asset_version(
             AssetRecordCreate(
                 asset_id=asset_id,
@@ -148,12 +169,14 @@ class AgentCanvasAssetService:
                 sha256=checksum,
                 size_bytes=len(content),
                 mime_type=mime_type,
+                duration_seconds=duration,
                 source_workflow_id=workflow_id,
                 metadata={
                     "display_name": title,
                     "original_filename": Path(filename).name,
                     "source_type": "upload",
                     "source_semantic_role": source_semantic_role,
+                    **pending,
                 },
             ),
             staging=staging,
@@ -162,7 +185,9 @@ class AgentCanvasAssetService:
         self._notify_version_published(version)
         return self._asset_summary(version)
 
-    def resolve_asset(self, asset_id: str) -> ProjectAssetSummaryV2:
+    def resolve_asset(self, asset_id: str, version_id: str | None = None) -> ProjectAssetSummaryV2:
+        if version_id:
+            return self.resolve_asset_version(asset_id, version_id)
         version = self._assets.find_version(asset_id=asset_id)
         if version is None:
             raise V2PersistenceError(
@@ -240,10 +265,10 @@ class AgentCanvasAssetService:
             )
         return self._asset_summary(version)
 
-    def resolve_asset_path(self, asset_id: str) -> Path:
+    def resolve_asset_path(self, asset_id: str, version_id: str | None = None) -> Path:
         """Resolve a registered asset to its canonical local object path."""
 
-        version = self._assets.find_version(asset_id=asset_id)
+        version = self._assets.find_version(asset_id=asset_id, version_id=version_id)
         if version is None:
             raise V2PersistenceError(
                 "asset_not_found",
@@ -343,7 +368,8 @@ class AgentCanvasAssetService:
         node = next((item for item in workflow.nodes if item.node_id == node_id), None)
         generated_provenance = _generated_provenance(
             provenance,
-            workflow_id=workflow_id,
+            workflow=workflow,
+            assets=self._assets,
             node_id=node_id,
             execution_id=execution_id,
             node_revision=(node.revision if node is not None else 1),
@@ -436,6 +462,7 @@ class AgentCanvasAssetService:
         require_native_audio: bool = False,
         publication_intent_id: str | None = None,
         before_object_publish: PreparedObjectCallback | None = None,
+        export_files: tuple[Path, Path] | None = None,
         accepted_node_revision: int | None = None,
     ) -> PreparedNodeResultV2:
         """Prepare verified bytes without publishing product Asset metadata."""
@@ -447,7 +474,9 @@ class AgentCanvasAssetService:
                 stage="agent_canvas_asset_service",
             )
         checksum = hashlib.sha256(content).hexdigest()
-        asset_id = _stable_identifier("asset", workflow_id, node_id, fingerprint)
+        # A restored or missing export can require a fresh render of the identical cut.
+        identity = execution_id if source_type == "editing_export" else fingerprint
+        asset_id = _stable_identifier("asset", workflow_id, node_id, identity)
         version_id = f"version_{asset_id}"
         extension = _extension(filename, mime_type)
         storage_key = self._storage.content_storage_key(checksum, extension)
@@ -471,7 +500,8 @@ class AgentCanvasAssetService:
             "publication_id": fingerprint,
             "generated_asset_provenance": _generated_provenance(
                 dict(publication_metadata or {}),
-                workflow_id=workflow_id,
+                workflow=workflow,
+                assets=self._assets,
                 node_id=node_id,
                 execution_id=execution_id,
                 node_revision=node_revision,
@@ -498,16 +528,23 @@ class AgentCanvasAssetService:
         )
         if before_object_publish is not None:
             before_object_publish(planned)
-        staging = (
-            self._data_dir
-            / "v2"
-            / "runs"
-            / workflow_id
-            / "staging"
-            / f"{asset_id}.{extension}.part"
-        )
-        staging.parent.mkdir(parents=True, exist_ok=True)
-        staging.write_bytes(content)
+        task_id = metadata.get("provider_task_id")
+        codex = isinstance(task_id, str) and fingerprint == f"codex-task:{task_id}"
+        if codex:
+            staging = handoff_path(self._data_dir, workflow_id, task_id)
+        elif export_files:
+            staging = export_files[0]
+        else:
+            staging = (
+                self._data_dir
+                / "v2"
+                / "runs"
+                / workflow_id
+                / "staging"
+                / f"{asset_id}.{extension}.part"
+            )
+            staging.parent.mkdir(parents=True, exist_ok=True)
+            staging.write_bytes(content)
         facts = self._probe_generated_media(
             staging,
             mime_type=mime_type,
@@ -515,7 +552,23 @@ class AgentCanvasAssetService:
             size_bytes=len(content),
             require_native_audio=require_native_audio,
         )
-        published_storage_key = self._storage.publish_verified_file(staging, checksum, extension)
+
+        @contextmanager
+        def guard_handoff() -> Iterator[None]:
+            # A cancellation can release the publication lease during the probe or copy.
+            with transaction(self._assets.database) as connection:
+                row = get_row(connection, workflow_id, task_id)
+                if row["status"] != "publishing" or row["result_digest"] != checksum:
+                    raise V2PersistenceError("codex_task_closed", "The Codex attempt has ended.")
+                yield
+
+        published_storage_key = self._storage.publish_verified_file(
+            staging,
+            checksum,
+            extension,
+            handoff_guard=guard_handoff() if codex else None,
+            export_copy=export_files[1] if export_files else None,
+        )
         if published_storage_key != storage_key:
             raise V2PersistenceError(
                 "v2_storage_key_invalid",
@@ -834,17 +887,11 @@ class AgentCanvasAssetService:
         return "props" if entity_type == "product" else _library_category(entity_type)
 
     def delete_asset(self, asset_id: str) -> None:
-        if self._workflows.asset_is_referenced(asset_id):
-            raise V2PersistenceError(
-                "asset_is_referenced",
-                "Referenced assets cannot be permanently deleted.",
-                stage="agent_canvas_asset_service",
-            )
         storage_keys = self._assets.delete_asset(asset_id)
         for storage_key in storage_keys:
-            if self._storage_key_is_shared(storage_key):
-                continue
-            self._storage.resolve_local_path(storage_key).unlink(missing_ok=True)
+            remove_unreferenced_object(
+                self._assets.database, storage_key, self._storage.resolve_local_path(storage_key)
+            )
 
     def _require_ready_version(
         self,
@@ -864,9 +911,6 @@ class AgentCanvasAssetService:
                 stage="agent_canvas_asset_service",
             )
         return version
-
-    def _storage_key_is_shared(self, storage_key: str) -> bool:
-        return self._assets.count_versions_with_storage_key(storage_key) > 0
 
     def _asset_summary(self, version: AssetVersionMetadataV2) -> ProjectAssetSummaryV2:
         workflow_id = version.source_workflow_id
@@ -1069,7 +1113,8 @@ def _optional_nonnegative_float(value: object) -> float | None:
 def _generated_provenance(
     metadata: Mapping[str, object],
     *,
-    workflow_id: str,
+    workflow: AgentCanvasWorkflowV2,
+    assets: V2AssetLibraryRepository,
     node_id: str,
     execution_id: str,
     node_revision: int,
@@ -1102,6 +1147,9 @@ def _generated_provenance(
         requested_parameters=_json_mapping(metadata.get("requested_parameters")),
         effective_parameters=_json_mapping(metadata.get("effective_parameters")),
         normalizations=_generated_normalizations(metadata.get("normalizations")),
+        omitted_optional_inputs=_generated_omissions(
+            metadata.get("omitted_optional_inputs"), workflow, assets
+        ),
         source_asset_version_ids=tuple(
             item
             for item in metadata.get("source_asset_version_ids", ())
@@ -1110,6 +1158,39 @@ def _generated_provenance(
         if isinstance(metadata.get("source_asset_version_ids"), (list, tuple))
         else (),
     )
+
+
+def _generated_omissions(
+    value: object,
+    workflow: AgentCanvasWorkflowV2,
+    assets: V2AssetLibraryRepository,
+) -> tuple[GeneratedAssetOmittedInputV2, ...]:
+    if not isinstance(value, (list, tuple)) or not value:
+        return ()
+    omitted = [OmittedOptionalInputV2.model_validate(item) for item in value]
+    nodes = {node.node_id: node for node in workflow.nodes}
+    versions = assets.find_versions_by_id(
+        tuple(
+            item.asset_version_id
+            for item in omitted
+            if not item.source_node_id and item.asset_version_id
+        )
+    )
+    result = []
+    for item in omitted:
+        source = nodes.get(item.source_node_id) if item.source_node_id else None
+        version = versions.get(item.asset_version_id) if item.asset_version_id else None
+        title = source.title if source else None
+        if not item.source_node_id and version and version.asset_id == item.asset_id:
+            title = _optional_string(version.metadata.get("display_name"))
+        result.append(
+            GeneratedAssetOmittedInputV2(
+                **item.model_dump(),
+                source_title=title,
+                source_node_type=source.node_type if source else None,
+            )
+        )
+    return tuple(result)
 
 
 def _generated_normalizations(

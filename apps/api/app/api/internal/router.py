@@ -31,6 +31,8 @@ from app.schemas.agent_model_trace import (
     AgentRuntimeProviderSourceV1,
 )
 from app.schemas.agent_operation_recovery import AgentOperationPolicyV2
+from app.services.agent_request_admission import admit_live_run
+from app.services.agent_canvas_outside_calls import CodexExecutorActive
 from app.services.v2_agent_credential_broker import (
     AgentCredentialError,
     V2AgentCredentialBroker,
@@ -120,6 +122,38 @@ def require_agent_internal_auth(
         )
 
 
+def _checked_run(settings: Settings, run_id: str, *, preflight: bool) -> AgentRunRecord:
+    try:
+        return admit_live_run(settings, run_id, preflight=preflight)
+    except CodexExecutorActive as error:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": error.code, "message": str(error), "details": {}},
+        ) from error
+    except AgentRunRepositoryError as error:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "agent_model_policy_mismatch",
+                "message": "Agent runtime run identity is stale or unavailable.",
+            },
+        ) from error
+
+
+@router.post(
+    "/agent-runs/{run_id}/outside-call",
+    dependencies=[Depends(require_agent_internal_auth)],
+)
+def admit_agent_outside_call(
+    run_id: str,
+    response: Response,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, bool]:
+    response.headers["Cache-Control"] = "no-store"
+    _checked_run(settings, run_id, preflight=False)
+    return {"allowed": True}
+
+
 @router.get(
     "/agent-runtime-config/{credential_ref}",
     dependencies=[Depends(require_agent_internal_auth)],
@@ -137,11 +171,7 @@ def get_agent_runtime_config(
 ) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     try:
-        database = create_v2_database(settings.media_data_dir)
-        try:
-            run = AgentRunRepository(database).load(run_id)
-        finally:
-            database.dispose()
+        run = _checked_run(settings, run_id, preflight=True)
         operation_policy = _frozen_operation_policy(
             run,
             agent_name=agent_name,
@@ -167,14 +197,6 @@ def get_agent_runtime_config(
             model_ref=model_ref,
             operation_policy=operation_policy,
         )
-    except AgentRunRepositoryError as error:
-        raise HTTPException(
-            status_code=503,
-            detail={
-                "code": "agent_model_policy_mismatch",
-                "message": "Agent runtime run identity is stale or unavailable.",
-            },
-        ) from error
     except AgentModelTraceSessionError as error:
         raise _trace_http_error(error) from error
     except AgentCredentialError as error:
@@ -188,7 +210,7 @@ def get_agent_runtime_config(
         and trace_session.mode == "live_record"
         else None
     )
-    return AgentRuntimeProviderSourceV1(
+    source = AgentRuntimeProviderSourceV1(
         provider=snapshot.provider,
         model_ref=snapshot.model_ref,
         model_id=snapshot.model_id,
@@ -214,6 +236,8 @@ def get_agent_runtime_config(
             live_trace_session.session_id if live_trace_session is not None else None
         ),
     ).model_dump(mode="json")
+    _checked_run(settings, run_id, preflight=True)
+    return source
 
 
 def _frozen_operation_policy(

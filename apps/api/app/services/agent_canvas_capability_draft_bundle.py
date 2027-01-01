@@ -147,7 +147,8 @@ class CapabilityDraftBundleBuilder:
                     title=_bounded_title(envelope.selected_option.title, title_suffix),
                     node_type=node_type,
                     creative_role=role,
-                    summary_prompt=envelope.selected_option.public_summary,
+                    summary_prompt=envelope.selected_option.custom_text
+                    or envelope.selected_option.public_summary,
                     generation_prompt=None,
                     structured_content=identity,
                     parameters={

@@ -52,6 +52,13 @@
   border-color: rgba(207, 91, 100, 0.86);
 }
 
+.agent-canvas-node:has(> [data-task-status="blocked"]) {
+  border-color: #ce9c52;
+}
+.agent-canvas-node:has(> [data-task-status="failed"]) {
+  border-color: #cf636b;
+}
+
 .agent-canvas-node__surface {
   position: absolute;
   inset: 0;
@@ -216,6 +223,50 @@
 .react-flow__node-toolbar.agent-canvas-node-workbench-toolbar {
   z-index: 24;
   pointer-events: auto;
+}
+
+.agent-canvas-node-workbench-toolbar:is(.is-codex, :has(.agent-node-workbench > .is-interrupted)) {
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 64px);
+  overscroll-behavior: contain;
+}
+.agent-canvas-node-workbench-toolbar:is(.is-codex, :has(.agent-node-workbench > .is-interrupted)) .agent-node-workbench {
+  max-width: calc(100vw - var(--workflow-rail, 68px) - 32px);
+}
+@media (max-width: 620px), (max-height: 560px) {
+  .agent-canvas-node-workbench-toolbar:is(.is-codex, :has(.agent-node-workbench > .is-interrupted)) {
+    overflow: auto;
+    inset: auto 8px 54px !important;
+    transform: none !important;
+    display: grid;
+    justify-items: center;
+  }
+}
+
+.codex-task-summary {
+  display: flex;
+  height: 100%;
+  padding: 16px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  color: #c6c6c6;
+  font-size: 13px;
+  line-height: 1.55;
+  text-align: center;
+}
+.codex-task-summary svg { color: #a0aab5; }
+.codex-task-summary[data-state="blocked"] svg { color: #ffd289; }
+.codex-task-summary[data-state="failed"] svg { color: #ffa4a4; }
+.codex-task-summary strong { font-size: 14px; color: #eee; }
+.codex-task-summary span, .codex-task-summary strong {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
 }
 
 .agent-canvas-node__media-placeholder {
@@ -633,6 +684,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   backdrop-filter: blur(10px);
+}
+
+.agent-canvas-node__fallback-warning[data-reference-warning] {
+  display: -webkit-box;
+  max-width: calc(100% - 22px);
+  border-radius: 7px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .agent-canvas-node__working {

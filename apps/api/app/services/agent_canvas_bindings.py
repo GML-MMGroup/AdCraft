@@ -32,18 +32,16 @@ from app.schemas.agent_canvas import (
     ResolvedMediaInputSnapshotV2,
     ResolvedTextInputSnapshotV2,
     StorageAccessDescriptorV2,
+    node_text,
 )
-from app.schemas.agent_canvas_editing import (
-    EditingBgmEntryV2,
-    EditingNodeContentV2,
-    EditingVideoEntryV2,
-)
+from app.services.agent_canvas_editing_timeline import reconcile_editing_sources
 from app.schemas.agent_canvas_runtime import NodeRunBindingSnapshotV2
 from app.services.agent_canvas_authoring_validation import (
     BindingValidationState,
     validate_node_binding,
 )
 from app.services.agent_canvas_connection_policy import AgentCanvasConnectionPolicyService
+from app.services.agent_canvas_outside_calls import provider_enabled
 from app.services.agent_canvas_reference_semantics import AgentCanvasReferenceSemanticPolicy
 
 
@@ -229,11 +227,11 @@ class AgentCanvasBindingService:
                     "A storyboard grid cannot have more than one sequence visual anchor.",
                     stage="agent_canvas_binding_service",
                 )
-        if self._binding_capability_validator is not None and target.node_type in {
-            "image",
-            "video",
-            "audio",
-        }:
+        if (
+            self._binding_capability_validator is not None
+            and target.node_type in {"image", "video", "audio"}
+            and provider_enabled(self._workflows.database, workflow_id, target.node_id)
+        ):
             input_types = {
                 _binding_input_type(binding.input_role)
                 for binding in incoming
@@ -287,6 +285,7 @@ class AgentCanvasBindingService:
                 _candidate_with_reconciled_editing(
                     workflow,
                     bindings=(*workflow.bindings, binding),
+                    added=binding,
                     target_node_id=binding.target_node_id,
                 )
             )
@@ -452,25 +451,15 @@ class AgentCanvasBindingService:
             ):
                 continue
             source = self._workflows.get_node(workflow_id, binding.source.node_id)
-            try:
-                document = self._documents.get(source.node_id)
-                document_kind = document.document_kind
-                content = str(document.content.get("content", ""))
-                content_hash = document.content_hash
-            except V2PersistenceError as error:
-                if error.code != "canvas_document_not_found":
-                    raise
-                document_kind = "script" if source.node_type == "script" else "text"
-                content = str(source.structured_content.get("content", ""))
-                content_hash = hashlib.sha256(content.encode()).hexdigest()
+            content = node_text(source.structured_content) or ""
             snapshots.append(
                 ResolvedTextInputSnapshotV2(
                     source_node_id=source.node_id,
                     source_node_revision=source.revision,
                     binding_kind="text_context",
-                    document_kind=document_kind,
+                    document_kind="script" if source.node_type == "script" else "text",
                     content=content[:16000],
-                    content_hash=content_hash,
+                    content_hash=hashlib.sha256(content.encode()).hexdigest(),
                     source_semantic_role=source.semantic_role,
                     binding_metadata=binding.metadata,
                     source_structured_content=source.structured_content,
@@ -774,25 +763,15 @@ class AgentCanvasBindingService:
                     text_inputs.append(frozen_input)
                     continue
                 source = self._workflows.get_node(workflow_id, binding.source_id)
-                try:
-                    document = self._documents.get(source.node_id)
-                    document_kind = document.document_kind
-                    content = str(document.content.get("content", ""))
-                    content_hash = document.content_hash
-                except V2PersistenceError as error:
-                    if error.code != "canvas_document_not_found":
-                        raise
-                    document_kind = "script" if source.node_type == "script" else "text"
-                    content = str(source.structured_content.get("content", ""))
-                    content_hash = hashlib.sha256(content.encode()).hexdigest()
+                content = node_text(source.structured_content) or ""
                 text_inputs.append(
                     ResolvedTextInputSnapshotV2(
                         source_node_id=source.node_id,
                         source_node_revision=binding.source_node_revision or source.revision,
                         binding_kind="text_context",
-                        document_kind=document_kind,
+                        document_kind="script" if source.node_type == "script" else "text",
                         content=content[:16_000],
-                        content_hash=content_hash,
+                        content_hash=hashlib.sha256(content.encode()).hexdigest(),
                         source_semantic_role=(binding.source_semantic_role or source.semantic_role),
                         binding_metadata=binding.binding_metadata,
                         source_structured_content=source.structured_content,
@@ -945,63 +924,21 @@ def _candidate_with_reconciled_editing(
     *,
     bindings: tuple[CanvasBindingV2, ...],
     target_node_id: str,
+    added: CanvasBindingV2 | None = None,
 ) -> AgentCanvasWorkflowV2:
-    """Mirror binding membership changes for the pre-commit candidate only."""
-
-    target = next(
-        (node for node in workflow.nodes if node.node_id == target_node_id),
-        None,
-    )
-    if target is None or target.node_type != "editing":
-        return workflow.model_copy(update={"bindings": bindings})
-    content = EditingNodeContentV2.model_validate(target.structured_content)
-    video_ids = [
-        binding.binding_id
-        for binding in bindings
-        if binding.target_node_id == target_node_id and binding.input_role == "video_reference"
-    ]
-    audio_ids = [
-        binding.binding_id
-        for binding in bindings
-        if binding.target_node_id == target_node_id and binding.input_role == "audio_reference"
-    ]
-    video_entries = [
-        entry
-        for entry in content.manifest.video_entries
-        if entry.binding_id is None or entry.binding_id in video_ids
-    ]
-    selected_video_bindings = {
-        entry.binding_id for entry in video_entries if entry.binding_id is not None
-    }
-    video_entries.extend(
-        EditingVideoEntryV2(binding_id=binding_id)
-        for binding_id in video_ids
-        if binding_id not in selected_video_bindings
-    )
-    bgm = content.manifest.bgm
-    if bgm is not None and bgm.binding_id is not None and bgm.binding_id not in audio_ids:
-        bgm = None
-    if bgm is None and audio_ids:
-        bgm = EditingBgmEntryV2(binding_id=audio_ids[0])
-    manifest = content.manifest.model_copy(
-        update={
-            "video_entries": tuple(video_entries),
-            "bgm": bgm,
-            "manifest_revision": content.manifest.manifest_revision + 1,
-        }
-    )
-    updated_target = target.model_copy(
-        update={
-            "structured_content": content.model_copy(
-                update={"manifest": manifest, "dirty": True}
-            ).model_dump(mode="json"),
-            "revision": target.revision + 1,
-        }
-    )
     return workflow.model_copy(
         update={
             "nodes": tuple(
-                updated_target if node.node_id == target_node_id else node
+                reconcile_editing_sources(
+                    node,
+                    bindings,
+                    added=added,
+                    removed=tuple(b for b in workflow.bindings if b not in bindings),
+                    source_assets={n.node_id: n.output_asset_id for n in workflow.nodes},
+                    source_durations={},
+                )
+                if node.node_id == target_node_id and node.node_type == "editing"
+                else node
                 for node in workflow.nodes
             ),
             "bindings": bindings,

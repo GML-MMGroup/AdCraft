@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 
-import OpenAI from "openai";
-import { getGlobalDispatcher } from "undici";
+import {
+  modelClient,
+  OutsideCallRefused,
+  type Admission,
+  type NonStreamingParams,
+  type StreamingParams,
+} from "./model-client.js";
 
 import {
   chatCompletionChunkFailure,
@@ -141,6 +146,7 @@ export interface StructuredCompletionResponse {
 export type StructuredCompletionExecutor = (
   request: StructuredCompletionRequest,
   options: {
+    readonly admission: Admission;
     readonly apiKey: string;
     readonly baseUrl: string;
     readonly signal: AbortSignal;
@@ -182,6 +188,7 @@ interface StructuredValidationResult {
 }
 
 export interface StructuredTransportRunInput {
+  readonly admission: Admission;
   readonly credential: AgentRuntimeTransportSource;
   readonly request: AgentRunRequest;
   readonly systemPrompt: string;
@@ -493,6 +500,7 @@ export class PiStructuredTransportRouter {
           stage,
         )
         : await this.#execute(request, {
+          admission: input.admission,
           apiKey: input.credential.api_key,
           baseUrl: input.credential.base_url,
           signal: input.signal,
@@ -540,6 +548,7 @@ export class PiStructuredTransportRouter {
       };
     } catch (error) {
       capture?.finish({ error: modelCallFailure(error) }, true, false);
+      if (error instanceof OutsideCallRefused) throw error;
       if (isAgentModelTraceFailure(error)) throw error;
       const normalized = normalizeTransportFailure(
         error,
@@ -587,34 +596,9 @@ interface CompletionAttempt {
 
 export async function executeOpenAICompletion(
   request: StructuredCompletionRequest,
-  options: {
-    readonly apiKey: string;
-    readonly baseUrl: string;
-    readonly signal: AbortSignal;
-    readonly timeoutMs: number;
-    readonly maxOutputBytes?: number;
-    readonly idleTimeoutMs?: number;
-    readonly onChunk?: (chunk: unknown) => void;
-    readonly onPresentation?: (segment: PresentationSegment, text: string) => void;
-    readonly presentationAnswerKey?: string | null;
-  },
+  options: Parameters<StructuredCompletionExecutor>[1],
 ): Promise<StructuredCompletionResponse> {
-  // Native fetch otherwise imposes its own 300-second headers timeout, even
-  // when the SDK's frozen attempt budget permits a longer model response.
-  const dispatcher = getGlobalDispatcher().compose((dispatch) => (request, handler) =>
-    dispatch({
-      ...request,
-      headersTimeout: options.timeoutMs,
-      bodyTimeout: options.timeoutMs,
-    }, handler),
-  );
-  const client = new OpenAI({
-    apiKey: options.apiKey,
-    baseURL: options.baseUrl,
-    maxRetries: 0,
-    timeout: options.timeoutMs,
-    fetchOptions: { dispatcher },
-  });
+  const client = modelClient(options);
   const controller = new AbortController();
   const abortFromCaller = () => controller.abort(options.signal.reason);
   options.signal.addEventListener("abort", abortFromCaller, { once: true });
@@ -626,12 +610,12 @@ export async function executeOpenAICompletion(
   try {
     if (!request.stream) {
       return await client.chat.completions.create(
-        request as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+        request as unknown as NonStreamingParams,
         { signal: controller.signal },
       );
     }
     const stream = await client.chat.completions.create(
-      request as unknown as OpenAI.Chat.Completions.ChatCompletionCreateParamsStreaming,
+      request as unknown as StreamingParams,
       { signal: controller.signal },
     );
     return await aggregateStreamingJsonCompletion(stream as AsyncIterable<unknown>, {
@@ -649,6 +633,7 @@ export async function executeOpenAICompletion(
         : {}),
     });
   } catch (error) {
+    if (options.admission !== "conformance") options.admission.throwIfRefused();
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;
   } finally {

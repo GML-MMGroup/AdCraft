@@ -15,7 +15,7 @@ from app.persistence.agent_run_repository import (
     AgentRunRecord,
     AgentRunRepository,
     AgentRunRepositoryError,
-    _unsubmitted_runtime_failure,
+    can_resume_agent_failure,
 )
 from app.persistence.database import create_v2_database
 from app.persistence.provider_model_repository import ProviderModelRepository
@@ -28,6 +28,8 @@ from app.schemas.agent_runtime import (
     AgentRunRequest,
     AgentRuntimeEvent,
 )
+from app.services.agent_canvas_outside_calls import CodexExecutorActive
+from app.services.agent_request_admission import check_agent_request
 from app.services.pi_agent_runtime_client import (
     PiAgentRuntimeClient,
     PiAgentRuntimeError,
@@ -57,6 +59,7 @@ _SAFE_AUDIT_IDENTITY_FIELDS = {
     "workflow_id",
 }
 _PRE_SUBMISSION_FAILURE_CODES = {
+    "codex_executor_active",
     "agent_context_input_missing",
     "agent_model_capability_mismatch",
     "agent_model_incompatible",
@@ -79,6 +82,7 @@ _STRUCTURED_FAILURE_CODES = {
     "agent_structured_output_invalid",
 }
 _SAFE_FAILURE_MESSAGES = {
+    "codex_executor_active": "This work is carried out by Codex.",
     "agent_contract_validation_failed": "Agent contract validation failed.",
     "agent_context_input_missing": "Agent Prompt input is incomplete.",
     "agent_deadline_exceeded": "Agent run deadline exceeded.",
@@ -296,9 +300,7 @@ class DurablePiRunService:
             lease_generation = record.lease_generation
             reopen = False
             if not created:
-                reopen = record.status == "failed" and _unsubmitted_runtime_failure(
-                    record.safe_failure
-                )
+                reopen = record.status == "failed" and can_resume_agent_failure(record.safe_failure)
                 if record.status in {"completed", "failed", "cancelled"} and not reopen:
                     return self._replayed_result(record)
                 if _has_live_lease(record):
@@ -399,6 +401,15 @@ class DurablePiRunService:
                         extra={"run_id": request.run_id},
                     )
 
+            try:
+                check_agent_request(database, record, preflight=True)
+            except CodexExecutorActive as error:
+                # Finish the owned lease and let the turn/preparation close normally.
+                raise PiAgentRuntimeError(
+                    error.code,
+                    str(error),
+                    retryable="turn_id" in identity_fields,
+                ) from error
             if on_presentation is None:
                 outcome = self._client.run(request, on_event=persist_event)
             else:
@@ -425,6 +436,11 @@ class DurablePiRunService:
                     terminal.payload,
                     operation=request.operation,
                 )
+                if (
+                    terminal_payload["code"] == "codex_executor_active"
+                    and "turn_id" in identity_fields
+                ):
+                    terminal_payload["retryable"] = terminal_payload["audit"]["retryable"] = True
                 terminal_audit = dict(terminal_payload["audit"])
             repository.finish(
                 request.run_id,

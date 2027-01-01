@@ -1,0 +1,50 @@
+.film-status {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 9px;
+  height: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.film-status header, .film-status footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.film-status__issues {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: #dfdfdf;
+}
+.film-status p { margin: 0 0 4px; }
+.film-status [role=alert] { color: #ffb5b8; }
+.film-status button {
+  padding: 6px 9px;
+  color: #ededed;
+  border: 1px solid #555;
+  background: #383838;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+.film-status button:hover:not(:disabled) { background: #454545; }
+.film-status button:disabled { opacity: .5; cursor: default; }
+.film-status button:focus-visible { outline: 2px solid #c5ecff; }
+.film-export-label {
+  color: #ffda98;
+  background: #3b3023;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+.film-export-label[data-final=true] { color: #a9ebcf; background: #203c34; }
+.agent-canvas-node > .film-export-label {
+  position: absolute;
+  z-index: 5;
+  top: 8px;
+  left: 8px;
+}

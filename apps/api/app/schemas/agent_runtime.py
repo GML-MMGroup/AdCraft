@@ -965,18 +965,6 @@ class AgentOperationResultV2(_StrictModel):
     error_code: str | None = Field(default=None, max_length=160)
 
 
-class AgentCommandTransactionResultV2(_StrictModel):
-    workflow_id: str = Field(min_length=1, max_length=160)
-    workflow_revision: int = Field(ge=1)
-    operation_results: tuple[AgentOperationResultV2, ...] = Field(max_length=8)
-    created_node_ids: tuple[str, ...] = Field(default=(), max_length=32)
-    updated_node_ids: tuple[str, ...] = Field(default=(), max_length=32)
-    deleted_node_ids: tuple[str, ...] = Field(default=(), max_length=32)
-    created_binding_ids: tuple[str, ...] = Field(default=(), max_length=64)
-    deleted_binding_ids: tuple[str, ...] = Field(default=(), max_length=64)
-    post_commit_run_node_ids: tuple[str, ...] = Field(default=(), max_length=8)
-
-
 class AgentActionEnvelopeV2(_StrictModel):
     assistant_message: str = Field(min_length=1, max_length=4_000)
     command_plan: AgentCommandPlanDraftV2 | None = None

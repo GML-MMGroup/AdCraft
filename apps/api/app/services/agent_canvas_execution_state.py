@@ -207,14 +207,26 @@ class AgentCanvasExecutionStateMachine:
         """Persist a truthful execution state when member transitions settle."""
 
         execution = runtime.get_execution(execution_id)
+        if execution.cancel_requested:
+            return execution.status
         members = runtime.list_members(execution_id)
         if workflows is not None:
             for member in members:
                 node = workflows.get_node(member.workflow_id, member.node_id)
                 if (
                     member.state == "succeeded"
+                    or member.prompt_metadata.get("dispatch_executor") == "codex"
+                    or member.prompt_metadata.get("generation_executor") == "codex"
                     or node.status != "ready"
                     or not node.output_asset_id
+                ):
+                    continue
+                # An admitted rerun can still show the previous output before dispatch.
+                if (
+                    member.state in {"queued", "waiting"}
+                    and member.provider_task_id is None
+                    and member.resolved_input_manifest_id is None
+                    and runtime.admission_node_ids(execution_id, member.node_id)
                 ):
                     continue
                 self.transition_member(
@@ -225,18 +237,7 @@ class AgentCanvasExecutionStateMachine:
                     now=now,
                 )
             members = runtime.list_members(execution_id)
-        derived = self.derive_execution(members)
-        if execution.status != derived:
-            event_type = {
-                "completed": "execution_completed",
-                "partial_completed": "execution_partial_completed",
-                "failed": "execution_failed",
-            }.get(derived, "execution_reconciled")
-            runtime.set_execution_status(
-                execution_id,
-                derived,
-                now=now,
-                event_type=event_type,
-                payload={"before_status": execution.status, "after_status": derived},
-            )
-        return derived
+        # Do not acquire a write lock on every cycle of an idle run.
+        if execution.status == self.derive_execution(members):
+            return execution.status
+        return runtime.set_execution_status(execution_id, self.derive_execution, now=now).status

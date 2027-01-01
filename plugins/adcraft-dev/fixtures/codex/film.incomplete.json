@@ -1,0 +1,140 @@
+{
+  "workflow_id": "adwf_v2_example",
+  "editing_node_id": "node_film",
+  "state": "incomplete",
+  "target_seconds": 30.0,
+  "planned_seconds": 30.0,
+  "timeline_seconds": 19.0,
+  "shots": [
+    {
+      "number": 1,
+      "title": "第 1 镜",
+      "planned_seconds": 4.0,
+      "keyframe_node_id": "node_keyframe_1",
+      "keyframe_version_id": "version_keyframe_1_1",
+      "clip_node_id": "node_clip_1",
+      "clip_state": "ready",
+      "clip_version_id": "version_clip_1_1",
+      "clip_seconds": 4.04,
+      "clip_has_audio": false,
+      "clip_origin": "codex",
+      "clip_method": "native_tool",
+      "timeline_start_seconds": 0.0,
+      "timeline_seconds": 4.0
+    },
+    {
+      "number": 2,
+      "title": "第 2 镜",
+      "planned_seconds": 4.0,
+      "keyframe_node_id": "node_keyframe_2",
+      "keyframe_version_id": "version_keyframe_2_1",
+      "clip_node_id": "node_clip_2",
+      "clip_state": "ready",
+      "clip_version_id": "version_clip_2_1",
+      "clip_seconds": 4.04,
+      "clip_has_audio": false,
+      "clip_origin": "codex",
+      "clip_method": "native_tool",
+      "timeline_start_seconds": 4.0,
+      "timeline_seconds": 4.0
+    },
+    {
+      "number": 3,
+      "title": "第 3 镜",
+      "planned_seconds": 5.0,
+      "keyframe_node_id": "node_keyframe_3",
+      "keyframe_version_id": "version_keyframe_3_1",
+      "clip_node_id": "node_clip_3",
+      "clip_state": "blocked",
+      "clip_version_id": null,
+      "clip_seconds": null,
+      "clip_has_audio": null,
+      "clip_origin": null,
+      "clip_method": null,
+      "timeline_start_seconds": null,
+      "timeline_seconds": null
+    },
+    {
+      "number": 4,
+      "title": "第 4 镜",
+      "planned_seconds": 6.0,
+      "keyframe_node_id": "node_keyframe_4",
+      "keyframe_version_id": "version_keyframe_4_1",
+      "clip_node_id": "node_clip_4",
+      "clip_state": "ready",
+      "clip_version_id": "version_clip_4_1",
+      "clip_seconds": 6.04,
+      "clip_has_audio": false,
+      "clip_origin": "codex",
+      "clip_method": "native_tool",
+      "timeline_start_seconds": 13.0,
+      "timeline_seconds": 6.0
+    },
+    {
+      "number": 5,
+      "title": "第 5 镜",
+      "planned_seconds": 6.0,
+      "keyframe_node_id": "node_keyframe_5",
+      "keyframe_version_id": "version_keyframe_5_1",
+      "clip_node_id": "node_clip_5",
+      "clip_state": "blocked",
+      "clip_version_id": null,
+      "clip_seconds": null,
+      "clip_has_audio": null,
+      "clip_origin": null,
+      "clip_method": null,
+      "timeline_start_seconds": null,
+      "timeline_seconds": null
+    },
+    {
+      "number": 6,
+      "title": "第 6 镜",
+      "planned_seconds": 5.0,
+      "keyframe_node_id": "node_keyframe_6",
+      "keyframe_version_id": "version_keyframe_6_1",
+      "clip_node_id": "node_clip_6",
+      "clip_state": "ready",
+      "clip_version_id": "version_clip_6_1",
+      "clip_seconds": 5.04,
+      "clip_has_audio": false,
+      "clip_origin": "codex",
+      "clip_method": "native_tool",
+      "timeline_start_seconds": 25.0,
+      "timeline_seconds": 5.0
+    }
+  ],
+  "missing_shot_numbers": [
+    3,
+    5
+  ],
+  "sound": {
+    "music_node_id": "node_music",
+    "music_ready": false,
+    "music_on_timeline": false,
+    "shots_with_sound": [],
+    "silent": true
+  },
+  "problems": [
+    {
+      "code": "clip_missing",
+      "severity": "blocking",
+      "shot_number": 3,
+      "message": "Shot 3 has no finished clip."
+    },
+    {
+      "code": "clip_missing",
+      "severity": "blocking",
+      "shot_number": 5,
+      "message": "Shot 5 has no finished clip."
+    },
+    {
+      "code": "music_missing",
+      "severity": "blocking",
+      "shot_number": null,
+      "message": "The planned music is not finished."
+    }
+  ],
+  "export": null,
+  "exporting": false,
+  "hand_cut": null
+}

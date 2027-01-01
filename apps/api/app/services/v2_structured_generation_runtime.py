@@ -15,6 +15,7 @@ from app.persistence.agent_run_repository import (
     AgentRunRepository,
     AgentRunRepositoryError,
     AgentRunRecord,
+    can_resume_agent_failure,
 )
 from app.persistence.database import create_v2_database
 from app.persistence.provider_model_repository import ProviderModelRepository
@@ -23,6 +24,8 @@ from app.schemas.agent_operation_recovery import AgentOperationPolicyV2
 from app.schemas.agent_operation_contexts import PlanningAgentContext
 from app.schemas.agent_runtime import AgentName, AgentRunContext, AgentRunPolicy, AgentRunRequest
 from app.schemas.v2_structured_llm import V2StructuredLLMCallMetadata
+from app.services.agent_canvas_outside_calls import CodexExecutorActive
+from app.services.agent_request_admission import check_agent_request
 from app.services.llm_context_sanitizer import sanitize_context_for_llm_text
 from app.services.v2_high_risk_prompt_renderer import (
     V2HighRiskPromptRenderError,
@@ -37,6 +40,7 @@ from app.services.pi_agent_runtime_client import (
     PiAgentRuntimeError,
 )
 from app.services.provider_model_bootstrap import ProviderModelBootstrapService
+from app.services.provider_model_catalog import fake_models_allowed
 from app.services.agent_run_context_registry import validate_video_agent_operation_context
 from app.services.agent_operation_policy import (
     AgentRunRequestFactory,
@@ -213,6 +217,21 @@ class StructuredGenerationRuntime:
                 lease_owner_id=lease_owner_id,
                 lease_duration_seconds=lease_duration,
             )
+            if (
+                not created
+                and record.status == "failed"
+                and record.safe_error_code == "codex_executor_active"
+                and can_resume_agent_failure(record.safe_failure)
+            ):
+                record = repository.reopen_failed_run(
+                    record.run_id,
+                    expected_lease_generation=record.lease_generation,
+                    lease_owner_id=lease_owner_id,
+                    lease_duration_seconds=lease_duration,
+                    deadline_at=request.deadline_at,
+                )
+                request = request.model_copy(update={"run_id": record.run_id})
+                created = True
             lease_generation = record.lease_generation
             if not created:
                 replay = self._existing_run_result(spec, record)
@@ -252,6 +271,7 @@ class StructuredGenerationRuntime:
                             error,
                         )
 
+            check_agent_request(database, record, preflight=True)
             if on_presentation is None:
                 outcome = self._agent_runtime_client.run(request, on_event=persist_event)
             else:
@@ -313,6 +333,8 @@ class StructuredGenerationRuntime:
                 lease_generation,
                 error,
             )
+            if isinstance(error, PiAgentRuntimeError) and error.code == "codex_executor_active":
+                raise CodexExecutorActive() from error
             if isinstance(error, QualityValidationError):
                 normalized = V2StructuredLLMError(
                     "structured_output_quality_failed",
@@ -347,6 +369,8 @@ class StructuredGenerationRuntime:
                 lease_generation,
                 error,
             )
+            if isinstance(error, CodexExecutorActive):
+                raise
             quality_code = getattr(error, "code", None)
             if not isinstance(quality_code, str):
                 raise
@@ -439,7 +463,20 @@ class StructuredGenerationRuntime:
                 lease_owner_id=lease_owner_id,
                 lease_generation=lease_generation,
                 status="failed",
-                terminal_result={"code": code, "message": "Agent runtime failed."},
+                terminal_result={
+                    "code": code,
+                    "message": "Agent runtime failed.",
+                    **(
+                        {
+                            "audit": {
+                                "failure_boundary": "operation_preparation",
+                                "model_submission_count": 0,
+                            }
+                        }
+                        if code == "codex_executor_active"
+                        else {}
+                    ),
+                },
                 safe_error_code=code,
             )
         except Exception:
@@ -703,6 +740,11 @@ def _agent_run_request(spec: StructuredGenerationSpec[Any]) -> AgentRunRequest:
             "stage_name": spec.stage_name,
             "contract_name": spec.contract_name,
             "workflow_id": workflow_id,
+            **(
+                {"invocation_scope": {"node_id": spec.trace_metadata.get("node_id")}}
+                if operation == "compile_video_parameters"
+                else {}
+            ),
             **({"tool_mode": spec.tool_mode} if spec.tool_mode != "default" else {}),
             **(
                 {"expected_target_revision": int(expected_target_revision)}
@@ -740,6 +782,11 @@ def _freeze_agent_model(
         raise StructuredGenerationRuntimeError(
             "agent_model_unavailable",
             "The installation Agent model default is not configured.",
+        )
+    if default.model_ref.startswith("fake:") and not fake_models_allowed(settings):
+        raise StructuredGenerationRuntimeError(
+            "agent_model_unavailable",
+            "The selected Agent model requires mock mode.",
         )
     request = request.model_copy(
         update={

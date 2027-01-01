@@ -193,7 +193,7 @@ export function useAgentCanvasSession() {
   const patchNode = useCallback((
     nodeId: string,
     patch: CanvasNodePatchRequestV2,
-    options: { coalesce?: boolean; optimistic?: boolean; expectedNodeRevision?: number; onSaved?: (node: CanvasNodeV2) => void } = {},
+    options: { coalesce?: boolean; optimistic?: boolean; expectedNodeRevision?: number; onSaved?: (node: CanvasNodeV2) => void; conflictHandling?: "caller" } = {},
   ) => {
     if (!agentCanvasWorkflow) return Promise.reject(new Error("No active Agent Canvas workflow."));
     if (options.optimistic) {
@@ -212,6 +212,7 @@ export function useAgentCanvasSession() {
         const node = current.nodes.find((item) => item.node_id === nodeId);
         const response = await agentCanvasApi.patchAgentCanvasNode(workflowId, nodeId, patch, {
           expectedNodeRevision: options.expectedNodeRevision ?? node?.revision,
+          conflictHandling: options.conflictHandling,
         });
         applyWorkflow(response.value.workflow);
         if (response.value.node) options.onSaved?.(response.value.node);

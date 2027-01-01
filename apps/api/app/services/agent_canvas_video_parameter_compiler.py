@@ -53,6 +53,8 @@ class VideoParameterIntentGateway(Protocol):
     def extract(
         self,
         context: VideoParameterIntentContextV3,
+        *,
+        node_id: str,
     ) -> VideoParameterIntentGatewayResult: ...
 
 
@@ -65,6 +67,8 @@ class PiVideoParameterIntentGateway:
     def extract(
         self,
         context: VideoParameterIntentContextV3,
+        *,
+        node_id: str,
     ) -> VideoParameterIntentGatewayResult:
         try:
             result = self._runtime.run(
@@ -76,6 +80,8 @@ class PiVideoParameterIntentGateway:
                     input_payload=context.model_dump(mode="json"),
                     output_model=VideoParameterIntentV3,
                     trace_metadata={
+                        "workflow_id": context.workflow_id,
+                        "node_id": node_id,
                         "unresolved_fields": list(context.unresolved_fields),
                     },
                     validation_profile="video_parameter_intent_v3",
@@ -109,6 +115,8 @@ class DeterministicVideoParameterIntentGateway:
     def extract(
         self,
         context: VideoParameterIntentContextV3,
+        *,
+        node_id: str,
     ) -> VideoParameterIntentGatewayResult:
         intent = VideoParameterIntentV3(status="no_explicit_controls")
         return VideoParameterIntentGatewayResult(
@@ -197,7 +205,7 @@ class AgentCanvasVideoParameterCompiler:
                 ),
                 capability=_capability_context(capability, model_defaults),
             )
-            gateway_result = self._gateway.extract(context)
+            gateway_result = self._gateway.extract(context, node_id=node.node_id)
             candidates = _map_intent(gateway_result.intent, plan)
         try:
             compiled = self._resolver.resolve_video(

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import type { ProjectAssetSummaryV2 } from "../../../types-v2.ts";
 import { AgentCanvasVideoPreviewDialog } from "./AgentCanvasVideoPreviewDialog.tsx";
 import { fitVideoDimensionsWithinStage } from "./agentCanvasVideoPreviewSizing.ts";
@@ -42,6 +43,35 @@ function makeVideoAsset(
 afterEach(() => cleanup());
 
 describe("AgentCanvasVideoPreviewDialog", () => {
+  it.each([
+    ["zh-CN", "视频预览", "视频预览 播放器"],
+    ["en-US", "Video preview", "Video preview player"],
+  ] as const)("never exposes an old node identifier in the %s dialog or player", (locale, heading, label) => {
+    const id = `node_${"a".repeat(32)}`;
+    const asset = { ...makeVideoAsset(), display_name: id, source_node_id: id };
+    render(<LocaleProvider initialLocale={locale}>
+      <AgentCanvasVideoPreviewDialog asset={asset} title={id} onClose={vi.fn()} />
+    </LocaleProvider>);
+    expect(screen.getByRole("dialog", { name: heading })).toBeTruthy();
+    expect(screen.getByLabelText(label).tagName).toBe("VIDEO");
+  });
+
+  it("uses a human-readable asset name when the preview only has an internal title", () => {
+    const asset = makeVideoAsset();
+    render(<AgentCanvasVideoPreviewDialog asset={asset} title={asset.source_node_id!} onClose={vi.fn()} />);
+    expect(screen.getByLabelText("Campaign cut player")).toBeTruthy();
+  });
+
+  it("uses Chinese for preview controls while preserving the video title", () => {
+    render(
+      <LocaleProvider initialLocale="zh-CN">
+        <AgentCanvasVideoPreviewDialog asset={makeVideoAsset()} title="Campaign" onClose={vi.fn()} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByRole("button", { name: "关闭视频预览" }).title).toBe("关闭");
+    expect(screen.getByLabelText("Campaign 播放器").tagName).toBe("VIDEO");
+  });
+
   it("fits a portrait video inside a landscape preview stage without cropping", () => {
     expect(
       fitVideoDimensionsWithinStage(

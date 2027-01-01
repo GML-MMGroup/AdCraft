@@ -18,7 +18,11 @@ from app.schemas.agent_canvas import (
     ProjectAssetSummaryV2,
 )
 from app.schemas.agent_canvas import ResolvedNodeInputManifestV2
-from app.schemas.agent_canvas_runtime import NodeRunBindingSnapshotV2, NodeRunIntentSnapshotV2
+from app.schemas.agent_canvas_runtime import (
+    CanvasExecutionMembershipV2,
+    NodeRunBindingSnapshotV2,
+    NodeRunIntentSnapshotV2,
+)
 from app.schemas.agent_canvas_runtime_authority import CanvasExecutionMemberIntentV2
 from app.schemas.agent_canvas_errors import ActionableFailureV1
 from app.services.agent_canvas_execution_parameters import (
@@ -137,7 +141,11 @@ class AgentCanvasRunIntentSnapshotService:
             raise _bound_asset_revise_error(error) from error
         intents: list[CanvasExecutionMemberIntentV2] = []
         for member_order, node in enumerate(nodes):
-            frozen_node, normalizations = self._execution_parameters.freeze_node(node)
+            # Preserve the authored duration across executor changes. Provider
+            # preflight and dispatch independently require whole seconds.
+            frozen_node, normalizations = self._execution_parameters.freeze_node(
+                node, allow_fractional_duration=True
+            )
             binding_snapshots = binding_snapshots_by_node[node.node_id]
             mode = classify_canvas_execution_mode(
                 frozen_node,
@@ -218,7 +226,9 @@ class AgentCanvasRunIntentSnapshotService:
                     "Execution member references a missing Node.",
                     stage="agent_canvas_run_snapshots",
                 )
-            frozen_node, normalizations = self._execution_parameters.freeze_node(node)
+            frozen_node, normalizations = self._execution_parameters.freeze_node(
+                node, allow_fractional_duration=True
+            )
             if self._bindings is not None:
                 self._bindings.capture_prompt_context_snapshot(
                     member.workflow_id,
@@ -406,6 +416,75 @@ class AgentCanvasRunIntentSnapshotService:
             node_run_id=f"node_run_{execution_id}_{node_id}",
             run_intent_snapshot_id=member.run_intent_snapshot.snapshot_id,
             binding_snapshots=member.run_intent_snapshot.binding_snapshots,
+        )
+
+    def refresh_member_outputs(
+        self,
+        member: CanvasExecutionMembershipV2,
+        workflow: AgentCanvasWorkflowV2,
+        *,
+        now: datetime,
+    ) -> None:
+        snapshot = member.run_intent_snapshot
+        if snapshot is None or member.state not in {"queued", "waiting"}:
+            return
+        nodes = {node.node_id: node for node in workflow.nodes}
+        bindings = list(snapshot.binding_snapshots)
+        admitted: set[str] | None = None
+        for index, binding in enumerate(bindings):
+            if binding.source_kind != "node_output":
+                continue
+            source = nodes.get(binding.source_id)
+            if source is None or source.status != "ready" or not source.output_asset_version_id:
+                continue
+            if binding.input_role == "text_context" and binding.source_asset_version_id is None:
+                self.refresh_member_intent(member.execution_id, member.node_id, now=now)
+                return
+            attempt = source.latest_attempt
+            if (
+                attempt is not None
+                and attempt.execution_id == member.execution_id
+                and attempt.status == "succeeded"
+                and not binding.binding_metadata.get("chat_media_version_id")
+                and binding.source_asset_version_id != source.output_asset_version_id
+            ):
+                if admitted is None:
+                    admitted = self._runtime.admission_node_ids(member.execution_id, member.node_id)
+                if binding.source_id not in admitted:
+                    continue
+                bindings[index] = binding.model_copy(
+                    update={
+                        "source_asset_id": source.output_asset_id,
+                        "source_asset_version_id": source.output_asset_version_id,
+                    }
+                )
+        if tuple(bindings) == snapshot.binding_snapshots:
+            return
+        digest = _digest((snapshot.snapshot_digest, [b.model_dump(mode="json") for b in bindings]))
+        refreshed = snapshot.model_copy(
+            update={
+                "binding_snapshots": tuple(bindings),
+                "snapshot_id": f"run_intent_{digest[:24]}",
+                "snapshot_digest": digest,
+                "created_at": now,
+            }
+        )
+        self._runtime.update_member(
+            member.execution_id,
+            member.node_id,
+            expected_state=member.state,
+            state=member.state,
+            phase=member.phase,
+            waiting_for_node_ids=member.waiting_for_node_ids,
+            now=now,
+            run_intent_snapshot=refreshed,
+            event_type="execution_member_intent_refreshed",
+            event_payload={
+                "node_id": member.node_id,
+                "node_revision": refreshed.node_revision,
+                "run_intent_snapshot_id": refreshed.snapshot_id,
+                "binding_ids": [item.binding_id for item in bindings],
+            },
         )
 
     def refresh_member_intent(

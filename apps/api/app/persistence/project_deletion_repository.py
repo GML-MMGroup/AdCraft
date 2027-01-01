@@ -15,6 +15,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.models import (
+    AgentCanvasCodexTaskRow,
     AgentCanvasIdempotencyRow,
     AgentCanvasWorkflowRow,
     AssetRow,
@@ -25,6 +26,7 @@ from app.persistence.models import (
     ProjectRow,
 )
 from app.schemas.project_deletion import ProjectDeletionManifestV1
+from app.services.agent_canvas_codex_files import media_object_key
 
 
 _RECEIPTS = ProjectDeletionReceiptRow.__table__
@@ -278,6 +280,14 @@ def _owned_object_keys(
     connection: Connection, predicates: dict[Table, ColumnElement[bool]]
 ) -> set[str]:
     keys: set[str] = set()
+    task = AgentCanvasCodexTaskRow.__table__
+    for result in connection.scalars(
+        select(task.c.result_json).where(
+            predicates[task], task.c.status != "succeeded", task.c.result_json.is_not(None)
+        )
+    ):
+        if key := media_object_key(result):
+            keys.add(key)
     for table, predicate in predicates.items():
         for column in table.c:
             if column.name.endswith("storage_key"):
@@ -411,6 +421,13 @@ def require_workflow_not_purged(connection: Connection, workflow_id: str | None)
 
 def storage_key_is_referenced(connection: Connection, storage_key: str) -> bool:
     """Include durable publication intents that precede AssetVersion registration."""
+    task = AgentCanvasCodexTaskRow
+    digest = storage_key.rsplit("/", 1)[-1].split(".", 1)[0]
+    pending = connection.scalars(
+        select(task.result_json).where(task.status == "publishing", task.result_digest == digest)
+    )
+    if any(media_object_key(result) == storage_key for result in pending if result):
+        return True
     for table in Base.metadata.tables.values():
         if table is _RECEIPTS:
             continue

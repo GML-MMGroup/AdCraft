@@ -1,0 +1,2481 @@
+{
+  "questionnaire": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_questionnaire",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_questionnaire",
+          "kind": "clarification_questionnaire",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "Clarify campaign requirements",
+          "context": "Choose an overall mood and optionally a location.",
+          "content": {
+            "content_kind": "questionnaire",
+            "questions": [
+              {
+                "question_id": "tone",
+                "prompt": "Which tone fits the brand?",
+                "input_kind": "single_select",
+                "options": [
+                  {
+                    "option_id": "bright",
+                    "title": "Bright",
+                    "summary": "Lively and optimistic.",
+                    "difference_tags": [],
+                    "recommended": false,
+                    "reference_preview": []
+                  },
+                  {
+                    "option_id": "quiet",
+                    "title": "Quiet",
+                    "summary": "Soft and reflective.",
+                    "difference_tags": [],
+                    "recommended": false,
+                    "reference_preview": []
+                  }
+                ],
+                "allow_custom": true,
+                "allow_skip": false,
+                "required": true
+              },
+              {
+                "question_id": "setting",
+                "prompt": "Where should we shoot?",
+                "input_kind": "single_select",
+                "options": [
+                  {
+                    "option_id": "city",
+                    "title": "City",
+                    "summary": "Busy streets.",
+                    "difference_tags": [],
+                    "recommended": false,
+                    "reference_preview": []
+                  },
+                  {
+                    "option_id": "park",
+                    "title": "Park",
+                    "summary": "Green space.",
+                    "difference_tags": [],
+                    "recommended": false,
+                    "reference_preview": []
+                  }
+                ],
+                "allow_custom": true,
+                "allow_skip": true,
+                "required": false
+              }
+            ]
+          },
+          "allowed_actions": [
+            "answer",
+            "custom",
+            "skip"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_questionnaire/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_questionnaire",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_questionnaire",
+          "kind": "clarification",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_questionnaire",
+          "node_ids": [],
+          "stage": "intake",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "intake",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "concept_choice": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "active_proposal_id": "proposal_scene",
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_concept_choice",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_concept_choice",
+          "kind": "concept_choice",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "Dawn / Market / Rooftop",
+          "context": "Choose the opening shot.",
+          "content": {
+            "content_kind": "concept_choice",
+            "proposal_id": "proposal_scene",
+            "stage": "world_view",
+            "stage_revision": 5,
+            "action_id": "action_scene",
+            "capability_id": "world_setting",
+            "options": [
+              {
+                "option_id": "sunrise",
+                "title": "Dawn",
+                "summary": "First light through a misted window.",
+                "difference_tags": [],
+                "recommended": false,
+                "reference_preview": []
+              },
+              {
+                "option_id": "market",
+                "title": "Market",
+                "summary": "Fruit stalls opening for the day.",
+                "difference_tags": [],
+                "recommended": true,
+                "reference_preview": []
+              },
+              {
+                "option_id": "rooftop",
+                "title": "Rooftop",
+                "summary": "City lights at blue hour.",
+                "difference_tags": [],
+                "recommended": false,
+                "reference_preview": []
+              }
+            ],
+            "allow_custom": true,
+            "allow_exclusion": true
+          },
+          "allowed_actions": [
+            "select",
+            "custom",
+            "revise",
+            "defer",
+            "exclude",
+            "delegate"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_concept_choice/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_concept_choice",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_concept_choice",
+          "kind": "concept_selection",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_concept_choice",
+          "node_ids": [],
+          "stage": "world_view",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "world_view",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_concept_proposal",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "concept_proposal",
+          "speaker": "adcraft_video_agent",
+          "content": "Review 3 option(s).",
+          "metadata": {
+            "proposal_id": "proposal_scene",
+            "proposal_revision": 2,
+            "capability_id": "world_setting",
+            "capability_display_name": "World Setting Designer",
+            "options": [
+              {
+                "option_id": "sunrise",
+                "title": "Dawn",
+                "public_summary": "First light through a misted window.",
+                "recommended": false
+              },
+              {
+                "option_id": "market",
+                "title": "Market",
+                "public_summary": "Fruit stalls opening for the day.",
+                "recommended": true
+              },
+              {
+                "option_id": "rooftop",
+                "title": "Rooftop",
+                "public_summary": "City lights at blue hour.",
+                "recommended": false
+              }
+            ]
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    },
+    "proposal": {
+      "proposal_kind": "world_setting",
+      "capability_id": "world_setting",
+      "options": [
+        {
+          "option_id": "sunrise",
+          "title": "Dawn",
+          "public_summary": "First light through a misted window."
+        },
+        {
+          "option_id": "market",
+          "title": "Market",
+          "public_summary": "Fruit stalls opening for the day."
+        },
+        {
+          "option_id": "rooftop",
+          "title": "Rooftop",
+          "public_summary": "City lights at blue hour."
+        }
+      ],
+      "proposed_references": [],
+      "proposal_purpose": "Choose the opening shot.",
+      "proposal_id": "proposal_scene",
+      "workflow_id": "wf_director",
+      "turn_id": "turn_1",
+      "proposal_revision": 2,
+      "availability": "open",
+      "application_count": 0,
+      "guidance_session_id": "session_1",
+      "guidance_session_revision": 9,
+      "actions": [
+        {
+          "action_id": "select_option:proposal_scene:9",
+          "action": "select_option",
+          "label": "Select option",
+          "proposal_id": "proposal_scene",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Publish one selected option as a Draft.",
+          "enabled": true
+        },
+        {
+          "action_id": "custom_direction:proposal_scene:9",
+          "action": "custom_direction",
+          "label": "Custom direction",
+          "proposal_id": "proposal_scene",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Publish the user's exact direction as a Draft.",
+          "enabled": true
+        },
+        {
+          "action_id": "revise_options:proposal_scene:9",
+          "action": "revise_options",
+          "label": "Revise options",
+          "proposal_id": "proposal_scene",
+          "expected_session_revision": 9,
+          "confirmation_required": false,
+          "reason": "Ask the Specialist for revised options.",
+          "enabled": true
+        },
+        {
+          "action_id": "defer_topic:proposal_scene:9",
+          "action": "defer_topic",
+          "label": "Defer topic",
+          "proposal_id": "proposal_scene",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Keep this topic available for later guidance.",
+          "enabled": true
+        },
+        {
+          "action_id": "exclude_element:proposal_scene:9",
+          "action": "exclude_element",
+          "label": "Exclude element",
+          "proposal_id": "proposal_scene",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Exclude this optional element.",
+          "enabled": true
+        },
+        {
+          "action_id": "delegate_choice:proposal_scene:9",
+          "action": "delegate_choice",
+          "label": "Delegate choice",
+          "proposal_id": "proposal_scene",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Let the Director choose one option.",
+          "enabled": true
+        }
+      ],
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z",
+      "capability_display_name": "World Setting Designer"
+    }
+  },
+  "media_review": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_media_review",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_media_review",
+          "kind": "media_review",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "City morning",
+          "context": "Review this video.",
+          "content": {
+            "content_kind": "media_review",
+            "node_id": "node_video",
+            "node_revision": 7,
+            "asset_id": "asset_clip",
+            "asset_version_id": "version_clip",
+            "summary": "City morning"
+          },
+          "allowed_actions": [
+            "accept",
+            "retry",
+            "replace",
+            "exclude"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_media_review/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_media_review",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_media_review",
+          "kind": "media_review",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_media_review",
+          "node_ids": [],
+          "stage": "videos",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "videos",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    },
+    "workflow": {
+      "workflow_id": "wf_director",
+      "project_id": "proj_director",
+      "workflow_schema_version": 2,
+      "canvas_model": "agent_canvas_v1",
+      "revision": 17,
+      "layout_revision": 1,
+      "nodes": [
+        {
+          "node_id": "node_video",
+          "workflow_id": "wf_director",
+          "node_type": "video",
+          "creative_role": "storyboard_video",
+          "role_contract_version": "ad-media-role-v2",
+          "title": "City morning",
+          "status": "ready",
+          "execution_mode": "generative",
+          "generation_prompt": "Market at sunrise",
+          "structured_content": {},
+          "model_selection_mode": "default",
+          "parameters": {
+            "duration_seconds": 6,
+            "resolution": "720p"
+          },
+          "metadata": {},
+          "parameter_provenance": {},
+          "output_asset_id": "asset_clip",
+          "output_asset_version_id": "version_clip",
+          "position": {
+            "x": 32.0,
+            "y": 40.0
+          },
+          "revision": 7,
+          "prompt_preparation": {
+            "status": "ready",
+            "attempt_no": 0,
+            "prompt_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+            "document_revisions": {},
+            "parameter_origins": [],
+            "compaction_decisions": [],
+            "updated_at": "2026-04-07T09:17:00Z"
+          },
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "bindings": [],
+      "assets": []
+    }
+  },
+  "product_source": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_product_source",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_product_source",
+          "kind": "product_source",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "Product image source",
+          "context": "Choose whether to upload or generate the Product source.",
+          "content": {
+            "input_kind": "multiview",
+            "content_kind": "product_source",
+            "question_id": "product_multiview_source",
+            "prompt": "Provide two to eight ordered Product Multiview images.",
+            "expected_guidance_revision": 9,
+            "min_asset_count": 2,
+            "max_asset_count": 8
+          },
+          "allowed_actions": [
+            "select_source"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_product_source/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_product_source",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_product_source",
+          "kind": "product_source",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_product_source",
+          "node_ids": [],
+          "stage": "product",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "product",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "product_main": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_product_source",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_product_source",
+          "kind": "product_source",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "Product image source",
+          "context": "Choose whether to upload or generate the Product source.",
+          "content": {
+            "input_kind": "main",
+            "content_kind": "product_source",
+            "question_id": "product_main_source",
+            "prompt": "Provide one Product Main image.",
+            "expected_guidance_revision": 9,
+            "min_asset_count": 1,
+            "max_asset_count": 1
+          },
+          "allowed_actions": [
+            "select_source"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_product_source/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_product_source",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_product_source",
+          "kind": "product_source",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_product_source",
+          "node_ids": [],
+          "stage": "product",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "product",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "character_source": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_product_source",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_product_source",
+          "kind": "product_source",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "Character images",
+          "context": "Choose the lead actor.",
+          "content": {
+            "source_role": "character",
+            "occurrence_id": "character_one",
+            "input_kind": "multiview",
+            "content_kind": "product_source",
+            "question_id": "character_source",
+            "prompt": "Use existing character images or design a new character?",
+            "expected_guidance_revision": 9,
+            "min_asset_count": 1,
+            "source_label": "Lead actor"
+          },
+          "allowed_actions": [
+            "select_source"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_product_source/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_product_source",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_product_source",
+          "kind": "product_source",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_product_source",
+          "node_ids": [],
+          "stage": "character",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "character",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "reference_source": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_reference_source",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_reference_source",
+          "kind": "reference_source",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "Location",
+          "context": "Optional reference for this scene.",
+          "content": {
+            "content_kind": "reference_source",
+            "reference_kind": "scene_main",
+            "target_node_id": "node_scene",
+            "target_node_revision": 7,
+            "question": "Use a photo of the location?",
+            "use_reference_label": "Use a photo",
+            "skip_reference_label": "Skip the photo",
+            "expected_guidance_revision": 9
+          },
+          "allowed_actions": [
+            "use_reference",
+            "skip_reference"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_reference_source/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_reference_source",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_reference_source",
+          "kind": "reference_source",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_reference_source",
+          "node_ids": [],
+          "stage": "scene",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "scene",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    },
+    "workflow": {
+      "workflow_id": "wf_director",
+      "project_id": "proj_director",
+      "workflow_schema_version": 2,
+      "canvas_model": "agent_canvas_v1",
+      "revision": 17,
+      "layout_revision": 1,
+      "nodes": [
+        {
+          "node_id": "node_scene",
+          "workflow_id": "wf_director",
+          "node_type": "image",
+          "creative_role": "scene",
+          "role_contract_version": "ad-media-role-v2",
+          "title": "City morning",
+          "status": "draft",
+          "execution_mode": "generative",
+          "structured_content": {},
+          "model_selection_mode": "default",
+          "parameters": {},
+          "metadata": {},
+          "parameter_provenance": {},
+          "position": {
+            "x": 32.0,
+            "y": 40.0
+          },
+          "revision": 7,
+          "prompt_preparation": {
+            "status": "queued",
+            "attempt_no": 0,
+            "document_revisions": {},
+            "parameter_origins": [],
+            "compaction_decisions": [],
+            "updated_at": "2026-04-07T09:17:00Z"
+          },
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "bindings": [],
+      "assets": []
+    }
+  },
+  "brand_form": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_brand_form",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_brand_form",
+          "kind": "brand_form",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "Brand campaign",
+          "context": "Confirm each row together.",
+          "content": {
+            "content_kind": "brand_form",
+            "form_id": "form_brand",
+            "stage": "campaign",
+            "revision": 5,
+            "response_locale": "en",
+            "context_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+            "title": "Brand campaign",
+            "instructions": "Confirm each row together.",
+            "rows": [
+              {
+                "question_id": "tone",
+                "slot_id": "slot_tone",
+                "prompt": "Which tone fits the brand?",
+                "options": [
+                  {
+                    "option_id": "bright",
+                    "label": "Bright",
+                    "why": "Lively and optimistic."
+                  },
+                  {
+                    "option_id": "quiet",
+                    "label": "Quiet",
+                    "why": "Soft and reflective."
+                  },
+                  {
+                    "option_id": "bold",
+                    "label": "Bold",
+                    "why": "High contrast."
+                  },
+                  {
+                    "option_id": "other",
+                    "label": "Other"
+                  }
+                ],
+                "custom_option_id": "other",
+                "required": true
+              },
+              {
+                "question_id": "setting",
+                "slot_id": "slot_setting",
+                "prompt": "Where should we shoot?",
+                "options": [
+                  {
+                    "option_id": "city",
+                    "label": "City",
+                    "why": "Busy streets."
+                  },
+                  {
+                    "option_id": "park",
+                    "label": "Park",
+                    "why": "Green space."
+                  },
+                  {
+                    "option_id": "cafe",
+                    "label": "Cafe",
+                    "why": "A small local coffee shop."
+                  },
+                  {
+                    "option_id": "other",
+                    "label": "Other"
+                  }
+                ],
+                "custom_option_id": "other",
+                "required": true
+              }
+            ]
+          },
+          "allowed_actions": [
+            "select",
+            "custom"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_brand_form/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_brand_form",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_brand_form",
+          "kind": "brand_form",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_brand_form",
+          "node_ids": [],
+          "stage": "intake",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "intake",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "brand_route": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "interaction": {
+          "interaction_id": "interaction_concept_choice",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_concept_choice",
+          "kind": "concept_choice",
+          "status": "open",
+          "response_locale": "en",
+          "expected_session_revision": 9,
+          "revision": 4,
+          "title": "Creative route",
+          "context": "Choose how to plan the campaign.",
+          "content": {
+            "content_kind": "concept_choice",
+            "stage": "intake",
+            "stage_revision": 5,
+            "action_id": "action_route",
+            "capability_id": "brand_creative-route",
+            "options": [
+              {
+                "option_id": "guided",
+                "title": "Guided",
+                "summary": "Decide together.",
+                "difference_tags": [],
+                "recommended": true,
+                "reference_preview": []
+              },
+              {
+                "option_id": "full-script",
+                "title": "Full script",
+                "summary": "Write the whole script.",
+                "difference_tags": [],
+                "recommended": false,
+                "reference_preview": []
+              }
+            ],
+            "allow_custom": false,
+            "allow_exclusion": false
+          },
+          "allowed_actions": [
+            "select"
+          ],
+          "submit_path": "/api/v2/workflows/wf_director/chat/interactions/interaction_concept_choice/submit",
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_concept_choice",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_concept_choice",
+          "kind": "concept_selection",
+          "requires_user_action": true,
+          "resume_policy": "submit_interaction",
+          "interaction_id": "interaction_concept_choice",
+          "node_ids": [],
+          "stage": "intake",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "intake",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "proposal": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "active_proposal_id": "proposal_video",
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "videos",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_concept_proposal",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "concept_proposal",
+          "speaker": "adcraft_video_agent",
+          "content": "Review 3 option(s).",
+          "metadata": {
+            "proposal_id": "proposal_video",
+            "proposal_revision": 2,
+            "capability_id": "video_direction",
+            "capability_display_name": "Video Director",
+            "options": [
+              {
+                "option_id": "sunrise",
+                "title": "Dawn",
+                "public_summary": "First light through a misted window.",
+                "recommended": false
+              },
+              {
+                "option_id": "market",
+                "title": "Market",
+                "public_summary": "Fruit stalls opening for the day.",
+                "recommended": true
+              },
+              {
+                "option_id": "rooftop",
+                "title": "Rooftop",
+                "public_summary": "City lights at blue hour.",
+                "recommended": false
+              }
+            ]
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    },
+    "proposal": {
+      "proposal_kind": "video",
+      "capability_id": "video_direction",
+      "options": [
+        {
+          "option_id": "sunrise",
+          "title": "Dawn",
+          "public_summary": "First light through a misted window."
+        },
+        {
+          "option_id": "market",
+          "title": "Market",
+          "public_summary": "Fruit stalls opening for the day."
+        },
+        {
+          "option_id": "rooftop",
+          "title": "Rooftop",
+          "public_summary": "City lights at blue hour."
+        }
+      ],
+      "proposed_references": [],
+      "proposal_purpose": "Choose the opening shot.",
+      "proposal_id": "proposal_video",
+      "workflow_id": "wf_director",
+      "turn_id": "turn_1",
+      "proposal_revision": 2,
+      "availability": "open",
+      "application_count": 0,
+      "guidance_session_id": "session_1",
+      "guidance_session_revision": 9,
+      "actions": [
+        {
+          "action_id": "select_option:proposal_video:9",
+          "action": "select_option",
+          "label": "Select option",
+          "proposal_id": "proposal_video",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Publish one selected option as a Draft.",
+          "enabled": true
+        },
+        {
+          "action_id": "custom_direction:proposal_video:9",
+          "action": "custom_direction",
+          "label": "Custom direction",
+          "proposal_id": "proposal_video",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Publish the user's exact direction as a Draft.",
+          "enabled": true
+        },
+        {
+          "action_id": "revise_options:proposal_video:9",
+          "action": "revise_options",
+          "label": "Revise options",
+          "proposal_id": "proposal_video",
+          "expected_session_revision": 9,
+          "confirmation_required": false,
+          "reason": "Ask the Specialist for revised options.",
+          "enabled": true
+        },
+        {
+          "action_id": "defer_topic:proposal_video:9",
+          "action": "defer_topic",
+          "label": "Defer topic",
+          "proposal_id": "proposal_video",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Keep this topic available for later guidance.",
+          "enabled": true
+        },
+        {
+          "action_id": "delegate_choice:proposal_video:9",
+          "action": "delegate_choice",
+          "label": "Delegate choice",
+          "proposal_id": "proposal_video",
+          "expected_session_revision": 9,
+          "confirmation_required": true,
+          "reason": "Let the Director choose one option.",
+          "enabled": true
+        }
+      ],
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z",
+      "capability_display_name": "Video Director"
+    }
+  },
+  "decision_bundle": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "intake",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_decision_bundle",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "decision_bundle",
+          "speaker": "adcraft_video_agent",
+          "content": "Set the tone and location.",
+          "metadata": {
+            "bundle_id": "bundle_1",
+            "status": "open",
+            "revision": 3,
+            "question_count": 2
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    },
+    "bundle": {
+      "bundle_id": "bundle_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "source_turn_id": "turn_1",
+      "status": "open",
+      "revision": 3,
+      "title": "Campaign details",
+      "introduction": "Set the tone and location.",
+      "questions": [
+        {
+          "question_id": "tone",
+          "prompt": "Which tone fits the brand?",
+          "selection_mode": "multiple",
+          "allow_custom_answer": true,
+          "allow_skip": false,
+          "options": [
+            {
+              "label": "Bright",
+              "description": "Lively and optimistic.",
+              "effects": [],
+              "option_id": "bright"
+            },
+            {
+              "label": "Quiet",
+              "description": "Soft and reflective.",
+              "effects": [],
+              "option_id": "quiet"
+            }
+          ]
+        },
+        {
+          "question_id": "setting",
+          "prompt": "Where should we shoot?",
+          "selection_mode": "single",
+          "allow_custom_answer": true,
+          "allow_skip": true,
+          "options": [
+            {
+              "label": "City",
+              "description": "Busy streets.",
+              "effects": [],
+              "option_id": "city"
+            },
+            {
+              "label": "Park",
+              "description": "Green space.",
+              "effects": [],
+              "option_id": "park"
+            }
+          ]
+        }
+      ],
+      "answers": [],
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "command_plan": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "videos",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_command_plan",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "command_plan",
+          "speaker": "adcraft_video_agent",
+          "content": "Run the video draft.",
+          "metadata": {
+            "command_plan": {
+              "operations": [
+                {
+                  "operation_id": "render",
+                  "operation_type": "request_node_run",
+                  "node": {
+                    "kind": "node_id",
+                    "node_id": "node_video"
+                  }
+                }
+              ],
+              "continuation_requested": false,
+              "workflow_id": "wf_director",
+              "conversation_id": "conv_director",
+              "source_turn_id": "turn_1",
+              "context_snapshot_id": "snapshot_1",
+              "base_workflow_revision": 17,
+              "expires_at": "2099-01-01T00:00:00Z",
+              "risk": "external_effect",
+              "confirmation_required": true,
+              "target_summary": "Run the video draft.",
+              "plan_id": "plan_video",
+              "operation_fingerprint": "fixture",
+              "idempotency_key": "fixture",
+              "status": "pending_confirmation",
+              "supersedes_plan_id": null,
+              "replacement_plan_id": null,
+              "actor": "agent",
+              "created_at": "2026-04-07T09:17:00Z",
+              "updated_at": "2026-04-07T09:17:00Z"
+            }
+          },
+          "command_plan": {
+            "operations": [
+              {
+                "operation_id": "render",
+                "operation_type": "request_node_run",
+                "node": {
+                  "kind": "node_id",
+                  "node_id": "node_video"
+                }
+              }
+            ],
+            "continuation_requested": false,
+            "workflow_id": "wf_director",
+            "conversation_id": "conv_director",
+            "source_turn_id": "turn_1",
+            "context_snapshot_id": "snapshot_1",
+            "base_workflow_revision": 17,
+            "expires_at": "2099-01-01T00:00:00Z",
+            "risk": "external_effect",
+            "confirmation_required": true,
+            "target_summary": "Run the video draft.",
+            "plan_id": "plan_video",
+            "operation_fingerprint": "fixture",
+            "idempotency_key": "fixture",
+            "status": "pending_confirmation",
+            "actor": "agent",
+            "created_at": "2026-04-07T09:17:00Z",
+            "updated_at": "2026-04-07T09:17:00Z"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    },
+    "workflow": {
+      "workflow_id": "wf_director",
+      "project_id": "proj_director",
+      "workflow_schema_version": 2,
+      "canvas_model": "agent_canvas_v1",
+      "revision": 17,
+      "layout_revision": 1,
+      "nodes": [
+        {
+          "node_id": "node_video",
+          "workflow_id": "wf_director",
+          "node_type": "video",
+          "creative_role": "storyboard_video",
+          "role_contract_version": "ad-media-role-v2",
+          "title": "City morning",
+          "status": "draft",
+          "execution_mode": "generative",
+          "generation_prompt": "Market at sunrise",
+          "structured_content": {},
+          "model_selection_mode": "default",
+          "parameters": {
+            "duration_seconds": 6,
+            "resolution": "720p"
+          },
+          "metadata": {},
+          "parameter_provenance": {},
+          "position": {
+            "x": 32.0,
+            "y": 40.0
+          },
+          "revision": 7,
+          "prompt_preparation": {
+            "status": "ready",
+            "attempt_no": 0,
+            "prompt_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+            "document_revisions": {},
+            "parameter_origins": [],
+            "compaction_decisions": [],
+            "updated_at": "2026-04-07T09:17:00Z"
+          },
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "bindings": [],
+      "assets": []
+    }
+  },
+  "guided_action": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "intake",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [
+        {
+          "action_id": "action_user",
+          "logical_key": "user",
+          "action": "set_creative_authority",
+          "state": "pending",
+          "creating_turn_id": "turn_1",
+          "expected_session_revision": 9,
+          "label": "I will decide",
+          "workflow_id": "wf_director",
+          "confirmation_required": true,
+          "reason": "Choose who makes creative decisions.",
+          "authority": "user"
+        },
+        {
+          "action_id": "action_director",
+          "logical_key": "director",
+          "action": "set_creative_authority",
+          "state": "pending",
+          "creating_turn_id": "turn_1",
+          "expected_session_revision": 9,
+          "label": "Let the director choose",
+          "workflow_id": "wf_director",
+          "confirmation_required": true,
+          "reason": "Choose who makes creative decisions.",
+          "authority": "director"
+        }
+      ],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "resume_guidance": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "paused",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "intake",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [
+        {
+          "action_id": "action_resume",
+          "logical_key": "resume",
+          "action": "resume_guidance",
+          "state": "pending",
+          "creating_turn_id": "turn_1",
+          "expected_session_revision": 9,
+          "label": "Resume guidance",
+          "workflow_id": "wf_director",
+          "confirmation_required": true,
+          "reason": "Continue the campaign."
+        }
+      ],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "manual_node_run": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_manual_node_run",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_manual_node_run",
+          "kind": "manual_node_run",
+          "requires_user_action": true,
+          "resume_policy": "node_terminal",
+          "node_ids": [
+            "node_video"
+          ],
+          "stage": "videos",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "videos",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    },
+    "workflow": {
+      "workflow_id": "wf_director",
+      "project_id": "proj_director",
+      "workflow_schema_version": 2,
+      "canvas_model": "agent_canvas_v1",
+      "revision": 17,
+      "layout_revision": 1,
+      "nodes": [
+        {
+          "node_id": "node_video",
+          "workflow_id": "wf_director",
+          "node_type": "video",
+          "creative_role": "storyboard_video",
+          "role_contract_version": "ad-media-role-v2",
+          "title": "City morning",
+          "status": "draft",
+          "execution_mode": "generative",
+          "generation_prompt": "Market at sunrise",
+          "structured_content": {},
+          "model_selection_mode": "default",
+          "parameters": {
+            "duration_seconds": 6,
+            "resolution": "720p"
+          },
+          "metadata": {},
+          "parameter_provenance": {},
+          "position": {
+            "x": 32.0,
+            "y": 40.0
+          },
+          "revision": 7,
+          "prompt_preparation": {
+            "status": "ready",
+            "attempt_no": 0,
+            "prompt_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+            "document_revisions": {},
+            "parameter_origins": [],
+            "compaction_decisions": [],
+            "updated_at": "2026-04-07T09:17:00Z"
+          },
+          "created_at": "2026-04-07T09:17:00Z",
+          "updated_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "bindings": [],
+      "assets": []
+    }
+  },
+  "milestone_idle": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "awaiting": {
+          "awaiting_id": "awaiting_milestone_idle",
+          "workflow_id": "wf_director",
+          "session_id": "session_1",
+          "checkpoint_id": "checkpoint_milestone_idle",
+          "kind": "milestone_idle",
+          "requires_user_action": false,
+          "resume_policy": "next_user_message",
+          "node_ids": [],
+          "stage": "scene",
+          "stage_revision": 5,
+          "created_at": "2026-04-07T09:17:00Z"
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "scene",
+          "stage_status": "waiting_user",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "guidance_advance": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "scene",
+          "stage_status": "ready",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "guidance_advance_precondition": {
+        "schema_version": "1",
+        "workflow_id": "wf_director",
+        "workflow_revision": 17,
+        "session_id": "session_1",
+        "session_revision": 9,
+        "session_status": "active",
+        "journey_stage": "scene",
+        "journey_stage_status": "ready",
+        "journey_stage_revision": 5,
+        "source_id": "source_1",
+        "requirement_revision_id": "requirement_1",
+        "requirement_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "active_action_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "owner_state_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "authority_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "Let's plan the next step.",
+          "metadata": {
+            "turn_id": "turn_1"
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "completed",
+      "turn_kind": "message",
+      "request": {
+        "text": "Plan a coffee spot."
+      },
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": false,
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  },
+  "failed": {
+    "timeline": {
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "guidance_session": {
+        "session_id": "session_1",
+        "workflow_id": "wf_director",
+        "status": "active",
+        "goal": {
+          "requested_output": "video",
+          "delivery_scope": "generated_media",
+          "summary": "Coffee spot",
+          "explicit_constraints": {}
+        },
+        "element_decisions": [],
+        "topics": [],
+        "completion": {
+          "authoring": "not_ready",
+          "delivery": "not_ready",
+          "editing_preparation": "not_ready",
+          "export_status": "not_started",
+          "matching_node_ids": [],
+          "matching_asset_ids": []
+        },
+        "journey": {
+          "policy_version": "fixed_ad_production_v2",
+          "stage": "intake",
+          "stage_status": "failed",
+          "stage_revision": 5,
+          "decisions": [],
+          "transition_evidence": []
+        },
+        "revision": 9,
+        "updated_at": "2026-04-07T09:17:00Z",
+        "response_locale": "en"
+      },
+      "continuations": [],
+      "current_session_actions": [],
+      "items": [
+        {
+          "entry_id": "entry_message",
+          "workflow_id": "wf_director",
+          "conversation_id": "conv_director",
+          "sequence_no": 1,
+          "entry_type": "message",
+          "speaker": "adcraft_video_agent",
+          "content": "The next creative step failed.",
+          "metadata": {
+            "turn_id": "turn_1",
+            "status": "failed",
+            "error_code": "gateway_timeout",
+            "retryable": true,
+            "actionable_failure": {
+              "failure_class": "transient",
+              "retry_scope": "turn",
+              "user_action": "retry",
+              "retryable": true
+            }
+          },
+          "actionable_failure": {
+            "failure_class": "transient",
+            "retry_scope": "turn",
+            "user_action": "retry",
+            "retryable": true
+          },
+          "created_at": "2026-04-07T09:17:00Z"
+        }
+      ],
+      "presentation_items": [],
+      "next_cursor": 1
+    },
+    "turn": {
+      "turn_id": "turn_1",
+      "workflow_id": "wf_director",
+      "conversation_id": "conv_director",
+      "status": "failed",
+      "turn_kind": "next_action",
+      "request": {},
+      "guidance_session_revision": 9,
+      "retry_attempt_no": 1,
+      "retryable": true,
+      "actionable_failure": {
+        "failure_class": "transient",
+        "retry_scope": "turn",
+        "user_action": "retry",
+        "retryable": true
+      },
+      "error_code": "gateway_timeout",
+      "created_at": "2026-04-07T09:17:00Z",
+      "updated_at": "2026-04-07T09:17:00Z"
+    }
+  }
+}

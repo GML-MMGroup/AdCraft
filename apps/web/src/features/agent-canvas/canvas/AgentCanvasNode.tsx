@@ -10,6 +10,7 @@ import {
 import {
   memo,
   useCallback,
+  useContext,
   useLayoutEffect,
   useRef,
   useState,
@@ -19,10 +20,16 @@ import {
 
 import { PlayIcon } from "../../../icons.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
+import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
+import { CodexNodeBadge } from "../codex/CodexNodeBadge.tsx";
+import { CodexTaskSummary } from "../codex/CodexTaskSummary.tsx";
+import { CodexNodeToolbar } from "./CodexNodeToolbar.tsx";
+import { FilmExportLabel } from "../editing/FilmStatus.tsx";
+import { FilmChecksContext } from "../editing/useFilmChecks.ts";
 import type {
   CanvasNodeStatusV2,
-  CanvasNodeTypeV2,
   CanvasNodeV2,
   NodeRuntimeV2,
   ProjectAssetSummaryV2,
@@ -53,21 +60,12 @@ import {
 } from "./canvasConnectionGeometry.ts";
 import "./AgentCanvasNode.css";
 
-const NODE_TYPE_LABELS: Record<CanvasNodeTypeV2, string> = {
-  text: "Text",
-  script: "Script",
-  image: "Image",
-  video: "Video",
-  audio: "Audio",
-  editing: "Editing",
-};
-
-const NODE_STATUS_LABELS: Record<CanvasNodeStatusV2, string> = {
+const NODE_STATUS_LABELS = {
   draft: "Draft",
   working: "Working",
   ready: "Ready",
   failed: "Failed",
-};
+} as const satisfies Record<CanvasNodeStatusV2, string>;
 
 export interface AgentCanvasNodeCallbacks {
   onRendered?: (workflowId: string, nodeId: string) => void;
@@ -81,6 +79,7 @@ export interface AgentCanvasNodeCallbacks {
 
 export interface AgentCanvasNodeData extends Record<string, unknown>, AgentCanvasNodeCallbacks {
   node: CanvasNodeV2;
+  outputReferenceNote?: string;
   asset?: ProjectAssetSummaryV2 | null;
   runtime?: NodeRuntimeV2 | null;
   workbenchActive?: boolean;
@@ -103,6 +102,7 @@ type AgentCanvasNodeShellStyle = CSSProperties & {
 
 interface AgentCanvasNodeCardProps extends AgentCanvasNodeCallbacks {
   node: CanvasNodeV2;
+  outputReferenceNote?: string;
   asset?: ProjectAssetSummaryV2 | null;
   runtime?: NodeRuntimeV2 | null;
   selected?: boolean;
@@ -128,6 +128,7 @@ function MediaSurface({
   label: string;
   revealToken?: string | null;
 }) {
+  const t = useTranslation();
   const mediaUrl = asset && node.node_type === "image"
     ? mediaAssetCanvasPreviewRenditionPath(asset)
     : "";
@@ -147,8 +148,8 @@ function MediaSurface({
           <button
             className="agent-canvas-node__video-play nodrag nopan"
             type="button"
-            aria-label="Play video output"
-            title="Play video"
+            aria-label={t("Play video output")}
+            title={t("Play video")}
             onPointerDown={(event) => event.stopPropagation()}
             onDoubleClick={(event) => event.stopPropagation()}
             onClick={(event) => {
@@ -172,7 +173,7 @@ function MediaSurface({
       className={`agent-canvas-node__media agent-canvas-node__media--${node.node_type === "image" ? "contain" : "cover"}`}
       src={mediaUrl}
       srcSet={mediaSrcSet || undefined}
-      alt={asset?.display_name || `${NODE_TYPE_LABELS[node.node_type]} output`}
+      alt={asset?.display_name || t("Image output")}
       revealToken={revealToken}
       width={asset?.width ?? undefined}
       height={asset?.height ?? undefined}
@@ -208,7 +209,7 @@ function NodeSurface({
     return <AgentCanvasAudioPlayer node={node} status={status} asset={asset} />;
   }
   if (node.node_type === "editing") {
-    return <EditingNodeSurface onOpenEditing={onOpenEditing ? () => onOpenEditing(node.node_id) : undefined} />;
+    return <EditingNodeSurface node={node} onOpenEditing={onOpenEditing ? () => onOpenEditing(node.node_id) : undefined} />;
   }
   return (
     <MediaSurface
@@ -225,6 +226,7 @@ function NodeSurface({
 export function AgentCanvasNodeCard({
   node,
   asset,
+  outputReferenceNote,
   selected = false,
   runPending = false,
   onOpenVideoPreview,
@@ -235,20 +237,33 @@ export function AgentCanvasNodeCard({
 }: AgentCanvasNodeCardProps) {
   const t = useTranslation();
   const activity = nodeRunActivity(node);
-  const status = runPending || activity ? "working" : node.status;
-  const activityLabel = activity === "queued" ? t("Queued")
+  const { isCodex } = useCodexCanvas();
+  const { exportSource } = useContext(FilmChecksContext);
+  const editingExport = isCodex && node.node_type === "video"
+    && Boolean(node.metadata.source_export_id || asset?.source_type === "editing_export" || exportSource(node.node_id));
+  const { entry, task, status: codexStatus, usesCodex, active, skipped, textNode, hasOutput } = useCodexNode(node);
+  const tracked = (task || entry?.queued || skipped) && (usesCodex || active);
+  const status = !tracked ? (runPending || activity ? "working" : node.status)
+    : active ? "working" : node.output_asset_id || codexStatus === "succeeded" ? "ready"
+    : codexStatus === "failed" ? "failed" : "draft";
+  // An empty note can be ready for editing without a result to mark in green.
+  const blankText = usesCodex && status === "ready" && textNode && !hasOutput;
+  const activityLabel = tracked ? undefined : activity === "queued" ? t("Queued")
     : activity === "waiting" ? t("Waiting to generate") : undefined;
   const previousNodeRef = useRef({
     nodeId: node.node_id, status, canonicalWorking: node.status === "working",
     outputAssetId: node.output_asset_id, outputVersionId: node.output_asset_version_id,
   });
   const [generationRevealNodeId, setGenerationRevealNodeId] = useState<string | null>(null);
-  const label = canvasNodeDisplayName(node, t);
+  const taskTitle = editingExport ? t("Editing export")
+    : (usesCodex || active) && (entry?.queued?.title || task?.title)
+      || ((isCodex || usesCodex || active) && node.title !== AGENT_CANVAS_NODE_LABELS[node.node_type] ? node.title : undefined);
+  const label = taskTitle || canvasNodeDisplayName(node, t);
   const resolvedMediaDimensions = mediaDimensions
     ?? (validAgentCanvasMediaDimensions(asset)
       ? { width: asset.width, height: asset.height }
       : null);
-  const generatingMediaType = status === "working"
+  const generatingMediaType = !tracked && status === "working"
     && (node.node_type === "image" || node.node_type === "video")
     ? node.node_type
     : null;
@@ -258,6 +273,8 @@ export function AgentCanvasNodeCard({
     : null;
   const usedDeterministicFallback = node.metadata.materialization_mode === "deterministic_fallback"
     && node.metadata.warning_code === "specialist_materialization_fallback";
+  const warning = [outputReferenceNote, usedDeterministicFallback && t("Created with a simplified fallback")]
+    .filter(Boolean).join(" ");
 
   useLayoutEffect(() => {
     const previous = previousNodeRef.current;
@@ -295,15 +312,18 @@ export function AgentCanvasNodeCard({
       data-testid={`agent-canvas-node-${node.node_id}`}
       data-node-type={node.node_type}
       data-node-status={status}
-      aria-label={`${label} node, ${activityLabel ?? NODE_STATUS_LABELS[status]}`}
+      aria-label={tracked ? label : t("{label} node, {status}", { label, status: activityLabel ?? t(NODE_STATUS_LABELS[status]) })}
     >
-      <AgentCanvasNodeHeader node={node} status={status} dimensions={resolvedMediaDimensions} activityLabel={activityLabel} />
+      <AgentCanvasNodeHeader node={node} status={blankText ? "draft" : status} dimensions={resolvedMediaDimensions}
+        activityLabel={activityLabel} taskTitle={taskTitle} />
       <div className="agent-canvas-node__surface">
-        {(!generatingMediaType || hasPriorMediaOutput) ? (
+        {tracked && entry && codexStatus && !asset && ["image", "video", "audio"].includes(node.node_type) ? (
+          <CodexTaskSummary task={task} queued={entry.queued} status={codexStatus} />
+        ) : (!generatingMediaType || hasPriorMediaOutput) ? (
           <NodeSurface
             node={node}
             asset={asset}
-            status={status}
+            status={tracked && asset?.status === "ready" ? "ready" : tracked && active ? "draft" : status}
             label={label}
             revealToken={generationRevealToken}
             onOpenVideoPreview={onOpenVideoPreview}
@@ -319,17 +339,21 @@ export function AgentCanvasNodeCard({
             overMedia={hasPriorMediaOutput}
             statusLabel={activityLabel}
           />
-        ) : status === "working" && node.node_type !== "audio" ? (
-          <div className="agent-canvas-node__working" aria-label={`${node.node_type} node is working`}>
+        ) : !tracked && status === "working" && node.node_type !== "audio" ? (
+          <div className="agent-canvas-node__working"
+            aria-label={t("{type} node is working", { type: t(AGENT_CANVAS_NODE_LABELS[node.node_type]).toLowerCase() })}>
             <span className="agent-canvas-node__working-orbit" aria-hidden="true" />
             <span className="agent-canvas-node__working-sheen" aria-hidden="true" />
           </div>
         ) : null}
       </div>
+      {node.node_type !== "editing" && !editingExport && (usesCodex || active) && <CodexNodeBadge node={node} asset={asset} />}
+      {node.node_type === "video" && <FilmExportLabel node={node} editingExport={editingExport} />}
 
-      {usedDeterministicFallback ? (
-        <span className="agent-canvas-node__fallback-warning" role="status">
-          Created with a simplified fallback
+      {warning ? (
+        <span className="agent-canvas-node__fallback-warning" role="status" title={warning}
+          data-reference-warning={outputReferenceNote ? true : undefined}>
+          {warning}
         </span>
       ) : null}
 
@@ -345,6 +369,8 @@ function AgentCanvasNodeRendererComponent({
 }: AgentCanvasNodeRendererProps) {
   const t = useTranslation();
   const { onRendered } = data;
+  const { usesCodex, active } = useCodexNode(data.node);
+  const { isCodex } = useCodexCanvas();
   const workflowId = data.node.workflow_id;
   const shellRef = useRef<HTMLDivElement>(null);
   const updateNodeInternals = useUpdateNodeInternals();
@@ -413,11 +439,12 @@ function AgentCanvasNodeRendererComponent({
           type="target"
           position={Position.Left}
           isConnectable={isConnectable}
-          aria-label={`${label} node input`}
+          aria-label={t("{label} node input", { label })}
         />
       ) : null}
       <AgentCanvasNodeCard
         node={data.node}
+        outputReferenceNote={data.outputReferenceNote}
         asset={data.asset}
         runtime={data.runtime}
         runPending={data.runPending}
@@ -437,7 +464,9 @@ function AgentCanvasNodeRendererComponent({
         mediaDimensions={validAgentCanvasMediaDimensions(assetDimensions) ? assetDimensions : null}
       />
       <CanvasNodeConnectionPulse workflowId={data.node.workflow_id} nodeId={id} width={nodeSize.width} height={nodeSize.height}/>
-      {workbench ? (
+      {workbench && (isCodex || usesCodex || active) ? (
+        <CodexNodeToolbar id={id}>{workbench}</CodexNodeToolbar>
+      ) : workbench ? (
         <NodeToolbar
           nodeId={id}
           isVisible
@@ -457,7 +486,7 @@ function AgentCanvasNodeRendererComponent({
           type="source"
           position={Position.Right}
           isConnectable={isConnectable}
-          aria-label={`${label} node output`}
+          aria-label={t("{label} node output", { label })}
         />
       ) : null}
     </div>

@@ -19,6 +19,7 @@ from app.schemas.agent_canvas import (
 from app.services.agent_canvas_assets import AgentCanvasAssetService
 from app.services.agent_canvas_bindings import AgentCanvasBindingService
 from app.services.agent_canvas_nodes import AgentCanvasNodeService
+from app.services.agent_request_admission import post_remake
 from app.services.agent_trace import V2AgentTraceWriter
 from app.services.canvas_remake import (
     MatchPlan,
@@ -208,7 +209,7 @@ class RemakePreparation:
         error_code = "remake_analysis_failed"
         output = None
         try:
-            duration, aspect, times, plan = self.analyze(items, node.summary_prompt or "", locale)
+            duration, aspect, times, plan = self.analyze(items, node, locale)
             validate_observations(plan, images=len(items) - 1, frames=len(times), duration=duration)
             output = {"frame_times": times, "plan": plan.model_dump(mode="json")}
             error_code = None
@@ -219,6 +220,7 @@ class RemakePreparation:
         finally:
             finished = datetime.now(timezone.utc)
             trace.append(
+                operation="remake_vision",
                 agent="video_agent",
                 model=VISION_MODEL,
                 prompt=node.summary_prompt or "",
@@ -240,7 +242,7 @@ class RemakePreparation:
             )
 
     def analyze(
-        self, items: list[ResolvedMediaInputSnapshotV2], direction: str, locale: str
+        self, items: list[ResolvedMediaInputSnapshotV2], node: CanvasNodeV2, locale: str
     ) -> tuple[float, str, list[float], MatchPlan]:
         settings = self.settings
         model = self.catalog.get_model(VISION_MODEL)
@@ -283,21 +285,22 @@ class RemakePreparation:
                 )
             )
         try:
-            response = httpx.post(
-                settings.agent_runtime_base_url.rstrip("/") + "/internal/v1/remake-vision",
-                headers={"Authorization": "Bearer " + settings.agent_runtime_internal_token},
-                json={
+            response = post_remake(
+                settings,
+                "remake_vision",
+                node.workflow_id,
+                node_id=node.node_id,
+                provider=model.provider_id,
+                model_id=VISION_MODEL,
+                payload={
                     "model": model.provider_model_id,
                     "baseUrl": base_url,
                     "apiKey": api_key,
                     "observations": observations,
                     "locale": locale,
-                    "direction": direction,
+                    "direction": node.summary_prompt or "",
                 },
-                timeout=120,
-                trust_env=False,
             )
-            response.raise_for_status()
         except httpx.HTTPError as exc:
             raise failure(
                 "remake_analysis_failed",

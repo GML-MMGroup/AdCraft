@@ -1,6 +1,18 @@
 import { useUiLocale } from "../../../i18n/locale.tsx";
 
 const zh: Record<string, string> = {
+  "The editor could not load. Reopen it to retry.": "剪辑器没有加载成功，请重新打开再试。",
+  "Use the shorter cut?": "使用缩短后的剪辑？",
+  "Some parts of your saved cut no longer fit. Editing or exporting this shorter cut will replace your saved cut without those parts.": "当前素材无法保留已保存剪辑中的部分片段。继续编辑或导出会覆盖原剪辑，丢失这些片段。",
+  "Use the shorter cut": "使用缩短后的剪辑",
+  "This cut was changed elsewhere.": "这份剪辑已在别处修改。",
+  "Load newer cut": "加载较新的剪辑",
+  "Keep this cut": "保留此剪辑并覆盖",
+  "Use the automatic timeline": "恢复自动时间线",
+  "Use the automatic timeline?": "恢复自动时间线？",
+  "This replaces your manual edits with the current assembly. Your previous export is kept.": "当前自动组装的时间线将替换你的手动剪辑。之前导出的视频会保留。",
+  "Keep my cut": "保留手动剪辑",
+  "Could not restore the automatic timeline.": "未能恢复自动时间线。",
   "Add project media": "添加项目素材", "Loading media": "正在加载素材",
   "Some source videos are not ready and have not been added to this timeline.": "部分来源视频尚未就绪，未加入当前时间轴。",
   "Uploading video": "正在上传成片",

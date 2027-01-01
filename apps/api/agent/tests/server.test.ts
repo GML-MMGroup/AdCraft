@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAgentRuntimeServer } from "../src/server.js";
+import { PiModelAdapter } from "../src/pi-model-adapter.js";
+import { adapterCredential, adapterRoutingRequest } from "./adapter-fixtures.js";
 import type { AgentModelAdapter, EventSink } from "../src/runtime.js";
 import type { AgentRunRequest } from "../src/generated/agent-runtime.js";
 import { loadRuntimeManifest } from "../src/manifest.js";
@@ -45,6 +47,7 @@ const request: AgentRunRequest = {
 };
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(
     servers.splice(0).map(
       (server) =>
@@ -70,6 +73,62 @@ async function start(adapter?: AgentModelAdapter, options: Record<string, unknow
 }
 
 describe("agent runtime server", () => {
+  it.each(["vision", "script"])("returns a 409 for refused %s remake transport", async kind => {
+    const local = fetch;
+    const send = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", send);
+    const admit = vi.fn(async () => Response.json({ detail: { code: "codex_executor_active" } }, { status: 409 }));
+    const python = new PythonInternalClient({ baseUrl: "https://internal.invalid", internalToken: "fixture", fetchImpl: admit });
+    const base = await start(undefined, { mode: "real", python });
+    const response = await local(base + "/internal/v1/remake-" + kind, {
+      method: "POST", headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+      body: JSON.stringify({
+        runId: "remake-1", model: "fixture", baseUrl: "https://fixture.invalid", apiKey: "fixture",
+        video: "clip", duration: 1, images: [], observations: [{ label: "reference", jpeg: "b25l" }],
+      }),
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ code: "codex_executor_active" });
+    expect(admit).toHaveBeenCalledWith("https://internal.invalid/internal/v1/agent-runs/remake-1/outside-call", expect.anything());
+  });
+
+  it.each(["config", "initial", "repair"])("terminates a %s refusal without charging the refused attempt", async stage => {
+    const local = fetch;
+    const send = vi.fn(async () => Response.json({ choices: [{ message: { content: "invalid" } }] }));
+    vi.stubGlobal("fetch", send);
+    const python = new PythonInternalClient({
+      baseUrl: "https://internal.invalid", internalToken: "fixture", fetchImpl: async url => {
+        if (String(url).includes("agent-runtime-config") && stage !== "config") {
+          return Response.json({
+            ...adapterCredential("non_streaming_json_object"),
+            source_kind: "provider", trace_mode: "disabled", base_url: "https://fixture.invalid",
+          });
+        }
+        if (stage === "repair" && !send.mock.calls.length) return Response.json({ allowed: true });
+        return Response.json({ detail: { code: "codex_executor_active" } }, { status: 409 });
+      },
+    });
+    vi.spyOn(python, "recordWorkflowModelCall").mockResolvedValue();
+    const base = await start(new PiModelAdapter(python), { mode: "real" });
+    const response = await local(base + "/internal/v1/agent-runs", {
+      method: "POST", headers: { authorization: "Bearer test-token", "content-type": "application/json" },
+      body: JSON.stringify({ ...adapterRoutingRequest(), contract_digest: request.contract_digest, deadline_at: request.deadline_at }),
+    });
+    const events = (await response.text()).trim().split("\n").map(line => JSON.parse(line));
+    expect(events.at(-1)).toMatchObject({
+      event_type: "run_failed",
+      payload: {
+        code: "codex_executor_active", retryable: false,
+        audit: {
+          failure_boundary: stage === "repair" ? "provider_admission" : "operation_preparation",
+          model_submission_count: stage === "repair" ? 1 : 0,
+        },
+      },
+    });
+    expect(send).toHaveBeenCalledTimes(stage === "repair" ? 1 : 0);
+  });
+
   it.each(["vision", "script"])("keeps the %s remake endpoint available alongside the other mode", async kind => {
     const baseUrl = await start();
     const response = await fetch(`${baseUrl}/internal/v1/remake-${kind}`, {

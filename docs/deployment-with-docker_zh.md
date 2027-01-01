@@ -273,6 +273,7 @@ http://127.0.0.1:8080
 | Linux 安装 Docker 时，`apt update` 因无关的软件源缺少 Release 文件或返回 404 而停止。 | 修正或禁用 `/etc/apt/sources.list` 或 `/etc/apt/sources.list.d/` 中对应的失效条目，确认 `sudo apt update` 成功后重新运行 AdCraft 启动器；不要关闭签名校验。 |
 | 出现 `failed to fetch anonymous token`、`EOF`、DNS 或镜像仓库超时。 | 这是 Docker 网络/代理问题，不是 AdCraft API 密钥问题。修复 Docker Desktop 或 Linux Docker 的代理/DNS 路径，重启 Docker 后再重新构建。 |
 | 出现 `port is already allocated`。 | 停止占用所选端口的程序，或将 `runtime-data/deployment.env` 中的 `ADCRAFT_PORT` 改为 `8080` 到 `8179` 内另一个空闲端口，然后再次执行启动命令。 |
+| 浏览器收到 403 `origin_not_allowed`。 | 回环地址和与 API 同主机名的页面可使用任意端口。其他受信任的网页来源（如 `https://editor.example:7443`）需添加到 `compose.yaml` 中 `api` 服务的 `LOCAL_SETTINGS_ALLOWED_ORIGINS` 环境变量，用英文逗号分隔，修改后重新创建该服务。 |
 | `agent`、`api` 或 `web` 为 `exited` 或 `unhealthy`。 | 运行上表中的日志命令。分享日志时务必去除 API 密钥和 `runtime-data/deployment.env`。修复最先报告的错误后，重新执行重新构建/启动命令。 |
 | 构建成功但浏览器仍显示旧页面。 | 强制刷新浏览器缓存，然后通过 `docker compose ... ps` 和日志确认新容器正在运行。 |
 

@@ -24,6 +24,13 @@ function event(eventType: string, overrides: Partial<CanvasRuntimeEventV2> = {})
 }
 
 describe("runtimeEventPolicy", () => {
+  it.each(["codex_task_updated", "codex_state_updated", "node_updated"] as const)("routes %s to the Codex projection", type => {
+    expect(AGENT_CANVAS_SSE_EVENT_TYPES).toContain(type);
+    expect(runtimeEventPolicy(event(type))).toMatchObject({
+      refreshCodex: true, refreshChat: false, refreshWorkflow: type !== "codex_task_updated",
+    });
+  });
+
   it.each(["agent_command_queued", "agent_command_completed", "agent_command_failed",
     "parent_derived_materialization_queued", "materialization_prompt_preparation_dependency_wait",
     "editing_export_queued", "editing_export_completed", "editing_export_failed", "editing_export_cancelled",
@@ -295,6 +302,7 @@ describe("runtimeEventPolicy", () => {
   it("refreshes canonical guided interaction, document authority, and production-closure projections", () => {
     for (const eventType of [
       "guided_interaction_opened",
+      "guided_interaction_updated",
       "guided_interaction_submitted",
       "guided_interaction_closed",
       "guidance_awaiting_entered",
@@ -304,6 +312,7 @@ describe("runtimeEventPolicy", () => {
       "guided_closure_blocked",
       "guided_production_completed",
     ]) {
+      expect(AGENT_CANVAS_SSE_EVENT_TYPES).toContain(eventType);
       expect(runtimeEventPolicy(event(eventType))).toMatchObject({
         refreshChat: true,
         refreshWorkflow: true,
@@ -322,10 +331,13 @@ describe("runtimeEventPolicy", () => {
         refreshChat: true,
       });
     }
-    expect(runtimeEventPolicy(event("execution_member_skipped_dependency"))).toMatchObject({
+    // The node's last attempt changed, so the canvas must read that node again.
+    expect(runtimeEventPolicy(event("execution_member_skipped_dependency", { node_id: "node-1" }))).toMatchObject({
+      refreshCodex: true,
       refreshRuntime: true,
       refreshChat: true,
       refreshWorkflow: false,
+      refreshNodeId: "node-1",
     });
   });
 

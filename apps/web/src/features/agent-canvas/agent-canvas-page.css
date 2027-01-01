@@ -73,6 +73,11 @@ body:has(.app-shell--workflow) {
   background: var(--workflow-shell);
 }
 
+.agent-canvas-page:has(> .codex-status-strip) {
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "rail status" "rail board";
+}
+
 .agent-canvas-board {
   position: relative;
   grid-area: board;
@@ -1092,6 +1097,21 @@ body:has(.agent-canvas-page) .floating-rail--global { display: none; }
   border-color: color-mix(in srgb, var(--brand) 24%, transparent);
 }
 
+.agent-canvas-notice--info.is-codex {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  top: 64px;
+  bottom: auto;
+  width: max-content;
+  max-width: min(520px, calc(100% - 24px));
+  border-color: #705535;
+  color: #f2d39f;
+  background: #302920;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .agent-canvas-overlay {
   position: absolute;
   z-index: 35;
@@ -1332,6 +1352,7 @@ body:has(.agent-canvas-page) .floating-rail--global { display: none; }
   :root .app-shell--workflow .topbar { gap: 6px; padding-right: 7px; }
   .workflow-project-title { font-size: 12px; }
   .app-shell--workflow .api-chip { max-width: 18vw; padding: 0; text-align: center; }
+  .app-shell--workflow .api-chip.is-codex { max-width: 34vw; line-height: 1.3; white-space: normal; text-wrap: balance; }
   .agent-canvas-page { --workflow-board-radius: 12px; padding-right: 4px; padding-bottom: 4px; }
   .agent-canvas-empty { width: calc(100% - 28px); gap: 16px; }
 }

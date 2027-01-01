@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal, Mapping, TYPE_CHECKING
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, StrictBool
 
 from app.persistence.errors import V2PersistenceError
+from app.schemas.agent_canvas import OmittedOptionalInputV2
 from app.schemas.agent_canvas_errors import ActionableFailureV1
 from app.schemas.agent_canvas_video_parameters import VideoParameterNormalizationV2
 from app.schemas.seedance_inputs import StoryboardGridGroundingAuditV1
@@ -212,6 +213,7 @@ class _CanvasPublicationMetadataV1(_ProviderFacts):
     normalizations: tuple[Identity | VideoParameterNormalizationV2, ...] = ()
     source_asset_ids: tuple[Identity, ...] = ()
     source_asset_version_ids: tuple[Identity, ...] = ()
+    omitted_optional_inputs: tuple[OmittedOptionalInputV2, ...] | None = None
     execution_mode: Literal["manual_prompt_direct", "agent_assisted"]
     semantic_extraction: Literal["not_required", "agent"]
     world_setting_context: _WorldIdentity | None = None
@@ -286,6 +288,18 @@ def _prompt_audit(value: object) -> dict[str, Any]:
     return audit.model_dump(mode="json", exclude_none=True)
 
 
+def _publishable_omissions(omissions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop entries with unusual IDs. A note must never cost the user a finished result."""
+    result = []
+    for omission in omissions:
+        try:
+            _validate_summary_bounds(omission)
+        except ValueError:
+            continue
+        result.append(omission)
+    return result
+
+
 def project_canvas_publication_metadata(
     context: NodeExecutionContext,
     publication: ResultPublicationContext | None,
@@ -296,6 +310,10 @@ def project_canvas_publication_metadata(
         frozen = generated_asset_publication_metadata(context)
         values = _provider_facts(provider_metadata)
         values.update(_select(_CanvasPublicationMetadataV1, frozen))
+        if "omitted_optional_inputs" in values:
+            values["omitted_optional_inputs"] = _publishable_omissions(
+                values["omitted_optional_inputs"]
+            )
         values.update(
             workflow_id=context.node.workflow_id,
             node_id=context.node.node_id,

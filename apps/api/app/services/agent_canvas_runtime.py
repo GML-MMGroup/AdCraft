@@ -12,6 +12,11 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from pydantic import ValidationError
+from sqlalchemy import Connection
+
+from app.persistence.agent_canvas_codex_assignment import AssignmentDocuments, freeze_assignment
+from app.persistence.agent_canvas_codex_inputs import provider_version_inputs
+from app.persistence.agent_canvas_codex_tasks import transaction
 
 from app.services.agent_canvas_parameter_policy import (
     NON_PROVIDER_NODE_PARAMETER_KEYS,
@@ -23,8 +28,11 @@ from app.persistence.agent_canvas_runtime_repository import (
     AgentCanvasRuntimeRepository,
 )
 from app.persistence.errors import V2PersistenceError
+from app.persistence.agent_canvas_executor_repository import check_required_executor
 from app.persistence.event_repository import EventRepository
+from app.schemas.agent_canvas_codex import CodexTaskBriefV1
 from app.schemas.agent_canvas import (
+    AgentCanvasWorkflowV2,
     CanvasNodeErrorV2,
     CanvasNodeV2,
     OmittedOptionalInputV2,
@@ -54,7 +62,10 @@ from app.schemas.agent_canvas_prompt_assertion import (
 from app.schemas.agent_canvas_video_parameters import (
     VideoParameterCompilationSnapshotV2,
 )
-from app.schemas.agent_canvas_runtime_authority import CanvasExecutionStartCommandV2
+from app.schemas.agent_canvas_runtime_authority import (
+    CanvasExecutionStartCommandV2,
+    CanvasExecutionMemberIntentV2,
+)
 from app.schemas.agent_canvas_runtime_authority import CanvasExecutionResultCommitCommandV2
 from app.schemas.agent_canvas_guided_authoring_policy import (
     GuidedMediaResultPublicationContextV1,
@@ -64,6 +75,16 @@ from app.schemas.agent_canvas_world_setting import (
     WorldSettingResolvedInputV2,
 )
 from app.services.agent_canvas_bindings import AgentCanvasBindingService
+from app.services.agent_canvas_codex_task_brief import (
+    build_brief,
+    codex_resolution,
+)
+from app.services.agent_canvas_codex_dispatch import (
+    codex_dependencies,
+    codex_prompt,
+    codex_text_errors,
+)
+from app.services.agent_canvas_codex_refresh import codex_parameters
 from app.services.agent_canvas_node_execution import (
     GeneratedMediaPayload,
     NodeExecutionContext,
@@ -182,6 +203,7 @@ class AgentCanvasRunService:
         *,
         idempotency_key: str,
         expected_revision: int | None = None,
+        prepare: Callable[[], Connection] | None = None,
     ) -> CanvasRunAcceptedV2:
         replay = self._runtime.find_execution_admission(
             workflow_id, idempotency_key, _fingerprint(request)
@@ -196,7 +218,9 @@ class AgentCanvasRunService:
                 run_intent_snapshot_ids=replay.snapshot_ids,
                 events_cursor=self._events.max_seq(workflow_id),
             )
-        workflow = self._workflows.get_workflow(workflow_id)
+        # A guided edit supplies its open transaction so the snapshot sees the new prompt.
+        transaction = prepare() if prepare is not None else None
+        workflow = self._workflows.get_workflow(workflow_id, connection=transaction)
         if (
             not request.expected_node_revisions
             and expected_revision is not None
@@ -213,6 +237,11 @@ class AgentCanvasRunService:
                     "node_revision_conflict",
                     "The selected Node changed before Run. Review its latest version.",
                 )
+        if request.expected_inputs not in (None, _connected_inputs(workflow, request.node_ids)):
+            raise _run_error(
+                "node_revision_conflict",
+                "An input changed before Run. Review it and confirm again.",
+            )
         requested = (
             tuple(nodes.values())
             if request.scope == "all_drafts"
@@ -220,9 +249,36 @@ class AgentCanvasRunService:
         )
         accepted: list[str] = []
         skipped: list[CanvasRunSkippedNodeV2] = []
+        # Report a stale selection before model validation, including on installations
+        # without defaults. Admission checks the actual members again under its lock.
+        candidates = []
         for node in requested:
-            reason = _skip_reason(node, request)
-            if reason == "node_prompt_empty" and self._blank_prompt_eligibility_validator:
+            codex = self._runtime.uses_codex(workflow_id, node.node_id)
+            reason = _skip_reason(node, request, codex=codex)
+            candidates.append((node, codex, reason))
+        check_required_executor(
+            request.require_executor,
+            {
+                node.node_id: "codex" if codex else "provider"
+                for node, codex, reason in candidates
+                # Automatic commands would otherwise retry while waiting for a paid prompt.
+                if reason is None
+                or (not codex and reason == "node_prompt_empty")
+                or request.source_action == "agent_auto_generate"
+            },
+            project_uses_codex=self._runtime.uses_codex(workflow_id),
+            confirm_provider_billing=request.confirm_provider_billing,
+        )
+        text_errors = codex_text_errors(
+            workflow,
+            {node.node_id for node, codex, reason in candidates if codex and reason is None},
+        )
+        for node, codex, reason in candidates:
+            if (
+                not codex
+                and reason == "node_prompt_empty"
+                and self._blank_prompt_eligibility_validator
+            ):
                 try:
                     self._blank_prompt_eligibility_validator(node)
                 except V2PersistenceError as error:
@@ -238,7 +294,11 @@ class AgentCanvasRunService:
                 reason = None
             if reason is None:
                 try:
-                    if self._eligibility_validator is not None:
+                    if problem := text_errors.get(node.node_id):
+                        raise V2PersistenceError(
+                            problem.code, problem.message, details=problem.details
+                        )
+                    if not codex and self._eligibility_validator is not None:
                         self._eligibility_validator(node)
                 except V2PersistenceError as error:
                     if request.scope == "selected_nodes":
@@ -272,25 +332,30 @@ class AgentCanvasRunService:
             self._runtime,
         )
         accepted_nodes = tuple(nodes[node_id] for node_id in accepted)
-        admission = self._runtime.start_or_join_execution(
-            CanvasExecutionStartCommandV2(
-                workflow_id=workflow_id,
-                node_scoped=bool(request.expected_node_revisions),
-                expected_workflow_revision=(
-                    workflow.revision if expected_revision is None else expected_revision
-                ),
-                scope=request.scope,
-                idempotency_key=idempotency_key,
-                request_digest=_fingerprint(request),
-                member_intents=snapshot_service.prepare_member_intents(
-                    workflow,
-                    accepted_nodes,
-                ),
-                created_at=now,
-            )
+        command = CanvasExecutionStartCommandV2(
+            workflow_id=workflow_id,
+            node_scoped=bool(request.expected_node_revisions),
+            expected_workflow_revision=(
+                workflow.revision if expected_revision is None else expected_revision
+            ),
+            scope=request.scope,
+            idempotency_key=idempotency_key,
+            request_digest=_fingerprint(request),
+            require_executor=request.require_executor,
+            confirm_provider_billing=request.confirm_provider_billing,
+            member_intents=snapshot_service.prepare_member_intents(
+                workflow,
+                accepted_nodes,
+            ),
+            created_at=now,
+        )
+        admission = (
+            self._runtime.start_or_join_execution(command, transaction=transaction)
+            if transaction is not None
+            else self._runtime.start_or_join_execution(command)
         )
         execution = admission.execution
-        members = self._runtime.list_members(execution.execution_id)
+        members = self._runtime.list_members(execution.execution_id) if transaction is None else ()
         cursor = self._events.max_seq(workflow_id)
         return CanvasRunAcceptedV2(
             workflow_id=workflow_id,
@@ -301,7 +366,9 @@ class AgentCanvasRunService:
             skipped=tuple(skipped),
             waiting_node_ids=(),
             events_cursor=cursor,
-            run_intent_snapshot_ids={
+            run_intent_snapshot_ids=admission.snapshot_ids
+            if transaction is not None
+            else {
                 member.node_id: member.run_intent_snapshot_id
                 for member in members
                 if member.run_intent_snapshot_id is not None
@@ -391,11 +458,21 @@ class DynamicCanvasScheduler:
         self._total_limit = total_limit
         self._clock = clock
 
-    def resume(self, execution_id: str) -> None:
+    def _uses_codex(self, member: CanvasExecutionMembershipV2) -> bool:
+        return (
+            member.prompt_metadata.get("generation_executor") == "codex"
+            or member.prompt_metadata.get("dispatch_executor") == "codex"
+            or self._runtime.uses_codex(member.workflow_id, member.node_id)
+        )
+
+    def resume(self, execution_id: str, *, codex_only: bool = False) -> None:
         execution = self._runtime.get_execution(execution_id)
         if execution.status not in {"queued", "running", "waiting"}:
             return
-        if self._run_snapshots is not None:
+        if execution.cancel_requested:
+            self._cancel_members(execution_id)
+            return
+        if not codex_only and self._run_snapshots is not None:
             missing_snapshot_node_ids = tuple(
                 member.node_id
                 for member in self._runtime.list_members(execution_id)
@@ -407,25 +484,36 @@ class DynamicCanvasScheduler:
                     now=self._clock(),
                     node_ids=missing_snapshot_node_ids,
                 )
-        if self._publication_recovery is not None:
+        if not codex_only and self._publication_recovery is not None:
             self._publication_recovery.recover_execution(execution_id)
             execution = self._runtime.get_execution(execution_id)
             if execution.status not in {"queued", "running", "waiting"}:
                 return
-        self._runtime.set_execution_status(
-            execution_id,
-            "running",
-            now=self._clock(),
-            event_type="execution_started",
-        )
+        if execution.status == "queued":
+            self._runtime.set_execution_status(
+                execution_id,
+                "running",
+                now=self._clock(),
+                event_type="execution_started",
+            )
         in_place_refresh_waves = 0
         while True:
             current = self._runtime.get_execution(execution_id)
             if current.cancel_requested:
-                self._cancel_members(current.workflow_id, execution_id)
+                self._cancel_members(execution_id)
                 return
-            ready_wave = self.compute_ready_wave(execution_id)
-            if not ready_wave:
+            ready_wave = self.compute_ready_wave(execution_id, codex_only=codex_only)
+            if ready_wave:
+                members = {m.node_id: m for m in self._runtime.list_members(execution_id)}
+                codex = tuple(
+                    node_id for node_id in ready_wave if self._uses_codex(members[node_id])
+                )
+                if codex:
+                    progressed = self._park_codex_wave(current.workflow_id, execution_id, codex)
+                    ready_wave = tuple(node_id for node_id in ready_wave if node_id not in codex)
+                    if not ready_wave and progressed:
+                        continue
+            if not ready_wave or codex_only:
                 self._finish_if_quiescent(execution_id)
                 return
             with ExitStack() as renewals:
@@ -441,23 +529,15 @@ class DynamicCanvasScheduler:
                             ),
                             None,
                         )
-                        if member is not None and member.run_intent_snapshot is not None:
+                        if (
+                            member is not None
+                            and member.run_intent_snapshot is not None
+                            and not self._uses_codex(member)
+                        ):
                             workflow = self._workflows.get_workflow(current.workflow_id)
-                            nodes_by_id = {node.node_id: node for node in workflow.nodes}
-                            refresh_required = any(
-                                binding.source_kind == "node_output"
-                                and binding.source_asset_version_id is None
-                                and (source_node := nodes_by_id.get(binding.source_id)) is not None
-                                and source_node.status == "ready"
-                                and source_node.output_asset_version_id is not None
-                                for binding in member.run_intent_snapshot.binding_snapshots
+                            self._run_snapshots.refresh_member_outputs(
+                                member, workflow, now=self._clock()
                             )
-                            if refresh_required:
-                                self._run_snapshots.refresh_member_intent(
-                                    execution_id,
-                                    node_id,
-                                    now=self._clock(),
-                                )
                     lease = self._runtime.claim_lease(
                         execution_id,
                         node_id,
@@ -600,15 +680,67 @@ class DynamicCanvasScheduler:
                         self._finish_if_quiescent(execution_id)
                         return
 
-    def compute_ready_wave(self, execution_id: str) -> tuple[str, ...]:
+    def compute_ready_wave(self, execution_id: str, *, codex_only: bool = False) -> tuple[str, ...]:
         execution = self._runtime.get_execution(execution_id)
         workflow = self._workflows.get_workflow(execution.workflow_id)
         nodes = {node.node_id: node for node in workflow.nodes}
         members = self._runtime.list_members(execution_id)
         members_by_node = {member.node_id: member for member in members}
+        codex_ids = {
+            item.node_id
+            for item in members
+            if item.state in {"queued", "waiting"} and self._uses_codex(item)
+        }
+        codex_waiting, unavailable, errors = codex_dependencies(
+            workflow, members_by_node, codex_ids
+        )
         candidates: list[CanvasExecutionMembershipV2] = []
         for member in members:
             if member.state not in {"queued", "waiting"}:
+                continue
+            if codex_only and member.node_id not in codex_ids:
+                continue
+            if member.node_id in codex_ids:
+                waiting = codex_waiting.get(member.node_id, ())
+                blocked = tuple(source for source in waiting if source in unavailable)
+                if waiting:
+                    problem = errors[member.node_id]
+                    error = None
+                    if blocked:
+                        error = CanvasNodeErrorV2(
+                            code="skipped_dependency",
+                            message="A required input ended without a usable result.",
+                            retryable=False,
+                        )
+                    elif problem.code == "codex_text_too_long":
+                        error = CanvasNodeErrorV2(
+                            code=problem.code, message=problem.message, retryable=True
+                        )
+                    if (
+                        blocked
+                        or member.state != "waiting"
+                        or member.waiting_for_node_ids != waiting
+                        or member.error != error
+                    ):
+                        self._runtime.update_member(
+                            execution_id,
+                            member.node_id,
+                            expected_state=member.state,
+                            state="skipped_dependency" if blocked else "waiting",
+                            phase="blocked_by_upstream" if blocked else "waiting_for_input",
+                            waiting_for_node_ids=waiting,
+                            now=self._clock(),
+                            error=error,
+                            event_type="execution_member_skipped_dependency"
+                            if blocked
+                            else "node_blocked",
+                            event_payload={
+                                "waiting_for_node_ids": list(waiting),
+                                "blocked_by_node_ids": list(blocked),
+                            },
+                        )
+                    continue
+                candidates.append(member)
                 continue
             required_waiting = tuple(
                 dict.fromkeys(_same_wave_dependency_sources(member, members_by_node))
@@ -636,6 +768,12 @@ class DynamicCanvasScheduler:
                     or source.status == "failed"
                     or _prompt_preparation_failure(source) is not None
                 )
+                if (
+                    not blocked
+                    and member.state == "waiting"
+                    and member.waiting_for_node_ids == waiting
+                ):
+                    continue
                 blocked_error = next(
                     (
                         failure
@@ -702,9 +840,12 @@ class DynamicCanvasScheduler:
         selected: list[str] = []
         used: dict[str, int] = {}
         for member in candidates:
+            if member.node_id in codex_ids:
+                selected.append(member.node_id)
+                continue
             node_type = nodes[member.node_id].node_type
-            if len(selected) >= self._total_limit:
-                break
+            if sum(used.values()) >= self._total_limit:
+                continue
             if used.get(node_type, 0) >= self._limits[node_type]:
                 continue
             selected.append(member.node_id)
@@ -713,7 +854,7 @@ class DynamicCanvasScheduler:
 
     def cancel(self, execution_id: str, *, reason: str) -> CanvasRunCancelResponseV2:
         execution = self._runtime.request_cancel(execution_id, now=self._clock())
-        cancelled = self._cancel_members(execution.workflow_id, execution_id, reason=reason)
+        cancelled = self._cancel_members(execution_id, reason=reason)
         return CanvasRunCancelResponseV2(
             workflow_id=execution.workflow_id,
             execution_id=execution_id,
@@ -721,6 +862,210 @@ class DynamicCanvasScheduler:
             cancelled_node_ids=cancelled,
             events_cursor=self._runtime_event_cursor(execution.workflow_id),
         )
+
+    def _park_codex_wave(
+        self, workflow_id: str, execution_id: str, node_ids: tuple[str, ...]
+    ) -> bool:
+        # Local assignments need no remote I/O or heartbeat. Bound the writer's
+        # hold time while sharing one consistent workflow across each group.
+        progressed = False
+        snapshots = self._run_snapshots or AgentCanvasRunIntentSnapshotService(
+            self._workflows, self._runtime, bindings=self._bindings
+        )
+        for start in range(0, len(node_ids), 8):
+            batch = node_ids[start : start + 8]
+            failures = []
+            with transaction(self._runtime.database) as connection:
+                workflow = self._workflows.get_workflow(workflow_id, connection=connection)
+                nodes = {node.node_id: node for node in workflow.nodes}
+                members = {m.node_id: m for m in self._runtime.list_members(execution_id)}
+                waiting, _, _ = codex_dependencies(workflow, members, set(batch))
+                for node_id in batch:
+                    member = members[node_id]
+                    if node_id in waiting or not self._uses_codex(member):
+                        continue
+                    now = self._clock()
+                    lease = self._runtime.claim_lease(
+                        execution_id,
+                        node_id,
+                        owner_id=self._owner_id,
+                        now=now,
+                        ttl=timedelta(seconds=60),
+                        generation_limits=self._limits,
+                        total_limit=self._total_limit,
+                        connection=connection,
+                    )
+                    if lease is None:
+                        continue
+                    try:
+                        node = nodes[node_id]
+                        if not codex_prompt(node):
+                            raise _run_error(
+                                "node_prompt_empty", "A generation prompt is required."
+                            )
+                        (intent,) = snapshots.prepare_member_intents(workflow, (node,))
+                        self._runtime.park_codex_task(
+                            connection,
+                            lease,
+                            build_brief=lambda conn, member=member, intent=intent, now=now: (
+                                self.prepare_codex_brief(conn, workflow, member, intent, now)
+                            ),
+                            now=now,
+                        )
+                        progressed = True
+                    except Exception as error:
+                        failures.append((lease, error))
+            for lease, error in failures:
+                if self._is_dependency_barrier(error):
+                    self._defer_dependency_member(workflow_id, lease, error)
+                else:
+                    self._fail_member(workflow_id, lease, error)
+                    progressed = True
+        return progressed
+
+    def prepare_codex_brief(
+        self,
+        connection: Connection,
+        workflow: AgentCanvasWorkflowV2,
+        member: CanvasExecutionMembershipV2,
+        intent: CanvasExecutionMemberIntentV2,
+        now: datetime,
+    ) -> CodexTaskBriefV1:
+        """Freeze the same local inputs on dispatch and on a changed first claim."""
+        snapshot = self._runtime.snapshot_for_intent(
+            intent,
+            workflow_id=member.workflow_id,
+            execution_id=member.execution_id,
+            member_id=member.member_id,
+            created_at=now,
+        )
+        documents = AssignmentDocuments(self._runtime.database, connection, now)
+        bindings = AgentCanvasBindingService(
+            self._workflows,
+            documents,
+            asset_resolver=self._bindings.resolve_asset,
+            asset_version_resolver=self._bindings.resolve_asset_version,
+        )
+        compiler = AgentCanvasResolvedInputCompiler(
+            bindings, world_settings=WorldSettingContextResolverV2(self._workflows)
+        )
+        manifest = compiler.compile(
+            workflow_id=member.workflow_id,
+            target_node_id=member.node_id,
+            execution_id=member.execution_id,
+            node_run_id=f"codex_{member.member_id}_{snapshot.snapshot_id}",
+            run_intent_snapshot_id=snapshot.snapshot_id,
+            binding_snapshots=snapshot.binding_snapshots,
+            locked_workflow=workflow,
+        )
+        node = CanvasNodeV2.model_validate(intent.frozen_node)
+        node = node.model_copy(update={"generation_prompt": codex_prompt(node)})
+        if documents.snapshot:
+            node = node.model_copy(
+                update={"prompt_context_snapshot_id": documents.snapshot.snapshot_id}
+            )
+        if manifest.omitted_optional_inputs:
+            raise _run_error(
+                "execution_dependency_barrier_pending",
+                "Codex requires every enabled reference to be available.",
+                details={
+                    "source_node_ids": [
+                        item.source_node_id
+                        for item in manifest.omitted_optional_inputs
+                        if item.source_node_id
+                    ]
+                },
+            )
+        inputs = compiler.materialize_inputs(manifest)
+        world = manifest.world_setting_inputs[0].context if manifest.world_setting_inputs else None
+        parameters, video = codex_parameters(node, snapshot, intent.parameter_normalizations)
+        compiled = bundle = None
+        metadata = {
+            **member.prompt_metadata,
+            "dispatch_executor": "codex",
+            "execution_mode": parameters.execution_mode if parameters else snapshot.execution_mode,
+            "semantic_extraction": parameters.semantic_extraction
+            if parameters
+            else snapshot.semantic_extraction,
+            "frozen_node": node.model_dump(mode="json"),
+            "resolved_input_manifest": manifest.model_dump(mode="json"),
+            "model_resolution": codex_resolution(node).model_dump(mode="json"),
+        }
+        if world:
+            metadata["world_setting_context"] = world.model_dump(
+                mode="json",
+                include={
+                    "source_node_id",
+                    "source_node_revision",
+                    "source_content_digest",
+                    "source_core_digest",
+                    "target_audience",
+                    "compiler_id",
+                    "compiler_digest",
+                    "context_digest",
+                },
+            )
+        if parameters:
+            metadata["effective_parameters"] = parameters.model_dump(mode="json")
+            if video:
+                metadata["parameter_compilation_snapshot_id"] = video.snapshot_id
+            prepare = self._media_context_preparer
+            if prepare:
+                # Incomplete provider recipe evidence cannot validate a local draft.
+                draft = node
+                if node.prompt_preparation.status != "ready":
+                    draft = node.model_copy(
+                        update={
+                            "prompt_preparation": node.prompt_preparation.waiting_user(
+                                updated_at=node.updated_at
+                            )
+                        }
+                    )
+                compiled, bundle = prepare(
+                    draft, world, inputs, manifest.omitted_optional_inputs, codex=True
+                )
+            if compiled:
+                metadata["compiled_provider_prompt"] = compiled.model_dump(mode="json")
+                metadata.update(
+                    compiled.model_dump(
+                        include={
+                            "prompt_registry_ref",
+                            "prompt_registry_digest",
+                            "render_context_digest",
+                            "prompt_digest",
+                            "reference_bundle_digest",
+                        }
+                    )
+                )
+        context = NodeExecutionContext(
+            execution_id=member.execution_id,
+            node=node,
+            inputs=inputs,
+            input_manifest=manifest,
+            compiled_prompt=compiled,
+            reference_bundle=bundle,
+            world_setting=world,
+            effective_parameters=parameters,
+        )
+        if member.state in {"queued", "waiting"}:
+            self._assert_current_dependency_fence(
+                member.workflow_id,
+                member.execution_id,
+                member.node_id,
+                context,
+                workflow=workflow,
+                codex=True,
+            )
+        brief = build_brief(connection, context)
+        freeze_assignment(
+            connection,
+            snapshot=snapshot,
+            manifest=manifest,
+            parameters=parameters,
+            video=video,
+            metadata=metadata,
+        )
+        return brief
 
     def _prepare_member(
         self,
@@ -732,6 +1077,8 @@ class DynamicCanvasScheduler:
         member = next(
             item for item in self._runtime.list_members(execution_id) if item.node_id == node_id
         )
+        if self._uses_codex(member):
+            raise _run_error("codex_executor_active", "The node now requires a Codex task.")
         observed_node = self._workflows.get_node(workflow_id, node_id)
         observed_revision = observed_node.revision
         frozen_node = member.prompt_metadata.get("frozen_node")
@@ -873,6 +1220,10 @@ class DynamicCanvasScheduler:
             else derived_normalizations
         )
         prompt_metadata["resolved_input_manifest"] = manifest.model_dump(mode="json")
+        if stored_manifest is None and node.node_type in {"text", "script"} and inputs:
+            # A source may be edited or restored while the provider is working.
+            with transaction(self._runtime.database, write=False) as connection:
+                prompt_metadata["version_inputs"] = provider_version_inputs(connection, manifest)
         if world_setting is not None:
             prompt_metadata["world_setting_context"] = {
                 "source_node_id": world_setting.source_node_id,
@@ -963,6 +1314,7 @@ class DynamicCanvasScheduler:
                         }
                     )
                 else:
+                    self._check_provider_dispatch(node)
                     compiled = self._video_parameter_compiler.compile(
                         run_intent_snapshot_id=member.run_intent_snapshot_id,
                         node=node,
@@ -1466,6 +1818,9 @@ class DynamicCanvasScheduler:
         execution_id: str,
         node_id: str,
         context: NodeExecutionContext,
+        *,
+        workflow: AgentCanvasWorkflowV2 | None = None,
+        codex: bool = False,
     ) -> None:
         """Validate immutable admission inputs against the latest workflow.
 
@@ -1475,7 +1830,7 @@ class DynamicCanvasScheduler:
         becomes a typed barrier instead of a provider task.
         """
 
-        workflow = self._workflows.get_workflow(workflow_id)
+        workflow = workflow or self._workflows.get_workflow(workflow_id)
         nodes = {node.node_id: node for node in workflow.nodes}
         reasons: list[str] = []
         source_node_ids: set[str] = set()
@@ -1487,7 +1842,8 @@ class DynamicCanvasScheduler:
         if current_node is None:
             reasons.append("target_node_missing")
         elif (
-            current_node.prompt_preparation.status != "ready"
+            not codex
+            and current_node.prompt_preparation.status != "ready"
             and (
                 current_node.prompt_preparation.operation_id is not None
                 or current_node.generation_prompt is None
@@ -1582,10 +1938,14 @@ class DynamicCanvasScheduler:
                         ):
                             reasons.append("source_asset_version_changed")
 
-        if current_node is not None and (
-            current_node.prompt_preparation.role_variant
-            or current_node.prompt_preparation.recipe_id
-            or current_node.metadata.get("prompt_recipe_id")
+        if (
+            not codex
+            and current_node is not None
+            and (
+                current_node.prompt_preparation.role_variant
+                or current_node.prompt_preparation.recipe_id
+                or current_node.metadata.get("prompt_recipe_id")
+            )
         ):
             evidence = current_node.prompt_preparation.assertion_evidence
             if evidence is None:
@@ -1627,7 +1987,13 @@ class DynamicCanvasScheduler:
                 },
             )
 
+    def _check_provider_dispatch(self, node: CanvasNodeV2) -> None:
+        # A slow preparation wave may outlive the user's permission for paid work.
+        if self._runtime.uses_codex(node.workflow_id, node.node_id):
+            raise _run_error("codex_executor_active", "The node now requires a Codex task.")
+
     def _execute_member(self, context: NodeExecutionContext) -> NodeExecutionOutcome:
+        self._check_provider_dispatch(context.node)
         started_at = self._clock()
         try:
             outcome = self._dispatcher.execute(context)
@@ -1934,6 +2300,31 @@ class DynamicCanvasScheduler:
             for item in self._runtime.list_members(lease.execution_id)
             if item.node_id == lease.node_id
         )
+        if (
+            detail.code == "codex_executor_active"
+            and member.state in {"queued", "waiting", "running"}
+            and member.provider_task_id is None
+        ):
+            # Re-enter readiness checks with the full input set. The earlier provider
+            # preparation may already have dropped references to fit its limits.
+            self._runtime.update_member(
+                lease.execution_id,
+                lease.node_id,
+                expected_state=member.state,
+                expected_lease_generation=lease.generation,
+                validate_expected_provider_task_id=True,
+                state="queued",
+                phase="queued",
+                now=now,
+                prompt_metadata={
+                    "generation_executor": member.prompt_metadata.get(
+                        "generation_executor", "provider"
+                    ),
+                    "dispatch_executor": "codex",
+                },
+            )
+            self._runtime.complete_lease(lease, now=now)
+            return
         if getattr(error, "code", None) == "stale_execution_lease":
             if member.state in {"succeeded", "failed", "skipped_dependency", "cancelled"}:
                 return
@@ -2055,7 +2446,6 @@ class DynamicCanvasScheduler:
 
     def _cancel_members(
         self,
-        workflow_id: str,
         execution_id: str,
         *,
         reason: str = "user_cancelled",
@@ -2089,25 +2479,16 @@ class DynamicCanvasScheduler:
                 "cancelled",
             }:
                 continue
-            cancelled.append(member.node_id)
-            self._runtime.update_member(
+            if self._runtime.update_member(
                 execution_id,
                 member.node_id,
                 state="cancelled",
                 phase=None,
                 now=now,
-                event_type="node_run_cancelled",
-                event_payload={"reason": reason},
-            )
-            self._workflows.set_node_runtime_state(
-                workflow_id,
-                member.node_id,
-                status="draft",
-                updated_at=now,
-                execution_id=execution_id,
                 event_type="node_cancelled",
                 event_payload={"reason": reason},
-            )
+            ):
+                cancelled.append(member.node_id)
         self._runtime.set_execution_status(
             execution_id,
             "cancelled",
@@ -2236,7 +2617,9 @@ class CanvasRuntimeSnapshotService:
         )
 
 
-def _skip_reason(node: CanvasNodeV2, request: CanvasRunRequestV2) -> str | None:
+def _skip_reason(
+    node: CanvasNodeV2, request: CanvasRunRequestV2, *, codex: bool = False
+) -> str | None:
     if getattr(node, "execution_mode", "generative") == "source_only":
         return "source_only_node_not_runnable"
     if node.node_type == "editing":
@@ -2245,8 +2628,14 @@ def _skip_reason(node: CanvasNodeV2, request: CanvasRunRequestV2) -> str | None:
         return "node_already_ready"
     if node.status == "working":
         return "node_already_working"
-    if node.status == "failed" and not request.retry_failed:
+    if (
+        node.status == "failed"
+        and not request.retry_failed
+        and not (codex and request.scope == "selected_nodes")
+    ):
         return "failed_node_retry_required"
+    if codex:
+        return None if codex_prompt(node) else "node_prompt_empty"
     if (
         node.prompt_preparation.status == "waiting_user"
         and not (node.generation_prompt or "").strip()
@@ -2490,9 +2879,31 @@ def _parameter_snapshot_prompt_authority(
     return node.model_copy(update={"revision": projection.revision})
 
 
+def _connected_inputs(
+    workflow: AgentCanvasWorkflowV2, node_ids: tuple[str, ...]
+) -> dict[str, tuple[int | None, str | None]]:
+    nodes = {node.node_id: node for node in workflow.nodes}
+    inputs = {}
+    for binding in workflow.bindings:
+        if not binding.enabled or binding.target_node_id not in node_ids:
+            continue
+        source = binding.source
+        if source.kind == "image_asset":
+            inputs[binding.binding_id] = (None, source.source_asset_version_id)
+        elif node := nodes.get(source.source_node_id):
+            inputs[binding.binding_id] = (node.revision, node.output_asset_version_id)
+    return inputs
+
+
 def _fingerprint(request: CanvasRunRequestV2) -> str:
-    # Preserve replay identities accepted before Node-scoped admission existed.
+    # Preserve the replay identities of older requests that omitted these fields.
     exclude = {"expected_node_revisions"} if not request.expected_node_revisions else set()
+    if request.expected_inputs is None:
+        exclude.add("expected_inputs")
+    if request.require_executor is None:
+        exclude.add("require_executor")
+    if not request.confirm_provider_billing:
+        exclude.add("confirm_provider_billing")
     return hashlib.sha256(request.model_dump_json(exclude=exclude).encode()).hexdigest()
 
 

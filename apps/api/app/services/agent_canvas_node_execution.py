@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from app.core.config import Settings, get_settings
 from app.services.agent_canvas_video_subtitles import apply_video_subtitle_control
 from app.services.agent_canvas_parameter_policy import NON_PROVIDER_NODE_PARAMETER_KEYS
+from app.services.agent_canvas_outside_calls import CodexExecutorActive
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_runtime import (
     AgentCanvasScriptOutput,
@@ -215,6 +216,11 @@ def generated_asset_publication_metadata(
         "execution_mode": context.execution_mode,
         "semantic_extraction": context.semantic_extraction,
     }
+    if context.input_manifest is not None and context.input_manifest.omitted_optional_inputs:
+        metadata["omitted_optional_inputs"] = [
+            item.model_dump(mode="json", exclude_none=True)
+            for item in context.input_manifest.omitted_optional_inputs
+        ]
     if context.world_setting is not None:
         metadata["world_setting_context"] = {
             "source_node_id": context.world_setting.source_node_id,
@@ -479,6 +485,8 @@ class MediaNodeExecutor:
                     "Media reference delivery requires a frozen model resolution.",
                 )
             delivery = self._reference_delivery.deliver_canvas_inputs(
+                workflow_id=context.node.workflow_id,
+                target_node_id=context.node.node_id,
                 model_resolution=context.model_resolution,
                 target_role=context.node.creative_role,
                 inputs=_delivery_inputs_with_validated_character_identity_semantics(
@@ -660,7 +668,6 @@ class MediaNodeExecutor:
         provider_payload: dict[str, Any] = {
             "provider_prompt": provider_prompt,
             "prompt": provider_prompt,
-            "node_id": context.node.node_id,
             "semantic_role": context.node.semantic_role,
             "model_id": context.model_resolution.provider_model_id,
             **{
@@ -671,6 +678,7 @@ class MediaNodeExecutor:
         }
         provider_payload.update(
             {
+                "node_id": context.node.node_id,
                 "model_ref": context.model_resolution.model_ref,
                 "provider_id": context.model_resolution.provider_id,
                 "provider_model_id": context.model_resolution.provider_model_id,
@@ -891,6 +899,10 @@ class MediaNodeExecutor:
 
     def _handle_submission_error(self, intent, error: Exception) -> None:
         if intent is None or self._submission_intents is None:
+            return
+        if isinstance(error, CodexExecutorActive):
+            # The guard refused before sending, so this intent needs no recovery.
+            self._submission_intents.complete(intent, now=self._clock())
             return
         updated = self._submission_intents.mark_outcome_unknown(intent, now=self._clock())
         if updated.state == "outcome_unknown":

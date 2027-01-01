@@ -13,6 +13,8 @@ from time import monotonic
 from uuid import uuid4
 from typing import Literal
 
+from filelock import Timeout
+
 from app.persistence.agent_canvas_editing_commit_repository import (
     AgentCanvasEditingExportCommitRepository,
 )
@@ -29,6 +31,7 @@ from app.schemas.agent_canvas_editing import (
     EditingExportCancelResponseV2,
     EditingExportRequestV2,
     EditingExportRuntimeV2,
+    EditingManifestV2,
 )
 from app.schemas.agent_canvas_editing_authority import (
     EditingExportCommitCommandV2,
@@ -43,8 +46,13 @@ from app.services.agent_canvas_assets import AgentCanvasAssetService
 from app.services.agent_canvas_composition_renderer import (
     AgentCanvasCompositionRenderer,
 )
-from app.services.agent_canvas_editing import EditingInputResolver, EditingNodeService
+from app.services.agent_canvas_editing import (
+    EditingInputResolver,
+    EditingNodeService,
+    ResolvedEditingInputs,
+)
 from app.services.agent_canvas_editing_commit import AgentCanvasEditingExportCommitService
+from app.services.agent_canvas_export_files import ExportFiles, cleanup_exports
 
 
 Clock = Callable[[], datetime]
@@ -158,9 +166,14 @@ class EditingExportService:
         fingerprint = _fingerprint(manifest.model_dump(mode="json"), resolved, renderer_payload)
         reusable = self._exports.find_completed(workflow_id, node_id, fingerprint)
         reusable_export_id = None
-        if reusable is not None and reusable.output_asset_id is not None:
-            self._assets.resolve_asset_path(reusable.output_asset_id)
-            reusable_export_id = reusable.export_id
+        if reusable is not None:
+            previous_id, asset_id, version_id = reusable
+            try:
+                self._assets.resolve_asset_version_path(asset_id, version_id)
+            except (OSError, V2PersistenceError):
+                pass
+            else:
+                reusable_export_id = previous_id
         workflow = self._workflows.get_workflow(workflow_id)
         node = self._workflows.get_node(workflow_id, node_id)
         source_assets = tuple(
@@ -231,6 +244,16 @@ class EditingExportService:
             return
         if runtime.status not in {"queued", "exporting"}:
             return
+        files = ExportFiles(self._data_dir, workflow_id, export_id)
+        try:
+            with files.lock:
+                self._resume(files, node_id)
+        except Timeout:
+            return
+        cleanup_exports(self._exports.database, self._data_dir)
+
+    def _resume(self, files: ExportFiles, node_id: str) -> None:
+        workflow_id, export_id = files.workflow_id, files.export_id
         try:
             lease = self._exports.claim_lease(
                 export_id,
@@ -239,7 +262,10 @@ class EditingExportService:
                 ttl=self._lease_ttl,
             )
         except V2PersistenceError as error:
-            if error.code == "editing_export_lease_unavailable":
+            if error.code in {
+                "editing_export_lease_unavailable",
+                "editing_export_already_terminal",
+            }:
                 return
             raise
         try:
@@ -248,9 +274,13 @@ class EditingExportService:
                 self._finish_cancelled(workflow_id, node_id, runtime, lease)
                 return
             manifest = self._exports.manifest(export_id)
-            self._require_current_manifest(workflow_id, node_id, runtime)
-            resolved = self._inputs.resolve(workflow_id, node_id, manifest)
-            staging, metadata_path = self._staging_paths(workflow_id, export_id)
+            resolved = self._require_current_manifest(workflow_id, node_id, runtime)
+            try:
+                files.reserve(self._exports.database, lease)
+            except BlockingIOError:
+                # An orphaned FFmpeg can outlive its worker and the previous SQL lease.
+                return
+            staging, metadata_path = files.render, files.metadata
             renderer_digest = _sha256_json(_renderer_fingerprint_payload(self._renderer))
             recover = getattr(self._renderer, "recover", None)
             reusable = self._validated_staging(
@@ -303,6 +333,13 @@ class EditingExportService:
                     content=result.output_path.read_bytes(),
                     fingerprint=runtime.fingerprint,
                     source_type="editing_export",
+                    export_files=(staging, files.copy),
+                    before_object_publish=lambda planned: self._exports.pin_publication(
+                        lease,
+                        planned.prepared_object.storage_key,
+                        digest=planned.prepared_object.sha256,
+                        now=self._clock(),
+                    ),
                 ),
             )
             committed_at = self._clock()
@@ -321,6 +358,10 @@ class EditingExportService:
                     fingerprint=runtime.fingerprint,
                     lease=lease,
                     outcome="completed",
+                    rendered_inputs=tuple(
+                        (item.node_id, item.asset.asset_id, item.asset.version_id)
+                        for item in (*resolved.videos, *((resolved.bgm,) if resolved.bgm else ()))
+                    ),
                     prepared_object=prepared.prepared_object,
                     asset_id=prepared.asset_id,
                     version_id=prepared.version_id,
@@ -328,7 +369,6 @@ class EditingExportService:
                     committed_at=committed_at,
                 )
             )
-            self._cleanup_staging(workflow_id, export_id)
             self._run_completed_effect(workflow_id, node_id, export_id)
         except Exception as error:
             if self._exports.is_cancel_requested(export_id):
@@ -396,18 +436,21 @@ class EditingExportService:
         runtime = self._exports.get(export_id)
         self._exports.request_cancel(export_id, now=self._clock())
         try:
-            lease = self._exports.claim_lease(
-                export_id,
-                owner_id=self._worker_id_factory(),
-                now=self._clock(),
-                ttl=self._lease_ttl,
-            )
+            with ExportFiles(self._data_dir, workflow_id, export_id).lock:
+                lease = self._exports.claim_lease(
+                    export_id,
+                    owner_id=self._worker_id_factory(),
+                    now=self._clock(),
+                    ttl=self._lease_ttl,
+                )
+                receipt = self._finish_cancelled(workflow_id, node_id, runtime, lease)
+        except Timeout:
+            receipt = self._wait_for_cancel_terminal(export_id)
         except V2PersistenceError as error:
             if error.code != "editing_export_lease_unavailable":
                 raise
             receipt = self._wait_for_cancel_terminal(export_id)
-        else:
-            receipt = self._finish_cancelled(workflow_id, node_id, runtime, lease)
+        cleanup_exports(self._exports.database, self._data_dir)
         return EditingExportCancelResponseV2(
             workflow_id=workflow_id,
             node_id=node_id,
@@ -433,12 +476,16 @@ class EditingExportService:
             "Editing export cancellation is still pending with its current worker.",
         )
 
-    def resume_active(self) -> tuple[str, ...]:
+    def resume_active(self, *, expired_only: bool = False) -> tuple[str, ...]:
         resumed: list[str] = []
-        for runtime in self._exports.list_active():
+        if not expired_only:
+            cleanup_exports(self._exports.database, self._data_dir)
+        for runtime in self._exports.list_active(
+            expired_at=self._clock(), include_unclaimed=not expired_only
+        ):
             self.resume(runtime.export_id)
             resumed.append(runtime.export_id)
-        if self._on_completed is not None:
+        if not expired_only and self._on_completed is not None:
             for runtime in self._exports.list_completed_all():
                 workflow_id, node_id = self._exports.identity(runtime.export_id)
                 self._run_completed_effect(workflow_id, node_id, runtime.export_id)
@@ -480,6 +527,30 @@ class EditingExportService:
                 "guided_export_incomplete", "Export does not cover current guided delivery."
             )
 
+    def is_current(
+        self,
+        runtime: EditingExportRuntimeV2,
+        manifest: EditingManifestV2,
+        resolved: ResolvedEditingInputs,
+    ) -> bool:
+        """Match an active render or a complete delivery against the current cut."""
+        if runtime.status == "completed":
+            if runtime.skipped_inputs or resolved.skipped:
+                return False
+        elif runtime.status not in {"queued", "exporting"}:
+            return False
+        return (
+            manifest.manifest_revision == runtime.manifest_revision
+            and runtime.fingerprint
+            == _fingerprint(
+                manifest.model_dump(mode="json"),
+                resolved,
+                self._renderer.film_fingerprint_payload()
+                if isinstance(self._renderer, AgentCanvasCompositionRenderer)
+                else _renderer_fingerprint_payload(self._renderer),
+            )
+        )
+
     def _require_current_manifest(
         self,
         workflow_id: str,
@@ -487,7 +558,7 @@ class EditingExportService:
         runtime: EditingExportRuntimeV2,
         *,
         exact_versions: bool = False,
-    ) -> None:
+    ) -> ResolvedEditingInputs:
         manifest = self._nodes.content(workflow_id, node_id).manifest
         if manifest.manifest_revision != runtime.manifest_revision:
             raise _error(
@@ -514,6 +585,7 @@ class EditingExportService:
                 "editing_export_stale",
                 "Editing source versions changed after this export was accepted.",
             )
+        return resolved
 
     def _finish_cancelled(
         self,
@@ -528,11 +600,9 @@ class EditingExportService:
             message="Editing export was cancelled.",
             retryable=False,
         )
-        receipt = self._commits.commit(
+        return self._commits.commit(
             self._terminal_command(runtime, workflow_id, node_id, lease, "cancelled", detail, now)
         )
-        self._cleanup_staging(workflow_id, runtime.export_id)
-        return receipt
 
     def _finish_failed(
         self,
@@ -558,7 +628,6 @@ class EditingExportService:
                 self._clock(),
             )
         )
-        self._cleanup_staging(workflow_id, runtime.export_id)
 
     @staticmethod
     def _terminal_command(runtime, workflow_id, node_id, lease, outcome, error, now):
@@ -584,10 +653,6 @@ class EditingExportService:
         )
         return guard.run(operation), guard.lease
 
-    def _staging_paths(self, workflow_id: str, export_id: str) -> tuple[Path, Path]:
-        work_dir = self._data_dir / "v2" / "runs" / workflow_id / "editing" / export_id
-        return work_dir / "final.mp4.part", work_dir / "final.mp4.part.meta.json"
-
     def _validated_staging(
         self,
         staging: Path,
@@ -598,8 +663,7 @@ class EditingExportService:
         lease: FencedLeaseTokenV2,
     ) -> bool:
         self._exports.assert_current_lease(lease, now=self._clock())
-        if not staging.is_file() or not metadata_path.is_file():
-            self._remove_staging_files(staging, metadata_path)
+        if not metadata_path.stat().st_size:
             return False
         try:
             metadata = EditingStagingMetadataV2.model_validate_json(metadata_path.read_text())
@@ -616,8 +680,6 @@ class EditingExportService:
         except (OSError, ValueError):
             valid = False
         if not valid:
-            self._exports.assert_current_lease(lease, now=self._clock())
-            self._remove_staging_files(staging, metadata_path)
             return False
         if metadata.writer_generation < lease.generation:
             self._write_staging_metadata(
@@ -649,27 +711,11 @@ class EditingExportService:
             sha256=hashlib.sha256(content).hexdigest(),
             size_bytes=len(content),
         )
-        metadata_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = metadata_path.with_name(f"{metadata_path.name}.{uuid4().hex}.tmp")
-        with temporary.open("w", encoding="utf-8") as stream:
+        # The job lock excludes readers. An interrupted metadata write forces a fresh render.
+        with metadata_path.open("w", encoding="utf-8") as stream:
             stream.write(metadata.model_dump_json())
             stream.flush()
             os.fsync(stream.fileno())
-        temporary.replace(metadata_path)
-
-    def _cleanup_staging(self, workflow_id: str, export_id: str) -> None:
-        work_dir = self._data_dir / "v2" / "runs" / workflow_id / "editing" / export_id
-        staging, metadata = self._staging_paths(workflow_id, export_id)
-        self._remove_staging_files(staging, metadata)
-        try:
-            work_dir.rmdir()
-        except OSError:
-            pass
-
-    @staticmethod
-    def _remove_staging_files(staging: Path, metadata: Path) -> None:
-        staging.unlink(missing_ok=True)
-        metadata.unlink(missing_ok=True)
 
     def _accepted(
         self,

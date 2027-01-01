@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UploadProgressHost } from "../../../components/UploadProgress.tsx";
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import type { ProjectAssetSummaryV2 } from "../../../types-v2.ts";
 import { AgentAssetBrowser } from "./AgentAssetBrowser.tsx";
 
@@ -94,6 +95,55 @@ describe("AgentAssetBrowser", () => {
   });
 
   afterEach(() => cleanup());
+
+  it.each([
+    ["image", "晨光", "图片"],
+    ["video", "第二镜", "视频"],
+    ["audio", "解说", "音频"],
+  ] as const)("localizes the %s card, tooltip and source action without changing the media selection", async (media, name, label) => {
+    fixture.listAgentCanvasProjectAssets.mockResolvedValue({
+      assets: [{ ...projectAsset("one", media), display_name: name }],
+    });
+    const add = vi.fn();
+    render(<LocaleProvider initialLocale="zh-CN">
+      <AgentAssetBrowser workflowId="workflow-1" onAddReferences={vi.fn()} onCreateReadySourceNode={add} />
+    </LocaleProvider>);
+    const card = within(await screen.findByRole("article"));
+    expect(card.getByText(label)).toBeTruthy();
+    expect(card.getByTitle(label)).toBeTruthy();
+    const action = card.getByRole("button", { name: `从${name}创建就绪的${label}节点` });
+    expect(action.textContent).toBe(`添加${label}节点`);
+    await act(async () => fireEvent.click(action));
+    expect(add).toHaveBeenCalledWith(expect.objectContaining({ displayName: name, mediaType: media }));
+  });
+
+  it.each([
+    ["zh-CN", "黄昏 预览"],
+    ["en-US", "黄昏 preview"],
+  ] as const)("uses the asset name and a localized preview label in %s", async (locale, preview) => {
+    fixture.listAgentCanvasProjectAssets.mockResolvedValue({
+      assets: [{ ...projectAsset("one", "video"), display_name: "黄昏" }],
+    });
+    render(<LocaleProvider initialLocale={locale}>
+      <AgentAssetBrowser workflowId="workflow-1" onAddReferences={vi.fn()} onCreateReadySourceNode={vi.fn()} />
+    </LocaleProvider>);
+    const card = within(await screen.findByRole("article"));
+    expect(card.getByLabelText(preview).tagName).toBe("VIDEO");
+  });
+
+  it("keeps a legacy source node ID out of the project card and its accessible names", async () => {
+    const id = `node_${"a".repeat(32)}`;
+    fixture.listAgentCanvasProjectAssets.mockResolvedValue({
+      assets: [{ ...projectAsset("one", "video"), display_name: id, source_node_id: id }],
+    });
+    render(<LocaleProvider initialLocale="zh-CN">
+      <AgentAssetBrowser workflowId="workflow-1" onAddReferences={vi.fn()} onCreateReadySourceNode={vi.fn()} />
+    </LocaleProvider>);
+    const card = await screen.findByRole("article");
+    expect(card.textContent).not.toContain(id);
+    expect(within(card).getByLabelText("视频 预览")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "从视频创建就绪的视频节点" })).toBeTruthy();
+  });
 
   it("copies selected files before resetting the native upload input", async () => {
     fixture.uploadAgentCanvasAsset.mockResolvedValue({ workflow_id: "workflow-1", asset: projectAsset("uploaded", "image") });

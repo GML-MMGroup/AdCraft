@@ -1423,15 +1423,16 @@ export function useAgentCanvasChat({
     setActingInteractionId(null);
   }, [actingInteractionId, chatEvents, guidanceSession, workflowId]);
 
+  const canAdvanceGuidance = !productionGateReason && brandContextReady && (!brandMode || brandStage === "production");
+  const deferredTopic = guidanceSession?.journey.stage_status === "waiting_user"
+    && guidanceSession.topics.some(topic => topic.topic_id === guidanceSession.current_topic_id && topic.status === "deferred");
   const submitGuidanceAdvance = useCallback(async (
     precondition: GuidanceAdvancePreconditionV1,
     isReplacement: boolean,
     options: GuidanceAdvanceAttemptOptions = {},
   ) => {
     if (!workflowId || guidanceAdvanceInFlightRef.current) return;
-    if (productionGateReason) return;
-    if (!brandContextReady) return;
-    if (brandMode && brandStage !== "production") return;
+    if (!canAdvanceGuidance) return;
     if (
       submittedGuidanceAuthorityDigestsRef.current.has(precondition.authority_digest)
       && !options.allowAuthorityReplay
@@ -1495,6 +1496,7 @@ export function useAgentCanvasChat({
         await refresh();
         return;
       }
+      if (deferredTopic) submittedGuidanceAuthorityDigestsRef.current.delete(precondition.authority_digest);
       setWorkflowRecovery(conversationRecoveryFromError("workflow", advanceError));
     } finally {
       if (workflowGeneration === workflowGenerationRef.current) {
@@ -1502,7 +1504,7 @@ export function useAgentCanvasChat({
         setAdvancingGuidance(false);
       }
     }
-  }, [brandContextReady, brandMode, brandStage, onWorkflowRefresh, productionGateReason, refresh, trackAcceptedTurn, workflowId]);
+  }, [canAdvanceGuidance, deferredTopic, onWorkflowRefresh, refresh, trackAcceptedTurn, workflowId]);
 
   useEffect(() => {
     if (!workflowId || !postReadyBarrier) return;
@@ -1554,7 +1556,7 @@ export function useAgentCanvasChat({
           ));
           return;
         }
-        if (guidanceSession?.awaiting) {
+        if (guidanceSession?.awaiting || deferredTopic) {
           clearBarrier();
           setNotice("The current guided action must finish before production can continue.");
           void refresh();
@@ -1595,17 +1597,14 @@ export function useAgentCanvasChat({
     postReadyPollRevision,
     refresh,
     submitGuidanceAdvance,
+    deferredTopic,
     guidanceSession?.awaiting,
     workflowId,
   ]);
 
   useEffect(() => {
     const rebase = guidanceAdvanceRebaseRef.current;
-    if (guidanceSession?.awaiting) {
-      if (rebase) guidanceAdvanceRebaseRef.current = null;
-      return;
-    }
-    if (!guidanceAdvancePrecondition) {
+    if (guidanceSession?.awaiting || deferredTopic || !guidanceAdvancePrecondition) {
       if (rebase) guidanceAdvanceRebaseRef.current = null;
       return;
     }
@@ -1623,7 +1622,7 @@ export function useAgentCanvasChat({
       return;
     }
     void submitGuidanceAdvance(guidanceAdvancePrecondition, false);
-  }, [brandContextReady, guidanceAdvancePrecondition, guidanceSession?.awaiting, submitGuidanceAdvance]);
+  }, [brandContextReady, deferredTopic, guidanceAdvancePrecondition, guidanceSession?.awaiting, submitGuidanceAdvance]);
 
   const submit = useCallback(async (draft: SubmitDraft) => {
     if (!workflowId || !draft.text.trim()) return false;
@@ -2306,6 +2305,11 @@ export function useAgentCanvasChat({
     actions: {
       beginSubmission,
       refresh,
+      // The server can allow authoring while an earlier stage still awaits a manual run.
+      continueProduction: deferredTopic && canAdvanceGuidance
+        && guidanceAdvancePrecondition?.session_revision === guidanceSession.revision
+        ? () => submitGuidanceAdvance(guidanceAdvancePrecondition, false)
+        : null,
       submit,
       selectProposal,
       reviseProposal,

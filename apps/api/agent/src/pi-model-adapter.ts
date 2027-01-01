@@ -6,7 +6,7 @@ import {
   type Model,
   type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import { ModelAdmission, piClient } from "./model-client.js";
 
 import type {
   AgentRunRequest,
@@ -73,6 +73,7 @@ export class PiModelAdapter implements AgentModelAdapter {
     signal.throwIfAborted();
     budget?.consumeTurn();
     const prepared = await prepareStructuredModelInput(request, this.python);
+    const admission = new ModelAdmission(this.python, request.run_id);
     signal.throwIfAborted();
     const {
       credential,
@@ -127,6 +128,7 @@ export class PiModelAdapter implements AgentModelAdapter {
       )
     ) {
       const result = await this.structuredTransport.run({
+        admission,
         credential,
         request,
         systemPrompt,
@@ -278,6 +280,7 @@ export class PiModelAdapter implements AgentModelAdapter {
               },
             },
             credential,
+            admission,
           ), capture);
           return credential.trace_mode === "live_record"
             ? recordedAssistantMessageStream(traceContext, traceRequest, stage, source)
@@ -298,6 +301,7 @@ export class PiModelAdapter implements AgentModelAdapter {
           promptError = error;
         }
         await eventProjection.settle();
+        admission.throwIfRefused();
         if (promptError) throw promptError;
       } finally {
         signal.removeEventListener("abort", abort);
@@ -382,7 +386,7 @@ export function modelStreamForCredential(
   context: Context,
   options: SimpleStreamOptions,
   credential: AgentCredentialSnapshot,
-  sourceFactory?: () => AssistantMessageEventStream,
+  admission: ModelAdmission,
 ): AssistantMessageEventStream {
   if (
     credential.execution_policy.structured_transport !== "streamed_tool_call" ||
@@ -390,7 +394,8 @@ export function modelStreamForCredential(
   ) {
     throw new Error("agent_model_capability_mismatch");
   }
-  return sourceFactory?.() ?? streamSimple(model, context, options);
+  return piClient(admission, credential.api_key, credential.base_url)
+    .streamSimple(model, context, options);
 }
 
 export function toolsForRequest(

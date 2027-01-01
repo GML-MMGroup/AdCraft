@@ -1,0 +1,10 @@
+interface:
+  display_name: "AdCraft"
+  short_description: "Make ads on the AdCraft canvas with Codex or providers"
+  icon_small: "../../assets/icon.png"
+  icon_large: "../../assets/logo.png"
+  brand_color: "#9DAFE6"
+  default_prompt: "Use $adcraft and this Codex session to turn my uploaded references into a 30-second ad. Tell me what you can make, delegate the shots and show me the canvas."
+
+policy:
+  allow_implicit_invocation: true

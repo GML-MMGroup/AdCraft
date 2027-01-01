@@ -1,8 +1,6 @@
 import { ConfirmIcon } from "../../../icons.tsx";
 import type { CapabilityProposalOptionV2 } from "../../../types-v2.ts";
 
-const OPTION_MARKERS = ["A", "B", "C", "D"] as const;
-
 export function HistoricalProposalOptions({
   options,
   selectedOptionId,
@@ -21,7 +19,7 @@ export function HistoricalProposalOptions({
             aria-label={`${selected ? "Selected option" : "Option"}: ${option.title}`}
           >
             <span className="agent-chat__historical-option-marker" aria-hidden="true">
-              {OPTION_MARKERS[index] ?? String(index + 1)}
+              {String.fromCharCode(65 + index)}
             </span>
             <span className="agent-chat__historical-option-copy">
               <strong>{option.title}{selected && <ConfirmIcon />}</strong>

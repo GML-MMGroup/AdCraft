@@ -7,6 +7,7 @@ from urllib import error as urllib_error
 from urllib import request as urllib_request
 
 from app.core.config import Settings
+from app.services.agent_canvas_media_transport import send_prepared
 from app.tools.media_provider_protocol import MediaConfigurationError
 
 
@@ -68,7 +69,8 @@ class LegacyBgmAdapter:
             method="POST",
         )
         try:
-            with urllib_request.urlopen(
+            with send_prepared(
+                urllib_request.urlopen,
                 request,
                 timeout=self._settings.bgm_timeout_seconds,
             ) as response:

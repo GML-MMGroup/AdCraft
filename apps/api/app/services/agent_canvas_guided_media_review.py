@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+
+from sqlalchemy import Connection
 
 from app.persistence.errors import V2PersistenceError
 from app.persistence.agent_canvas_guided_media_resume_repository import (
@@ -51,7 +54,7 @@ class GuidedMediaActionOutcome:
 
 
 MediaAction = Callable[
-    [GuidedInteractionV1, GuidedMediaReviewSubmitV1, str],
+    [GuidedInteractionV1, GuidedMediaReviewSubmitV1, str, Connection | None],
     GuidedMediaActionOutcome,
 ]
 
@@ -833,33 +836,45 @@ class GuidedMediaReviewActionService:
                 "guided_interaction_action_not_allowed",
                 "This media review action is not available.",
             )
-        if request.action == "accept":
-            outcome = self._accept(interaction, submission_id)
-        else:
-            outcome = self._actions[request.action](interaction, request, idempotency_key)
-        session = self._conversations.get_guidance_session(interaction.workflow_id)
-        accepted = self._interactions.submit_media_review(
-            interaction,
-            request,
-            submission_id=submission_id,
-            idempotency_key=idempotency_key,
-            receipt_id=outcome.receipt_id,
-            post_action_session_revision=session.revision,
-            created_node_ids=outcome.created_node_ids,
-            created_binding_ids=outcome.created_binding_ids,
-            automatic_run_command_ids=outcome.automatic_run_command_ids,
-            resume_delivery=(
-                queued_guided_media_resume_delivery(
-                    workflow_id=interaction.workflow_id,
-                    submission_id=submission_id,
-                    confirmation_id=outcome.receipt_id,
-                    now=datetime.now(timezone.utc),
+        with (
+            self._interactions.database.engine.begin()
+            if request.action in {"retry", "replace"}
+            else nullcontext(None)
+        ) as connection:
+            if request.action == "accept":
+                outcome = self._accept(interaction, submission_id)
+            else:
+                outcome = self._actions[request.action](
+                    interaction, request, idempotency_key, connection
                 )
+            # Only acceptance can advance the session before the review is closed.
+            revision = (
+                self._conversations.get_guidance_session(interaction.workflow_id).revision
                 if request.action == "accept"
-                else None
-            ),
-        )
-        return accepted
+                else request.expected_session_revision
+            )
+            return self._interactions.submit_media_review(
+                interaction,
+                request,
+                submission_id=submission_id,
+                idempotency_key=idempotency_key,
+                receipt_id=outcome.receipt_id,
+                transaction=connection,
+                post_action_session_revision=revision,
+                created_node_ids=outcome.created_node_ids,
+                created_binding_ids=outcome.created_binding_ids,
+                automatic_run_command_ids=outcome.automatic_run_command_ids,
+                resume_delivery=(
+                    queued_guided_media_resume_delivery(
+                        workflow_id=interaction.workflow_id,
+                        submission_id=submission_id,
+                        confirmation_id=outcome.receipt_id,
+                        now=datetime.now(timezone.utc),
+                    )
+                    if request.action == "accept"
+                    else None
+                ),
+            )
 
     def _accept(
         self,
@@ -920,9 +935,11 @@ class GuidedMediaPlanActionService:
         interaction: GuidedInteractionV1,
         request: GuidedMediaReviewSubmitV1,
         idempotency_key: str,
+        transaction: Connection | None = None,
     ) -> GuidedMediaActionOutcome:
         return self._replace(
             interaction,
+            transaction=transaction,
             instruction="Regenerate this media while preserving the accepted direction.",
             idempotency_key=idempotency_key,
         )
@@ -932,6 +949,7 @@ class GuidedMediaPlanActionService:
         interaction: GuidedInteractionV1,
         request: GuidedMediaReviewSubmitV1,
         idempotency_key: str,
+        transaction: Connection | None = None,
     ) -> GuidedMediaActionOutcome:
         if request.instruction is None:
             raise _error(
@@ -940,6 +958,7 @@ class GuidedMediaPlanActionService:
             )
         return self._replace(
             interaction,
+            transaction=transaction,
             instruction=request.instruction,
             idempotency_key=idempotency_key,
         )
@@ -949,6 +968,7 @@ class GuidedMediaPlanActionService:
         interaction: GuidedInteractionV1,
         request: GuidedMediaReviewSubmitV1,
         idempotency_key: str,
+        transaction: Connection | None = None,
     ) -> GuidedMediaActionOutcome:
         receipt_id = action_receipt_id("exclude", interaction.interaction_id, idempotency_key)
         replay = self._exclusion_replay(interaction.workflow_id, receipt_id)
@@ -992,72 +1012,84 @@ class GuidedMediaPlanActionService:
         self,
         interaction: GuidedInteractionV1,
         *,
+        transaction: Connection | None,
         instruction: str,
         idempotency_key: str,
     ) -> GuidedMediaActionOutcome:
         receipt_id = action_receipt_id("replace", interaction.interaction_id, idempotency_key)
-        replay = self._replacement_replay(interaction.workflow_id, receipt_id)
-        if replay is not None:
-            return replay
         plan, record = self._current_plan_record(interaction)
-        source = self._workflows.get_node(interaction.workflow_id, record.node_id)
-        workflow = self._workflows.get_workflow(interaction.workflow_id)
-        updated = self._nodes.patch(
-            interaction.workflow_id,
-            source.node_id,
-            CanvasNodePatchRequestV2(
-                generation_prompt=f"{source.generation_prompt}\n\nRevision direction: {instruction}",
-                model_selection_mode=source.model_selection_mode,
-                model_ref=source.model_ref,
-                parameters=source.parameters,
-            ),
-            expected_revision=workflow.revision,
-        )
-        accepted = self._run_service.start_or_extend(
-            interaction.workflow_id,
-            CanvasRunRequestV2(
-                scope="selected_nodes",
-                node_ids=(source.node_id,),
-                source_action="agent_command",
-            ),
-            idempotency_key=f"guided-media-replace:{idempotency_key}",
-            expected_revision=workflow.revision + 1,
-        )
-        content = _v3_plan(plan.content)
-        replacement = StoryboardPlannedNodeV3(
-            sequence_id=record.sequence_id,
-            node_role=record.node_role,
-            node_id=updated.node_id,
-            node_revision=updated.revision,
-            materialization_id=receipt_id,
-        )
-        next_content = content.model_copy(
-            update={
-                "planned_nodes": tuple(
-                    replacement
-                    if (item.sequence_id, item.node_role) == (record.sequence_id, record.node_role)
-                    else item
-                    for item in content.planned_nodes
-                    if item.node_role != "editing"
+        wf = interaction.workflow_id
+        source = self._workflows.get_node(wf, record.node_id)
+        workflow = self._workflows.get_workflow(wf)
+        with (
+            nullcontext(transaction)
+            if transaction is not None
+            else self._workflows.database.engine.begin()
+        ) as connection:
+            updated = None
+
+            def prepare() -> Connection:
+                nonlocal updated
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
+                updated = self._nodes.patch(
+                    wf,
+                    source.node_id,
+                    CanvasNodePatchRequestV2(
+                        generation_prompt=f"{source.generation_prompt or ''}\n\nRevision direction: {instruction}",
+                    ),
+                    expected_revision=workflow.revision,
+                    expected_node_revision=interaction.content.node_revision,
+                    transaction=connection,
+                )
+                return connection
+
+            accepted = self._run_service.start_or_extend(
+                wf,
+                CanvasRunRequestV2(
+                    scope="selected_nodes",
+                    node_ids=(source.node_id,),
+                    source_action="agent_command",
                 ),
-                "excluded_media": tuple(
-                    item
-                    for item in content.excluded_media
-                    if (item.sequence_id, item.node_role) != (record.sequence_id, record.node_role)
-                ),
-            }
-        )
-        self._plan_writer.commit_content_mutation(
-            workflow_id=interaction.workflow_id,
-            agent_run_id=f"guided-media-review:{interaction.interaction_id}",
-            document_id=plan.document_id,
-            expected_revision=plan.revision,
-            operation="replace_planned_media",
-            idempotency_key=idempotency_key,
-            next_content=next_content,
-        )
+                idempotency_key=f"guided-media-replace:{receipt_id}",
+                expected_revision=workflow.revision + 1,
+                prepare=prepare,
+            )
+            if updated is not None:
+                content = _v3_plan(plan.content)
+                replacement = StoryboardPlannedNodeV3(
+                    sequence_id=record.sequence_id,
+                    node_role=record.node_role,
+                    node_id=updated.node_id,
+                    node_revision=updated.revision,
+                    materialization_id=receipt_id,
+                )
+                key = (record.sequence_id, record.node_role)
+                next_content = content.model_copy(
+                    update={
+                        "planned_nodes": tuple(
+                            replacement if (item.sequence_id, item.node_role) == key else item
+                            for item in content.planned_nodes
+                            if item.node_role != "editing"
+                        ),
+                        "excluded_media": tuple(
+                            item
+                            for item in content.excluded_media
+                            if (item.sequence_id, item.node_role) != key
+                        ),
+                    }
+                )
+                self._plan_writer.commit_content_mutation_in_transaction(
+                    connection,
+                    workflow_id=interaction.workflow_id,
+                    agent_run_id=f"guided-media-review:{interaction.interaction_id}",
+                    document_id=plan.document_id,
+                    expected_revision=plan.revision,
+                    operation="replace_planned_media",
+                    idempotency_key=receipt_id,
+                    next_content=next_content,
+                )
         return GuidedMediaActionOutcome(
-            receipt_id=replacement.materialization_id,
+            receipt_id=receipt_id,
             automatic_run_command_ids=(accepted.execution_id,),
         )
 
@@ -1084,26 +1116,6 @@ class GuidedMediaPlanActionService:
                 return GuidedMediaActionOutcome(
                     receipt_id=receipt_id,
                     automatic_run_command_ids=(f"plan-revision:{plan.revision}",),
-                )
-        return None
-
-    def _replacement_replay(
-        self,
-        workflow_id: str,
-        receipt_id: str,
-    ) -> GuidedMediaActionOutcome | None:
-        for plan in self._plan_reader.list_plans(workflow_id).items:
-            record = next(
-                (
-                    item
-                    for item in getattr(plan.content, "planned_nodes", ())
-                    if item.materialization_id == receipt_id
-                ),
-                None,
-            )
-            if record is not None:
-                return GuidedMediaActionOutcome(
-                    receipt_id=receipt_id,
                 )
         return None
 

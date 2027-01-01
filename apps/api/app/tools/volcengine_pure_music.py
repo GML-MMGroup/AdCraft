@@ -12,6 +12,7 @@ import httpx
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.config import Settings
+from app.services.agent_canvas_media_transport import send_httpx
 from app.tools.media_provider_protocol import MediaConfigurationError
 from app.tools.volcengine_openapi_signer import VolcengineOpenApiSigner
 
@@ -258,7 +259,9 @@ class VolcenginePureMusicAdapter:
             service=VOLCENGINE_BGM_SERVICE,
         )
         try:
-            response = self._client.post(
+            response = send_httpx(
+                self._client,
+                "POST",
                 endpoint,
                 params=query,
                 content=body,

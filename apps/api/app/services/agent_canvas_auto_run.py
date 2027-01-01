@@ -23,6 +23,13 @@ class _AcceptedRun(Protocol):
 StartOrExtend = Callable[..., _AcceptedRun]
 TerminalFailurePublisher = Callable[[str, str, CanvasNodeErrorV2, str], object]
 
+# These refusals end by themselves and never use up an attempt.
+_WAITING = {
+    "upstream_inputs_not_ready",
+    "prompt_preparation_in_progress",
+    "execution_cancelling",
+}
+
 
 @dataclass(frozen=True)
 class AutoRunDispatcherCycle:
@@ -61,22 +68,28 @@ class AgentCanvasAutoRunDispatcher:
         self._terminal_failure_publisher = terminal_failure_publisher
 
     def run_once(self) -> AutoRunDispatcherCycle:
-        claimed = self._commands.claim_due(
-            worker_id=self._worker_id,
-            now=self._clock(),
-            batch_limit=self._batch_limit,
-            lease_duration=self._lease_duration,
-        )
         submitted = 0
         retried = 0
         failed = 0
-        for claim in claimed:
+        claimed_count = 0
+        # Claim only when ready to start. An earlier job may outlive an executor change.
+        for _ in range(self._batch_limit):
+            claimed = self._commands.claim_due(
+                worker_id=self._worker_id,
+                now=self._clock(),
+                batch_limit=1,
+                lease_duration=self._lease_duration,
+            )
+            if not claimed:
+                break
+            claim = claimed[0]
+            claimed_count += 1
             outcome = self._dispatch_one(claim)
             submitted += outcome == "submitted"
             retried += outcome == "retried"
             failed += outcome == "failed"
         return AutoRunDispatcherCycle(
-            claimed=len(claimed),
+            claimed=claimed_count,
             submitted=submitted,
             retried=retried,
             failed=failed,
@@ -101,9 +114,7 @@ class AgentCanvasAutoRunDispatcher:
                 self._maximum_backoff,
             )
             persist_failure = (
-                self._commands.defer
-                if error.code in {"upstream_inputs_not_ready", "prompt_preparation_in_progress"}
-                else self._commands.record_failure
+                self._commands.defer if error.code in _WAITING else self._commands.record_failure
             )
             updated = persist_failure(
                 command.command_id,
@@ -143,6 +154,7 @@ def _dispatch_error(exception: Exception) -> CanvasNodeErrorV2:
             "runtime_persistence_unavailable",
             "event_store_unavailable",
             "upstream_inputs_not_ready",
+            "execution_cancelling",
         }
     else:
         code = "agent_auto_run_submission_failed"

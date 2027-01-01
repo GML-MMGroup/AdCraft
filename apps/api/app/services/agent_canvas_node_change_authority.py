@@ -16,6 +16,12 @@ from app.schemas.agent_canvas import CanvasNodeV2
 _EXECUTION_ONLY_PARAMETERS = frozenset({"seed", "resolution"})
 
 
+def same_json(left: object, right: object) -> bool:
+    """JSON distinguishes nested booleans from numbers even when Python does not."""
+
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
 def creative_parameters(parameters: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
     """Keep every parameter except the explicitly classified execution controls."""
 
@@ -41,7 +47,7 @@ def creative_node_inputs(node: CanvasNodeV2) -> dict[str, object]:
 
 
 def creative_node_inputs_changed(current: CanvasNodeV2, requested: CanvasNodeV2) -> bool:
-    return creative_node_inputs(current) != creative_node_inputs(requested)
+    return not same_json(creative_node_inputs(current), creative_node_inputs(requested))
 
 
 def creative_node_input_digest(node: CanvasNodeV2) -> str:

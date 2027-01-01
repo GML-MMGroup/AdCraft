@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import type { CanvasConnectionPolicyV2, CanvasNodeV2 } from "../../../types-v2.ts";
 import { AgentCanvasConnectedNodeMenu } from "./AgentCanvasConnectedNodeMenu.tsx";
 
@@ -128,7 +129,10 @@ describe("AgentCanvasConnectedNodeMenu", () => {
     expect(screen.getByText("No compatible downstream node types.")).toBeTruthy();
   });
 
-  it("lets the user choose when the backend policy permits multiple input roles", () => {
+  it.each([
+    ["en-US", "Add downstream node", "Input role for Video", "video reference", "Create connected Video node", "Video"],
+    ["zh-CN", "添加下游节点", "视频节点的输入用途", "参考视频", "创建连接的视频节点", "视频"],
+  ] as const)("localizes node roles in %s and saves their IDs", (locale, menu, label, option, create, type) => {
     const onSelect = vi.fn();
     render(
       <AgentCanvasConnectedNodeMenu
@@ -147,12 +151,17 @@ describe("AgentCanvasConnectedNodeMenu", () => {
         onSelect={onSelect}
         onClose={vi.fn()}
       />,
+      { wrapper: ({ children }) => <LocaleProvider initialLocale={locale}>{children}</LocaleProvider> },
     );
 
-    fireEvent.change(screen.getByLabelText("Input role for Video"), {
+    expect(screen.getByRole("menu", { name: menu })).toBeTruthy();
+    expect(screen.getByRole("option", { name: option })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(label), {
       target: { value: "video_reference" },
     });
-    fireEvent.click(screen.getByRole("menuitem", { name: "Create connected Video node" }));
+    const button = screen.getByRole("menuitem", { name: create });
+    expect(button.textContent).toBe(type);
+    fireEvent.click(button);
 
     expect(onSelect).toHaveBeenCalledWith("video", "video_reference");
   });

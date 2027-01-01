@@ -54,14 +54,20 @@ class AgentCanvasPostReadyEffectWorker:
         self._max_attempts = max_attempts
 
     def run_once(self) -> PostReadyEffectCycle:
-        claimed = self._repository.claim_due(
-            worker_id=self._worker_id,
-            now=self._clock(),
-            batch_limit=self._batch_limit,
-            lease_duration=self._lease_duration,
-        )
         completed = retried = failed = 0
-        for effect in claimed:
+        claimed_count = 0
+        # Claim only when ready to start. An earlier job may outlive an executor change.
+        for _ in range(self._batch_limit):
+            claimed = self._repository.claim_due(
+                worker_id=self._worker_id,
+                now=self._clock(),
+                batch_limit=1,
+                lease_duration=self._lease_duration,
+            )
+            if not claimed:
+                break
+            effect = claimed[0]
+            claimed_count += 1
             handler = self._handlers.get(effect.effect_type)
             stopped = Event()
             lease_lost = Event()
@@ -162,7 +168,7 @@ class AgentCanvasPostReadyEffectWorker:
                 stopped.set()
                 renewer.join(timeout=min(interval, 1.0))
         return PostReadyEffectCycle(
-            claimed=len(claimed),
+            claimed=claimed_count,
             completed=completed,
             retried=retried,
             failed=failed,

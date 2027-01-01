@@ -7,6 +7,7 @@ export type AgentCanvasRuntimeRefreshPolicy = {
   refreshAssets: boolean;
   refreshChat: boolean;
   refreshSettings: boolean;
+  refreshCodex?: boolean;
   refreshDocuments: boolean;
   refreshDocumentId: string | null;
   refreshNodeId: string | null;
@@ -53,6 +54,7 @@ const TERMINAL_PUBLICATION_EVENTS = new Set([
 ]);
 
 const AUTHORING_EVENTS = new Set([
+  "codex_state_updated",
   "project_created",
   "project_updated",
   "project_trashed",
@@ -133,6 +135,7 @@ const CHAT_EVENTS = new Set([
   "proposal_materialization_completed",
   "proposal_materialization_failed",
   "guided_interaction_opened",
+  "guided_interaction_updated",
   "guided_interaction_submitted",
   "guided_interaction_closed",
   "guided_interaction_superseded",
@@ -183,6 +186,7 @@ const NODE_DETAIL_EVENTS = new Set([
   "node_blocked",
   "node_skipped",
   "node_cancelled",
+  "execution_member_skipped_dependency",
   "node_prompt_preparation_started",
   "node_prompt_preparation_completed",
   "node_prompt_preparation_failed",
@@ -202,6 +206,7 @@ const GUIDED_CANONICAL_REFRESH_EVENTS = new Set([
   "agent_auto_run_submitted",
   "agent_auto_run_failed",
   "guided_interaction_opened",
+  "guided_interaction_updated",
   "guided_interaction_submitted",
   "guided_interaction_closed",
   "guided_interaction_superseded",
@@ -294,6 +299,9 @@ export function runtimeEventPolicy(
     refreshChat: CHAT_EVENTS.has(type) || GUIDED_CHAT_EVENTS.has(type) || documentEvent
       || (editing && type !== "editing_export_progress") || editingImported,
     refreshSettings: type === "agent_settings_updated",
+    // A text edit or a skipped dependency changes the totals without a task event.
+    ...(["codex_task_updated", "codex_state_updated", "node_updated", "execution_member_skipped_dependency"]
+      .includes(type) ? { refreshCodex: true } : {}),
     refreshDocuments: documentEvent,
     refreshDocumentId: documentId,
     refreshNodeId: NODE_DETAIL_EVENTS.has(type) || terminalPublication || editingImported ? event.node_id : null,

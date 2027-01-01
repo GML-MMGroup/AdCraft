@@ -132,6 +132,34 @@ def timing_seed_segments(
     )
 
 
+def is_storyboard_timing_seed(content: StoryboardProductionPlanContentV3) -> bool:
+    """Recognize only the bounded engine seed, never user-authored narrative."""
+
+    if (
+        content.rows
+        or content.planned_nodes
+        or content.visual_anchor is not None
+        or content.excluded_media
+        or any(item.status != "pending" for item in content.segment_materializations)
+    ):
+        return False
+    expected = timing_seed_segments(
+        StoryboardSequenceAuthorityPlanV2(
+            aspect_ratio=content.global_parameters.aspect_ratio,
+            total_duration_seconds=content.global_parameters.total_duration_seconds,
+            windows=tuple(
+                StoryboardSequenceWindowV2(
+                    order=segment.order,
+                    start_seconds=segment.start_seconds,
+                    end_seconds=segment.end_seconds,
+                )
+                for segment in content.segments
+            ),
+        )
+    )
+    return content.segments == expected
+
+
 class StoryboardSequenceAuthoringService:
     """Keep sequence timing and reference resolution deterministic."""
 

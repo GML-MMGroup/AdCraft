@@ -15,6 +15,7 @@ from app.persistence.agent_canvas_operation_envelope_repository import (
     AgentCanvasOperationEnvelopeRepository,
 )
 from app.persistence.database import V2Database
+from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import AgentCanvasChatEntryRow, AgentCanvasChatTurnRow
 from app.schemas.agent_canvas_capabilities import NextActionEnvelopeV1
@@ -87,6 +88,17 @@ class NextActionDispatchService:
                         raise ValueError("Operation envelope type conflicts with Next Action.")
                     connection.commit()
                     return persisted
+                source_status = connection.execute(
+                    select(AgentCanvasChatTurnRow.status).where(
+                        AgentCanvasChatTurnRow.turn_id == source_turn.turn_id
+                    )
+                ).scalar_one_or_none()
+                if source_status == "superseded":
+                    raise V2PersistenceError(
+                        "continuation_lease_stale",
+                        "The source turn was superseded before Next Action dispatch.",
+                        stage="next_action_dispatch",
+                    )
                 connection.execute(
                     insert(AgentCanvasChatTurnRow).values(
                         turn_id=child_turn_id,

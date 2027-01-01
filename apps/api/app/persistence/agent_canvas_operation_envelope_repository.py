@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
-from app.persistence.models import AgentCanvasOperationEnvelopeRow
+from app.persistence.models import AgentCanvasConceptProposalRow, AgentCanvasOperationEnvelopeRow
 from app.schemas.agent_canvas_capabilities import (
     CapabilityCommandEnvelopeV2,
     NextActionEnvelopeV1,
@@ -174,6 +174,39 @@ class AgentCanvasOperationEnvelopeRepository:
                 "Action Turn resolves to multiple materialization envelopes.",
             )
         return materializations[0]
+
+    def matches_derivative_selection_in_transaction(
+        self, connection: Connection, envelope: ProposalApplicationEnvelopeV1
+    ) -> bool:
+        """Bind a derived card to the exact selection that published its parent."""
+
+        if envelope.operation_kind != "derivative" or envelope.parent_snapshot is None:
+            return False
+        proposal = AgentCanvasConceptProposalRow
+        parent_turn_id = connection.execute(
+            select(proposal.materialization_turn_id).where(
+                proposal.workflow_id == envelope.workflow_id,
+                proposal.proposal_id == envelope.proposal_id,
+                proposal.proposal_revision == envelope.proposal_revision,
+                proposal.availability == "applied",
+                proposal.materialization_status == "completed",
+                proposal.materialization_option_id == envelope.selected_option.option_id,
+            )
+        ).scalar_one_or_none()
+        if parent_turn_id is None:
+            return False
+        parent = self.get_materialization_for_turn_in_transaction(
+            connection, workflow_id=envelope.workflow_id, action_turn_id=parent_turn_id
+        )
+        return (
+            parent.proposal_id == envelope.proposal_id
+            and parent.capability_id == envelope.capability_id
+            and parent.derivative_intent is not None
+            and parent.derivative_intent.parent.node_id == envelope.parent_snapshot.node_id
+            and parent.selected_option == envelope.selected_option
+            and (parent.action == "custom_direction")
+            == (envelope.selected_option.custom_text is not None)
+        )
 
     def validate_identity_in_transaction(
         self,

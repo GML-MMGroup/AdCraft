@@ -168,7 +168,7 @@ import { isBrandCustomInputCapabilityId } from "./brandCustomInput.ts";
 
 type JsonRecord = Record<string, unknown>;
 
-const CANVAS_NODE_TYPES = new Set<CanvasNodeTypeV2>(["text", "script", "image", "video", "audio", "editing"]);
+export const CANVAS_NODE_TYPES = new Set<CanvasNodeTypeV2>(["text", "script", "image", "video", "audio", "editing"]);
 const COMMAND_NODE_TYPES = new Set<Exclude<CanvasNodeTypeV2, "editing">>(["text", "script", "image", "video", "audio"]);
 const CANVAS_NODE_STATUSES = new Set<CanvasNodeStatusV2>(["draft", "working", "ready", "failed"]);
 const CANVAS_NODE_EXECUTION_MODES = new Set<CanvasNodeExecutionModeV2>(["generative", "source_only"]);
@@ -223,7 +223,7 @@ const CANVAS_MODEL_AVAILABILITIES = new Set<CanvasModelSummaryV2["availability"]
   "unsupported",
   "deprecated",
 ]);
-const CANVAS_CREATIVE_ROLES = new Set<CanvasCreativeRoleV2>([
+export const CANVAS_CREATIVE_ROLES = new Set<CanvasCreativeRoleV2>([
   "creative_brief",
   "world_setting",
   "script",
@@ -240,7 +240,7 @@ const CANVAS_CREATIVE_ROLES = new Set<CanvasCreativeRoleV2>([
   "general_audio",
   "editing",
 ]);
-const CANVAS_BINDING_ROLES = new Set<CanvasBindingInputRoleV2>([
+export const CANVAS_BINDING_ROLES = new Set<CanvasBindingInputRoleV2>([
   "text_context",
   "image_reference",
   "video_reference",
@@ -505,6 +505,10 @@ const AGENT_MEDIA_EXECUTION_MODES = new Set<AgentExecutionSettingsV2["media_exec
   "manual",
   "automatic",
 ]);
+export const GENERATION_EXECUTORS = new Set<AgentExecutionSettingsV2["generation_executor"]>([
+  "provider",
+  "codex",
+]);
 const AGENT_WORKING_DOCUMENT_KINDS = new Set<AgentWorkingDocumentKindV2>([
   "anchor_registry",
   "storyboard_production_plan",
@@ -696,6 +700,19 @@ function expectTuple2Number(value: unknown, path: string, integer = false): [num
 function expectIsoDateTimeString(value: unknown, path: string) {
   return expectNonEmptyString(value, path);
 }
+
+export {
+  expectArray,
+  expectBoolean,
+  expectFiniteNumber,
+  expectLiteral,
+  expectNonNegativeInteger,
+  expectPositiveInteger,
+  expectRecord,
+  expectString,
+  fail,
+  forbidUnknownFields,
+};
 
 function normalizeCanvasPositionV2(value: unknown, path: string): CanvasPositionV2 {
   const record = expectRecord(value, path);
@@ -1063,6 +1080,15 @@ function normalizeRolePromptCompactionDecisionV2(
       : expectNonEmptyString(record.retained_block_id, `${path}.retained_block_id`),
     retained_precedence: retainedPrecedence,
     reason: expectLiteral(record.reason, ROLE_PROMPT_COMPACTION_REASONS, `${path}.reason`),
+  };
+}
+
+export function normalizePromptPreparationRetry(value: unknown, path = "promptPreparationRetry") {
+  const record = expectRecord(value, path);
+  forbidUnknownFields(record, ["operation_id", "status"], path);
+  return {
+    operation_id: expectNonEmptyString(record.operation_id, `${path}.operation_id`),
+    status: expectLiteral(record.status, new Set(["queued"] as const), `${path}.status`),
   };
 }
 
@@ -2049,7 +2075,8 @@ export function normalizeAgentExecutionSettingsV2(
   const record = expectRecord(value, path);
   forbidUnknownFields(
     record,
-    ["workflow_id", "media_execution_mode", "revision", "created_at", "updated_at"],
+    ["workflow_id", "media_execution_mode", "generation_executor", "provider_node_ids",
+      "revision", "created_at", "updated_at"],
     path,
   );
   return {
@@ -2059,6 +2086,11 @@ export function normalizeAgentExecutionSettingsV2(
       AGENT_MEDIA_EXECUTION_MODES,
       `${path}.media_execution_mode`,
     ),
+    // Older servers only support the configured providers.
+    generation_executor: record.generation_executor === undefined
+      ? "provider"
+      : expectLiteral(record.generation_executor, GENERATION_EXECUTORS, `${path}.generation_executor`),
+    provider_node_ids: optionalStringArray(record.provider_node_ids, `${path}.provider_node_ids`),
     revision: expectPositiveInteger(record.revision, `${path}.revision`),
     created_at: expectIsoDateTimeString(record.created_at, `${path}.created_at`),
     updated_at: expectIsoDateTimeString(record.updated_at, `${path}.updated_at`),
@@ -3207,7 +3239,9 @@ function normalizeCapabilityProposalOptionV2(
   path: string,
 ): CapabilityProposalOptionV2 {
   const record = expectRecord(value, path);
-  forbidUnknownFields(record, ["option_id", "title", "public_summary", "key_decisions"], path);
+  forbidUnknownFields(record, [
+    "option_id", "title", "public_summary", "key_decisions", "creative_method_id", "creative_method_version",
+  ], path);
   const keyDecisions = record.key_decisions === undefined
     ? []
     : expectArray(record.key_decisions, `${path}.key_decisions`).map((item, index) => (
@@ -3220,6 +3254,8 @@ function normalizeCapabilityProposalOptionV2(
     option_id: expectNonEmptyString(record.option_id, `${path}.option_id`),
     title: expectNonEmptyString(record.title, `${path}.title`),
     public_summary: expectNonEmptyString(record.public_summary, `${path}.public_summary`),
+    creative_method_id: optionalString(record.creative_method_id, `${path}.creative_method_id`),
+    creative_method_version: optionalString(record.creative_method_version, `${path}.creative_method_version`),
     key_decisions: keyDecisions,
   };
 }
@@ -3418,7 +3454,10 @@ export function normalizeConceptProposalV2(
   const options = expectArray(record.options, `${path}.options`).map((item, index) => (
     normalizeCapabilityProposalOptionV2(item, `${path}.options[${index}]`)
   ));
-  if (options.length < 1 || options.length > 3) fail(`${path}.options`, "expected between 1 and 3 options");
+  if (options.length < 1 || options.length > 6) fail(`${path}.options`, "expected between 1 and 6 options");
+  if (new Set(options.map((option) => option.option_id)).size !== options.length) {
+    fail(`${path}.options`, "option IDs must be unique");
+  }
   return {
     proposal_id: expectNonEmptyString(record.proposal_id, `${path}.proposal_id`),
     workflow_id: expectNonEmptyString(record.workflow_id, `${path}.workflow_id`),
@@ -4282,6 +4321,7 @@ export function normalizeAgentCanvasChatTimelineV2(
         return [{
           item_type: "proposal_pointer",
           proposal_id: proposalId,
+          ...(typeof entry.metadata.proposal_revision === "number" ? { proposal_revision: entry.metadata.proposal_revision } : {}),
           ...(question ? { question } : {}),
           sequence: entry.sequence_no,
           created_at: entry.created_at,
@@ -5486,15 +5526,17 @@ function normalizeGuidedInteractionContentV1(value: unknown, kind: GuidedInterac
     const options = expectArray(record.options, `${path}.options`).map((item, index) => normalizeGuidedChoiceOptionV1(item, `${path}.options[${index}]`));
     const capabilityId = expectNonEmptyString(record.capability_id, `${path}.capability_id`);
     const isCreativeRoute = capabilityId === "brand_creative-route";
-    const optionCountIsValid = isCreativeRoute
-      ? options.length === 2 && options[0].option_id === "guided" && options[1].option_id === "full-script"
-      : isBrandCustomInputCapabilityId(capabilityId)
-      ? options.length >= 3 && options.length <= 12
-      : options.length === 3;
-    if (kind !== "concept_choice" || !optionCountIsValid) {
-      fail(path, isBrandCustomInputCapabilityId(capabilityId)
-        ? "expected between three and twelve concept options"
-        : "expected exactly three concept options");
+    if (kind !== "concept_choice") fail(path, "invalid concept choice interaction content");
+    if (isCreativeRoute) {
+      if (options.length !== 2 || options[0].option_id !== "guided" || options[1].option_id !== "full-script") {
+        fail(path, "expected guided and full-script choices");
+      }
+    } else if (isBrandCustomInputCapabilityId(capabilityId)) {
+      if (options.length < 3 || options.length > 12) fail(path, "expected between three and twelve concept options");
+    } else if (capabilityId.startsWith("brand_")) {
+      if (options.length !== 3) fail(path, "expected exactly three concept options");
+    } else if (options.length < 3 || options.length > 6) {
+      fail(path, "expected between three and six concept options");
     }
     if (new Set(options.map((option) => option.option_id)).size !== options.length) {
       fail(`${path}.options`, "option IDs must be unique");

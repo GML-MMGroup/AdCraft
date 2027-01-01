@@ -5,7 +5,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from app.schemas.agent_canvas import (
     CanvasCreativeRoleV2,
@@ -13,10 +21,15 @@ from app.schemas.agent_canvas import (
     CanvasNodeErrorV2,
     CanvasNodeStatusV2,
     CanvasNodeTypeV2,
+    OmittedOptionalInputV2,
     RoleContractVersionV2,
 )
 from app.schemas.agent_canvas_video_parameters import VideoParameterNormalizationV2
-from app.schemas.agent_canvas_role_prompt_preparation import EditablePromptProjectionV1
+from app.schemas.agent_canvas_execution_settings import GenerationExecutorV1
+from app.schemas.agent_canvas_role_prompt_preparation import (
+    NODE_PROMPT_MAX_CHARACTERS,
+    EditablePromptProjectionV1,
+)
 from app.schemas.agent_canvas_execution_mode import (
     CanvasExecutionModeV2,
     CanvasParameterSourceV2,
@@ -119,8 +132,8 @@ class NodeRunIntentSnapshotV2(_RuntimeModel):
     node_type: CanvasNodeTypeV2
     creative_role: CanvasCreativeRoleV2
     role_contract_version: RoleContractVersionV2
-    summary_prompt: str | None = Field(default=None, max_length=8_192)
-    generation_prompt: str | None = Field(default=None, max_length=32_768)
+    summary_prompt: str | None = Field(default=None, max_length=NODE_PROMPT_MAX_CHARACTERS)
+    generation_prompt: str | None = Field(default=None, max_length=NODE_PROMPT_MAX_CHARACTERS)
     prompt_presentation: EditablePromptProjectionV1 | None = None
     structured_content_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
     model_selection_mode: Literal["default", "explicit"]
@@ -152,6 +165,23 @@ class PublishedMediaFactsV2(_RuntimeModel):
     mime_type: str = Field(min_length=1, max_length=160)
 
 
+class GeneratedAssetOmittedInputV2(OmittedOptionalInputV2):
+    source_title: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    source_node_type: CanvasNodeTypeV2 | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("source_title")
+    @classmethod
+    def safe_source_title(cls, value: str | None) -> str | None:
+        # A display label must never prevent publication of an otherwise valid result.
+        if not value or len(value) > 160 or _contains_forbidden_transport(value):
+            return None
+        if value.lower().startswith("file:") or "://" in value or not value.isprintable():
+            return None
+        return value
+
+
 class GeneratedAssetProvenanceV2(_RuntimeModel):
     node_run_snapshot_id: str = Field(min_length=1, max_length=160)
     parameter_compilation_snapshot_id: str | None = Field(
@@ -171,6 +201,9 @@ class GeneratedAssetProvenanceV2(_RuntimeModel):
     effective_parameters: dict[str, JsonValue] = Field(default_factory=dict)
     normalizations: tuple[str | VideoParameterNormalizationV2, ...] = ()
     source_asset_version_ids: tuple[str, ...] = ()
+    omitted_optional_inputs: tuple[GeneratedAssetOmittedInputV2, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def validate_sanitized_provenance(self) -> "GeneratedAssetProvenanceV2":
@@ -185,6 +218,10 @@ class CanvasRunRequestV2(_RuntimeModel):
     retry_failed: bool = False
     source_action: str = Field(min_length=1, max_length=128)
     expected_node_revisions: dict[str, int] = Field(default_factory=dict)
+    require_executor: GenerationExecutorV1 | None = None
+    confirm_provider_billing: StrictBool = False
+    # What the user saw before confirming, as the revision and version of each connected input.
+    expected_inputs: dict[str, tuple[int | None, str | None]] | None = None
 
     @model_validator(mode="after")
     def validate_scope(self) -> "CanvasRunRequestV2":

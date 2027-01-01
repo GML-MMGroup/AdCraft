@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from app.persistence.agent_canvas_conversation_repository import AgentCanvasConversationRepository
 from app.persistence.agent_canvas_repository import AgentCanvasWorkflowRepository
 from app.persistence.brand_decision_repository import BrandDecisionRepository
-from app.schemas.agent_canvas import AgentCanvasWorkflowV2
+from app.schemas.agent_canvas import AgentCanvasWorkflowV2, node_text
 from app.schemas.brand_professional_mode import BrandTreatmentDocumentV1
 from app.services.brand_decision_document import BrandDecisionDocumentService
 
@@ -105,7 +105,7 @@ def _node_facts(workflow: AgentCanvasWorkflowV2) -> Iterator[dict[str, object]]:
         for node in workflow.nodes:
             if node.creative_role != role:
                 continue
-            text = node.structured_content.get("content")
+            text = node_text(node.structured_content)
             if not isinstance(text, str):
                 text = node.summary_prompt or ""
             yield {

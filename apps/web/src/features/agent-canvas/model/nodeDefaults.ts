@@ -3,11 +3,20 @@ import type {
   CanvasCreativeRoleV2,
   CanvasNodeCreateRequestV2,
   CanvasNodeTypeV2,
+  CanvasNodeV2,
   CanvasPositionV2,
   CanvasRoleContractVersionV2,
 } from "../../../types-v2.ts";
 
 export const AGENT_CANVAS_ROLE_CONTRACT_VERSION: CanvasRoleContractVersionV2 = "ad-media-role-v2";
+
+export function structuredText(node: CanvasNodeV2): string | undefined {
+  // A blank string is an edit and takes precedence over legacy fields.
+  for (const key of ["content", "script_text", "text"]) {
+    const value = node.structured_content[key];
+    if (typeof value === "string") return value;
+  }
+}
 
 export type AgentCanvasVisibleNodeTypeV2 = CanvasNodeTypeV2;
 
@@ -26,14 +35,14 @@ export function isAgentCanvasVisibleNodeType(
   return AGENT_CANVAS_VISIBLE_NODE_TYPES.includes(nodeType);
 }
 
-export const AGENT_CANVAS_NODE_LABELS: Record<CanvasNodeTypeV2, string> = {
+export const AGENT_CANVAS_NODE_LABELS = {
   text: "Text",
   script: "Script",
   image: "Image",
   video: "Video",
   audio: "Audio",
   editing: "Editing",
-};
+} as const satisfies Record<CanvasNodeTypeV2, string>;
 
 const DEFAULT_CREATIVE_ROLES: Record<CanvasNodeTypeV2, CanvasCreativeRoleV2> = {
   text: "general_text",

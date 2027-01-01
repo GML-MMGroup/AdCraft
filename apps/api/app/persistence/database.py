@@ -36,6 +36,7 @@ def create_v2_database(data_dir: Path) -> V2Database:
     sqlite_engine = create_engine(
         f"sqlite+pysqlite:///{database_path}",
         connect_args={"check_same_thread": False},
+        hide_parameters=True,
         future=True,
         poolclass=NullPool,
     )
@@ -47,6 +48,9 @@ def create_v2_database(data_dir: Path) -> V2Database:
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA busy_timeout=5000")
             cursor.execute("PRAGMA journal_mode=DELETE")
+            # A spilled cache takes the exclusive lock in the middle of a transaction. Readers
+            # of the same request would then wait for a writer that waits for them.
+            cursor.execute("PRAGMA cache_spill=OFF")
         finally:
             cursor.close()
 

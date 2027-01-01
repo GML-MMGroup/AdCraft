@@ -1,0 +1,90 @@
+{
+  "workflow_id": "adwf_v2_example",
+  "workflow_revision": 14,
+  "replayed": false,
+  "items": [
+    {
+      "item_key": "script",
+      "node_id": "node_script",
+      "action": "created"
+    },
+    {
+      "item_key": "product-main",
+      "node_id": "node_product_main",
+      "action": "created"
+    },
+    {
+      "item_key": "keyframe-1",
+      "node_id": "node_keyframe_1",
+      "action": "created"
+    },
+    {
+      "item_key": "clip-1",
+      "node_id": "node_clip_1",
+      "action": "created"
+    },
+    {
+      "item_key": "keyframe-2",
+      "node_id": "node_keyframe_2",
+      "action": "created"
+    },
+    {
+      "item_key": "clip-2",
+      "node_id": "node_clip_2",
+      "action": "created"
+    },
+    {
+      "item_key": "keyframe-3",
+      "node_id": "node_keyframe_3",
+      "action": "created"
+    },
+    {
+      "item_key": "clip-3",
+      "node_id": "node_clip_3",
+      "action": "created"
+    },
+    {
+      "item_key": "keyframe-4",
+      "node_id": "node_keyframe_4",
+      "action": "created"
+    },
+    {
+      "item_key": "clip-4",
+      "node_id": "node_clip_4",
+      "action": "created"
+    },
+    {
+      "item_key": "keyframe-5",
+      "node_id": "node_keyframe_5",
+      "action": "created"
+    },
+    {
+      "item_key": "clip-5",
+      "node_id": "node_clip_5",
+      "action": "created"
+    },
+    {
+      "item_key": "keyframe-6",
+      "node_id": "node_keyframe_6",
+      "action": "created"
+    },
+    {
+      "item_key": "clip-6",
+      "node_id": "node_clip_6",
+      "action": "created"
+    },
+    {
+      "item_key": "music",
+      "node_id": "node_music",
+      "action": "created"
+    },
+    {
+      "item_key": "film",
+      "node_id": "node_film",
+      "action": "created"
+    }
+  ],
+  "shot_count": 6,
+  "planned_seconds": 30.0,
+  "target_seconds": 30.0
+}

@@ -269,10 +269,22 @@ class DurableNextActionExecutionService:
                     expected_session_revision=resumed_session.revision,
                     objective=resumed_session.goal.summary,
                 )
-            message = "The selected reference is applied and authoring has resumed."
+            action = self._conversations.reference_action_for_turn(
+                envelope.workflow_id, envelope.next_action_turn_id
+            )
+            if action == "skip_reference":
+                message = "You skipped the reference. Authoring has resumed."
+                message_key = "action.reference_skipped"
+            else:
+                message = "The selected reference is applied and authoring has resumed."
+                message_key = "action.reference_applied"
             self._conversations.complete_turn(
                 envelope.next_action_turn_id,
                 assistant_message=message,
+                assistant_metadata={
+                    "message_key": message_key,
+                    "response_locale": resumed_session.response_locale,
+                },
             )
             return ValidatedNextActionV1(
                 command=NextActionCommandV1(action="reply", message=message)

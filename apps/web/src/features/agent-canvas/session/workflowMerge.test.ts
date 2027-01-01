@@ -336,6 +336,27 @@ describe("mergeAgentCanvasNode", () => {
     });
   });
 
+  // A dependency skip ends a run without a new revision or timestamp of the node itself.
+  it("takes a newer attempt from an otherwise unchanged node, and never an older one", () => {
+    const attempt = (status: "waiting" | "skipped_dependency", execution: string, created: number, updated: number) => ({
+      status, error: null, execution_id: execution, member_id: `member-${execution}`, run_intent_snapshot_id: null,
+      created_at: `2026-07-28T10:0${created}:00Z`, updated_at: `2026-07-28T10:0${updated}:00Z`,
+    });
+    const waiting = attempt("waiting", "one", 2, 3);
+    const skipped = attempt("skipped_dependency", "one", 2, 4);
+    const next = attempt("waiting", "two", 5, 5);
+    const shown = node({ status: "draft", title: "Shown here", position: { x: 510, y: 240 }, latest_attempt: waiting });
+    const merged = (current: CanvasNodeV2, latest_attempt: CanvasNodeV2["latest_attempt"]) =>
+      mergeAgentCanvasNode(current, node({ status: "draft", latest_attempt }));
+
+    expect(merged(shown, skipped)).toEqual({ ...shown, latest_attempt: skipped });
+    expect(merged({ ...shown, latest_attempt: null }, skipped).latest_attempt).toEqual(skipped);
+    expect(merged({ ...shown, latest_attempt: skipped }, waiting).latest_attempt).toEqual(skipped);
+    // The first run is stopped after the second one began.
+    expect(merged({ ...shown, latest_attempt: next }, attempt("skipped_dependency", "one", 2, 6)).latest_attempt).toEqual(next);
+    expect(merged(shown, null).latest_attempt).toEqual(waiting);
+  });
+
   it("ignores a late node refresh after the node was deleted", () => {
     const afterDeletion = workflow({ revision: 8, nodes: [] });
     const lateRecoveredNode = node({

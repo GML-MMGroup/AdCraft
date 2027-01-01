@@ -21,20 +21,12 @@ const maxConcurrentRuns =
   Number.isInteger(configuredMaxConcurrentRuns) && configuredMaxConcurrentRuns > 0
     ? configuredMaxConcurrentRuns
     : 6;
-const adapter =
-  mode === "real"
-    ? new PiModelAdapter(
-        new PythonInternalClient({
-          baseUrl: pythonBaseUrl,
-          internalToken: token,
-        }),
-      )
-    : undefined;
+const python = new PythonInternalClient({ baseUrl: pythonBaseUrl, internalToken: token });
 const server = createAgentRuntimeServer({
   internalToken: token,
   mode,
   maxConcurrentRuns,
-  ...(adapter ? { adapter } : {}),
+  ...(mode === "real" ? { python, adapter: new PiModelAdapter(python) } : {}),
 });
 await startVerifiedServer(server, port, host).catch((error: unknown) => {
   const code =

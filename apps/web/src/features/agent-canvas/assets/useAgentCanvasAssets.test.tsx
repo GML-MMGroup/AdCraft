@@ -121,6 +121,21 @@ describe("useAgentCanvasAssets", () => {
     expect(fixture.listAgentCanvasRecommendedAssets).toHaveBeenCalledWith(null);
   });
 
+  it("keeps old node IDs out of every project picker, preserving file names and selection IDs", async () => {
+    const id = `node_${"a".repeat(32)}`;
+    fixture.listAgentCanvasProjectAssets.mockResolvedValue({
+      assets: [
+        { ...projectAsset("old", "video"), display_name: id },
+        { ...projectAsset("file", "video"), display_name: `${id}.mp4` },
+      ],
+    });
+    const { result } = renderHook(() => useAgentCanvasAssets({ workflowId: "workflow-1", scope: "project" }));
+    await waitFor(() => expect(result.current.items).toHaveLength(2));
+    expect(result.current.items.map(item => [item.displayName, item.identity.assetId])).toEqual([
+      ["Video", "old"], [`${id}.mp4`, "file"],
+    ]);
+  });
+
   it("filters by media type and case-insensitive search without making another request", async () => {
     fixture.listAgentCanvasProjectAssets.mockResolvedValue({
       workflow_id: "workflow-1",

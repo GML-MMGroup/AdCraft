@@ -28,9 +28,9 @@ type Props = {
   origin: () => CanvasPositionV2;
   onClose: () => void;
   onDraftReady: (node: CanvasNodeV2) => void;
-  onSubmissionChange: (state: "pending" | "failed" | "submitted") => void;
+  onSubmissionChange: (state: "pending" | "failed" | "refused" | "submitted") => void;
   onProgress?: (message: string) => void;
-  onGenerate: (node: CanvasNodeV2, batch?: { nodes: CanvasNodeV2[]; operationId: string }) => Promise<void>;
+  onGenerate: (node: CanvasNodeV2, batch?: { nodes: CanvasNodeV2[]; operationId: string }) => Promise<void | "refused">;
 };
 const slotLabels = { video: "Reference video", product: "Product image", character: "Character image", scene: "Scene reference" } as const;
 
@@ -109,6 +109,13 @@ export function VideoRemakeDialog({ workflow, actions, origin, onClose, onDraftR
       pending.current = false;
       setBusy(false);
     }
+  }
+
+  async function submit(...args: Parameters<Props["onGenerate"]>) {
+    const outcome = await onGenerate(...args);
+    if (!mounted.current) return;
+    if (outcome !== "refused") writeRemakeDraft(workflowId, null);
+    onSubmissionChange(outcome === "refused" ? "refused" : "submitted");
   }
 
   async function generate() {
@@ -197,10 +204,7 @@ export function VideoRemakeDialog({ workflow, actions, origin, onClose, onDraftR
           create, saveVideo, createBinding: actions.createBinding, onProgress, isCurrent: () => mounted.current,
         });
         if (!prepared || !mounted.current) return;
-        await onGenerate(prepared.editor, { nodes: prepared.nodes, operationId });
-        if (!mounted.current) return;
-        writeRemakeDraft(workflowId, null);
-        onSubmissionChange("submitted");
+        await submit(prepared.editor, { nodes: prepared.nodes, operationId });
         return;
       }
       let parameters: Record<string, unknown> | undefined;
@@ -247,10 +251,7 @@ export function VideoRemakeDialog({ workflow, actions, origin, onClose, onDraftR
         writeRemakeDraft(workflowId, null);
         onDraftReady(saved);
       } else {
-        await onGenerate(saved);
-        if (!mounted.current) return;
-        writeRemakeDraft(workflowId, null);
-        onSubmissionChange("submitted");
+        await submit(saved);
       }
     } catch (failure) {
       if (!mounted.current) return;

@@ -5,6 +5,7 @@ import { ReactFlowProvider } from "@xyflow/react";
 import type { HTMLAttributes, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import type {
   CanvasNodeStatusV2,
   CanvasNodeTypeV2,
@@ -136,6 +137,32 @@ afterEach(() => {
 });
 
 describe("AgentCanvasNodeCard", () => {
+  it("translates the video play button, tooltip and card labels", () => {
+    render(
+      <LocaleProvider initialLocale="zh-CN">
+        <AgentCanvasNodeCard node={makeNode("video", "ready")} asset={makeAsset("video")} onOpenVideoPreview={vi.fn()} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByRole("button", { name: "播放视频" }).title).toBe("播放视频");
+    expect(screen.getByRole("article", { name: "通用视频节点，就绪" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "节点类型：通用视频" })).toBeTruthy();
+  });
+
+  it("announces progress and the editor entry in Chinese", () => {
+    render(
+      <LocaleProvider initialLocale="zh-CN">
+        <AgentCanvasNodeCard node={makeNode("image", "working")} />
+        <AgentCanvasNodeCard node={makeNode("video", "working")} />
+        <AgentCanvasNodeCard node={makeNode("script", "working")} />
+        <AgentCanvasNodeCard node={makeNode("editing")} onOpenEditing={vi.fn()} />
+      </LocaleProvider>,
+    );
+    expect(screen.getByRole("status", { name: "正在生成图片" })).toBeTruthy();
+    expect(screen.getByRole("status", { name: "正在生成视频" })).toBeTruthy();
+    expect(screen.getByLabelText("脚本节点正在处理")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "打开剪辑编辑器" }).title).toBe("打开剪辑编辑器");
+  });
+
   it("keeps the media animation mounted from persisted queue through waiting and generation", () => {
     const node = makeNode("video");
     const attempt = {
@@ -1339,6 +1366,21 @@ describe("AgentCanvasNodeRenderer", () => {
     expect(areAgentCanvasNodePropsEqual(previous, next)).toBe(true);
   });
 
+  it("updates the result badge when the saved references arrive or change", () => {
+    const data = { node: makeNode("image", "ready"), asset: makeAsset("image") };
+    const card = (outputReferenceNote?: string) => (
+      <ReactFlowProvider>
+        <AgentCanvasNodeRenderer {...rendererProps({ ...data, outputReferenceNote })} />
+      </ReactFlowProvider>
+    );
+    const view = render(card());
+    const note = "Not used: Source bike. No picture was available when this was generated.";
+    view.rerender(card(note));
+    expect(screen.getByRole("status").textContent).toBe(note);
+    view.rerender(card());
+    expect(screen.queryByText(note)).toBeNull();
+  });
+
   it("rerenders for optimistic Run feedback even when canonical node and runtime are unchanged", () => {
     const previous = rendererProps({ node: makeNode("image"), runtime: null });
     const pending = rendererProps({ ...previous.data, runPending: true });
@@ -1504,7 +1546,10 @@ describe("AgentCanvasNodeRenderer", () => {
     expect(screen.getByRole("button", { name: "Open editing editor" })).toBeTruthy();
   });
 
-  it("renders connectable left and right handles", () => {
+  it.each([
+    ["en-US", "General Image node input", "General Image node output"],
+    ["zh-CN", "通用图片节点输入", "通用图片节点输出"],
+  ] as const)("renders connectable left and right handles in %s", (locale, input, output) => {
     const data: AgentCanvasNodeData = {
       node: makeNode("image"),
       asset: makeAsset("image"),
@@ -1528,10 +1573,11 @@ describe("AgentCanvasNodeRenderer", () => {
           positionAbsoluteY={0}
         />
       </ReactFlowProvider>,
+      { wrapper: ({ children }) => <LocaleProvider initialLocale={locale}>{children}</LocaleProvider> },
     );
 
-    expect(screen.getByLabelText("General Image node input").classList).toContain("react-flow__handle-left");
-    expect(screen.getByLabelText("General Image node output").classList).toContain("react-flow__handle-right");
+    expect(screen.getByLabelText(input).classList).toContain("react-flow__handle-left");
+    expect(screen.getByLabelText(output).classList).toContain("react-flow__handle-right");
     const shell = container.querySelector<HTMLElement>(".agent-canvas-node-shell");
     expect(shell?.style.getPropertyValue("--agent-canvas-handle-center-offset")).toBe("12px");
     expect(shell?.style.getPropertyValue("--agent-canvas-handle-hit-size")).toBe("40px");

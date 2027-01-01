@@ -39,6 +39,7 @@ from app.schemas.agent_canvas_ad_media import (
     VisualStyleContractV2,
     resolve_visual_style,
 )
+from app.schemas.agent_canvas_codex import CODEX_MAX_FULL_PROMPT_CHARACTERS
 from app.schemas.agent_canvas_world_setting import WorldSettingContextEnvelopeV2
 from app.schemas.agent_canvas_prompt_assertion import ProviderPromptAssertionEvidenceV1
 from app.schemas.agent_canvas_reference_conditioning import ReferenceConditioningPlanV1
@@ -175,6 +176,7 @@ class AgentCanvasProviderPromptCompiler:
         *,
         creative_direction_projection: Mapping[str, object] | None = None,
         world_setting: WorldSettingContextEnvelopeV2 | None = None,
+        codex: bool = False,
     ) -> CompiledProviderPromptV2:
         reference_only = (
             node.semantic_role in {"general_image", "general_video", "general_audio"}
@@ -385,6 +387,8 @@ class AgentCanvasProviderPromptCompiler:
         reference_identities = _render_reference_identities(
             reference_bundle,
             target_semantic_role=node.semantic_role,
+            ensure_ascii=not codex
+            and node.semantic_role not in {"product", "storyboard_video", "general_video"},
             known_product_text=f"{creative_prompt}\n{body}" if is_product else "",
         )
         video_story_context = (
@@ -444,6 +448,7 @@ class AgentCanvasProviderPromptCompiler:
             f"Creative prompt:\n{creative_prompt}",
             f"Structured role content:\n{body}" if body else "",
             reference_identities,
+            "" if is_video else style_clause,
             video_story_context,
             storyboard_anchor_clause,
             (
@@ -452,16 +457,17 @@ class AgentCanvasProviderPromptCompiler:
                 else ""
             ),
             f"Explicit references:\n{references}" if references else "",
+            style_clause if is_video else "",
         )
-        prompt = "\n\n".join(
-            part
-            for part in (
-                (*prompt_parts, style_clause)
-                if is_video
-                else (*prompt_parts[:6], style_clause, *prompt_parts[6:])
+        prompt = "\n\n".join(filter(None, prompt_parts))
+        if codex and len(prompt) > CODEX_MAX_FULL_PROMPT_CHARACTERS:
+            # Large boards can repeat whole panels here. The assignment still pins
+            # every original reference and carries its explicit instructions.
+            prompt = "\n\n".join(
+                part
+                for part in prompt_parts
+                if part and part not in (reference_identities, video_story_context)
             )
-            if part
-        )
         negative = "\n".join(
             (
                 character_policy.negative_boundary if character_policy is not None else "",
@@ -1029,6 +1035,7 @@ def _render_reference_identities(
     reference_bundle: AdReferenceBundleV2,
     *,
     target_semantic_role: str,
+    ensure_ascii: bool,
     known_product_text: str = "",
 ) -> str:
     selected_appearance = []
@@ -1135,7 +1142,7 @@ def _render_reference_identities(
         "Reference availability does not require every subject to appear in every shot.\n"
         + turnaround_clause
         + "\n".join(
-            f"- {json.dumps(identity, sort_keys=True, ensure_ascii=target_semantic_role not in {'product', 'storyboard_video', 'general_video'})}"
+            f"- {json.dumps(identity, sort_keys=True, ensure_ascii=ensure_ascii)}"
             for identity in identities
         )
     )

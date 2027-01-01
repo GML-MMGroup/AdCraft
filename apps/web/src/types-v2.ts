@@ -1955,18 +1955,24 @@ export interface AgentCanvasWorkflowV2 {
 }
 
 export type AgentMediaExecutionModeV2 = "manual" | "automatic";
+export type GenerationExecutorV1 = "provider" | "codex";
 
 export interface AgentExecutionSettingsV2 {
   workflow_id: string;
   media_execution_mode: AgentMediaExecutionModeV2;
+  generation_executor: GenerationExecutorV1;
+  provider_node_ids: string[];
   revision: number;
   created_at: string;
   updated_at: string;
 }
 
-export interface AgentExecutionSettingsPatchV2 {
-  media_execution_mode: AgentMediaExecutionModeV2;
-}
+export type AgentExecutionSettingsPatchV2 = {
+  confirm_provider_billing?: boolean;
+} & (
+  | { media_execution_mode: AgentMediaExecutionModeV2; generation_executor?: GenerationExecutorV1 }
+  | { media_execution_mode?: AgentMediaExecutionModeV2; generation_executor: GenerationExecutorV1 }
+);
 
 export type AgentWorkingDocumentKindV2 =
   | "anchor_registry"
@@ -2578,6 +2584,8 @@ export interface CapabilityProposalOptionV2 {
   option_id: string;
   title: string;
   public_summary: string;
+  creative_method_id?: string;
+  creative_method_version?: string;
   /** Backend public projections may omit this private field; normalizers fill it with []. */
   key_decisions: string[];
 }
@@ -2711,6 +2719,7 @@ export interface ChatProposalCardV2 {
 export interface ChatProposalPointerV2 {
   item_type: "proposal_pointer";
   proposal_id: string;
+  proposal_revision?: number;
   /** Available from the timeline before proposal detail finishes loading. */
   question?: string;
   sequence: number;
@@ -4140,6 +4149,10 @@ export interface AgentCanvasVideoSkillRunV2 {
 }
 
 export interface CanvasRunRequestV2 {
+  require_executor: GenerationExecutorV1;
+  confirm_provider_billing?: true;
+  /** The revision and version of each connected input, by binding, as the user saw them. */
+  expected_inputs?: Record<string, [number | null, string | null]>;
   expected_node_revisions?: Record<string, number>;
   scope: "all_drafts" | "selected_nodes";
   node_ids: string[];

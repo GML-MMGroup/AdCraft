@@ -66,6 +66,13 @@ class CapabilityMaterializationPlanCompiler:
         reference_source_admission: bool = False,
         reference_nodes: Mapping[str, CanvasNodeV2] | None = None,
     ) -> MaterializationPlanV1:
+        # Older immutable derivatives recorded a verified parent custom card as a selection.
+        if (
+            envelope.operation_kind == "derivative"
+            and envelope.action == "select_option"
+            and envelope.selected_option.custom_text is not None
+        ):
+            envelope = envelope.model_copy(update={"action": "custom_direction"})
         bundle = self.compile_draft_bundle(
             envelope,
             normalization,
@@ -300,7 +307,9 @@ def _commitments(
 ) -> tuple[AcceptedProposalCommitmentV1, ...]:
     decisions = tuple(getattr(envelope.selected_option, "key_decisions", ()))
     if not decisions:
-        decisions = (envelope.selected_option.public_summary,)
+        decisions = (
+            envelope.selected_option.custom_text or envelope.selected_option.public_summary,
+        )
     return tuple(
         AcceptedProposalCommitmentV1(
             normalized_meaning=decision[:512],

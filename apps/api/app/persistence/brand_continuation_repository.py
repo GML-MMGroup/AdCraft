@@ -11,6 +11,8 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Connection
 
+from app.persistence.agent_canvas_executor_repository import executor_in_transaction
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.brand_decision_repository import BrandDecisionRepository
 from app.persistence.database import V2Database
 from app.persistence.models import (
@@ -159,10 +161,11 @@ class BrandContinuationRepository:
                 connection.execute(
                     select(Work.work_id)
                     .where(
+                        provider_workflow(Work.workflow_id),
                         or_(
                             Work.status == "queued",
                             (Work.status == "running") & (Work.lease_until <= int(time.time())),
-                        )
+                        ),
                     )
                     .order_by(Work.created_at)
                     .limit(8)
@@ -177,6 +180,8 @@ class BrandContinuationRepository:
                 update(Work).where(Work.work_id == work_id).values(attempt_count=Work.attempt_count)
             )
             row = connection.execute(select(Work).where(Work.work_id == work_id)).mappings().one()
+            if executor_in_transaction(connection, row["workflow_id"]) != "provider":
+                return None
             journey = self.brands.get_journey_in_transaction(connection, row["brand_id"])
             if (
                 journey is None
@@ -221,7 +226,9 @@ class BrandContinuationRepository:
             connection.execute(update(Work).where(Work.work_id == work_id).values(**values))
             return {**dict(row), **values}
 
-    def finish(self, claim: dict[str, Any], *, error_code: str | None = None) -> bool:
+    def finish(
+        self, claim: dict[str, Any], *, error_code: str | None = None, requeue: bool = False
+    ) -> bool:
         with self.database.engine.begin() as connection:
             result = connection.execute(
                 update(Work)
@@ -232,7 +239,9 @@ class BrandContinuationRepository:
                     Work.lease_until > int(time.time()),
                 )
                 .values(
-                    status="failed" if error_code else "completed",
+                    status="queued" if requeue else "failed" if error_code else "completed",
+                    attempt_count=claim["attempt_count"] - int(requeue),
+                    lease_token=None,
                     lease_until=0,
                     error_code=error_code,
                     updated_at=_now(),

@@ -1,0 +1,98 @@
+{
+  "workflow_id": "adwf_v2_example",
+  "node_id": "node_keyframe_3",
+  "versions": [
+    {
+      "version_id": "version_keyframe_3_2",
+      "version_no": 2,
+      "kind": "image",
+      "is_current": true,
+      "origin": "codex",
+      "created_at": "2026-12-30T10:05:42Z",
+      "asset_id": "asset_keyframe_3",
+      "media": {
+        "mime_type": "image/png",
+        "size_bytes": 2583338,
+        "sha256": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35",
+        "width": 1672,
+        "height": 941,
+        "duration_seconds": null,
+        "frame_rate": null,
+        "has_audio": null
+      },
+      "preview_url": "/api/v2/assets/asset_keyframe_3/preview?v=version_keyframe_3_2&size=640",
+      "content_url": "/api/v2/assets/asset_keyframe_3/content?v=version_keyframe_3_2",
+      "text": null,
+      "prompt": "第 3 镜，面条再细一点。",
+      "provider": "codex",
+      "model_id": "image_gen.imagegen",
+      "execution": {
+        "agent": {
+          "role": "image",
+          "label": "图片子代理 1",
+          "model": "gpt-6.3-astra"
+        },
+        "method": "native_tool",
+        "tool": "image_gen.imagegen",
+        "model": null
+      },
+      "review_note": "面条更细，构图不变。",
+      "inputs": [
+        {
+          "asset_id": "asset_product",
+          "version_id": "version_product_1",
+          "title": "产品主图"
+        }
+      ],
+      "contains_version_ids": [],
+      "task_id": "cxt_32",
+      "restored_from_version_id": null
+    },
+    {
+      "version_id": "version_keyframe_3_1",
+      "version_no": 1,
+      "kind": "image",
+      "is_current": false,
+      "origin": "codex",
+      "created_at": "2026-12-30T10:02:10Z",
+      "asset_id": "asset_keyframe_3",
+      "media": {
+        "mime_type": "image/png",
+        "size_bytes": 2583338,
+        "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+        "width": 1672,
+        "height": 941,
+        "duration_seconds": null,
+        "frame_rate": null,
+        "has_audio": null
+      },
+      "preview_url": "/api/v2/assets/asset_keyframe_3/preview?v=version_keyframe_3_1&size=640",
+      "content_url": "/api/v2/assets/asset_keyframe_3/content?v=version_keyframe_3_1",
+      "text": null,
+      "prompt": "第 3 镜。",
+      "provider": "codex",
+      "model_id": "image_gen.imagegen",
+      "execution": {
+        "agent": {
+          "role": "image",
+          "label": "图片子代理 1",
+          "model": "gpt-6.3-astra"
+        },
+        "method": "native_tool",
+        "tool": "image_gen.imagegen",
+        "model": null
+      },
+      "review_note": null,
+      "inputs": [
+        {
+          "asset_id": "asset_product",
+          "version_id": "version_product_1",
+          "title": "产品主图"
+        }
+      ],
+      "contains_version_ids": [],
+      "task_id": "cxt_31",
+      "restored_from_version_id": null
+    }
+  ]
+}

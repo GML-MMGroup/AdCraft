@@ -1,0 +1,53 @@
+{
+  "mcpServers": {
+    "adcraft": {
+      "type": "stdio",
+      "command": "node",
+      "cwd": "./",
+      "args": ["./skills/adcraft/scripts/adcraft.mjs", "mcp"],
+      "startup_timeout_sec": 30,
+      "tool_timeout_sec": 120,
+      "env_vars": [
+        "ADCRAFT_CONFIG_DIR",
+        "ADCRAFT_URL",
+        "ADCRAFT_REPO",
+        "ADCRAFT_OUTPUT_DIR",
+        "ADCRAFT_ALLOW_REMOTE",
+        "ADCRAFT_NO_BROWSER",
+        "ADCRAFT_NATIVE_API_PORT",
+        "ADCRAFT_NATIVE_AGENT_PORT",
+        "ADCRAFT_NATIVE_WEB_PORT",
+        "FINAL_COMPOSITION_SUBTITLE_FONT_PATH",
+        "HOME",
+        "NVM_DIR",
+        "NVM_HOME",
+        "NVM_SYMLINK",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "SSH_TTY",
+        "SESSIONNAME",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        "DESKTOP_SESSION",
+        "XDG_CONFIG_HOME",
+        "XDG_CONFIG_DIRS",
+        "XDG_DATA_HOME",
+        "XDG_DATA_DIRS",
+        "BROWSER"
+      ]
+    }
+  }
+}

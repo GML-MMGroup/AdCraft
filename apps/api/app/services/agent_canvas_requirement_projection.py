@@ -6,6 +6,7 @@ import json
 
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import (
+    node_text,
     AgentCanvasWorkflowV2,
     CanvasBindingSourceNodeV2,
     CanvasNodeV2,
@@ -276,7 +277,7 @@ def _direct_text_inputs(
 
 
 def _saved_text_content(node: CanvasNodeV2) -> str:
-    content = node.structured_content.get("content")
+    content = node_text(node.structured_content)
     if isinstance(content, str):
         return content
     if node.structured_content:

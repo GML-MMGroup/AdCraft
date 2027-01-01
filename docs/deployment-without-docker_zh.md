@@ -261,7 +261,7 @@ Windows 的第一行同样需要改成实际目录。看到本地地址后，用
 
 启动器只会停止自己启动的原生进程；会保留 .env、runtime-data、.venv、node_modules 和日志。除非明确要删除生成的媒体与本地数据库，否则不要删除 runtime-data。
 
-更新前先停止 AdCraft，备份本地 `.env` 文件及实际使用的 `MEDIA_DATA_DIR`，包括其中的 SQLite 数据库和媒体。更新代码后重新运行启动器；若使用手动启动方式，则重新启动三个服务。API 启动时会自动执行随代码提供的数据库迁移，请保留项目中的 `apps/api/alembic/` 和 `apps/api/alembic.ini`。仅替换旧代码不能撤销数据库迁移；降级受阻时需要恢复匹配的升级前备份。
+更新前先停止 AdCraft，备份本地 `.env` 文件及实际使用的 `MEDIA_DATA_DIR`，包括其中的 SQLite 数据库和媒体。更新代码后重新运行启动器；若使用手动启动方式，先在 `apps/api/agent` 和 `apps/web` 中重新执行 `npm ci`，再重新启动三个服务。即使版本号没有变化也要执行，因为 `apps/api/agent` 的安装过程会一并应用 AdCraft 自带的补丁。API 启动时会自动执行随代码提供的数据库迁移，请保留项目中的 `apps/api/alembic/` 和 `apps/api/alembic.ini`。仅替换旧代码不能撤销数据库迁移；降级受阻时需要恢复匹配的升级前备份。
 
 新建的 Editing 节点可在已启用的上游媒体就绪后自动导出默认成片，并添加 `Final video` 节点；历史 Editing 节点不会自动加入。该任务运行在 API 内，不需要第四个服务，也无需新增启动命令。
 
@@ -274,6 +274,7 @@ Windows 的第一行同样需要改成实际目录。看到本地地址后，用
 | FFmpeg 版本或编码器被拒绝。 | 不要使用 4.x、5.x 或 8.x。Ubuntu 22.04 请执行本教程的 FFmpeg 7.1.5 编译步骤；其他系统请确认检查命令的输出。 |
 | uv sync 或 npm ci 失败。 | 检查网络是否能访问 Python 包索引或 npm registry；不要删除 uv.lock 或 package-lock.json。 |
 | 端口被占用。 | 使用上面的三个 ADCRAFT_NATIVE 端口变量，或先停止占用端口的程序。 |
+| 浏览器收到 403 `origin_not_allowed`。 | 回环地址和与 API 同主机名的页面可使用任意端口。其他受信任的网页来源（如 `https://editor.example:7443`）需添加到 API 环境变量 `LOCAL_SETTINGS_ALLOWED_ORIGINS`，用英文逗号分隔，修改后重启。手动启动时可在 `apps/api/.env` 中设置。使用原生启动器时需在启动器设置的值中添加该来源。 |
 | API 或网页启动后退出。 | 执行对应系统的“查看近期日志”命令。分享日志前必须删除 API 密钥和 .env 内容。 |
 
 原生部署会把三个服务都绑定到 127.0.0.1。除非另行设计认证、TLS、防火墙与数据保护，否则不要把开发服务器暴露到局域网或互联网。

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Literal, Mapping, cast
@@ -1727,9 +1728,17 @@ class AgentCanvasGuidedInteractionRepository:
                         ),
                     )
 
+                journey = _journey(session)
+                if proposal_action == "defer_topic" and (
+                    journey.active_action is None
+                    or journey.active_action.action_id != interaction.content.action_id
+                    or journey.stage_revision != interaction.content.stage_revision
+                    or journey.suspended_action is not None
+                ):
+                    raise _error("guided_interaction_stale", "Concept Proposal is not current.")
                 next_journey = _journey_after_state_action(
                     policy,
-                    _journey(session),
+                    journey,
                     element_decisions,
                     proposal_action,
                     submission_id=submission_id,
@@ -1775,7 +1784,9 @@ class AgentCanvasGuidedInteractionRepository:
                         element_decisions_json=_dump(
                             [item.model_dump(mode="json") for item in element_decisions]
                         ),
-                        current_topic_id=None,
+                        current_topic_id=(
+                            proposal["topic_id"] if proposal_action == "defer_topic" else None
+                        ),
                         active_proposal_id=None,
                         journey_state_json=next_journey.model_dump_json(),
                         revision=next_session_revision,
@@ -2105,14 +2116,18 @@ class AgentCanvasGuidedInteractionRepository:
         created_binding_ids: tuple[str, ...] = (),
         automatic_run_command_ids: tuple[str, ...] = (),
         resume_delivery: GuidedMediaConfirmationResumeDeliveryV1 | None = None,
+        transaction: Connection | None = None,
     ) -> GuidedInteractionAcceptedV1:
-        """Close one exact media review after its deterministic action commits."""
+        """Close one exact media review in the replacement transaction if present."""
 
         request_json = request.model_dump_json()
         request_digest = sha256(request_json.encode()).hexdigest()
         now = datetime.now(timezone.utc).isoformat()
-        with self._database.engine.connect() as connection:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+        with (
+            nullcontext(transaction) if transaction is not None else self._database.engine.connect()
+        ) as connection:
+            if transaction is None:
+                connection.exec_driver_sql("BEGIN IMMEDIATE")
             try:
                 existing = (
                     connection.execute(
@@ -2143,9 +2158,8 @@ class AgentCanvasGuidedInteractionRepository:
                             connection,
                             resume_delivery,
                         )
-                        connection.commit()
-                    else:
-                        connection.rollback()
+                        if transaction is None:
+                            connection.commit()
                     return GuidedInteractionAcceptedV1.model_validate_json(result_json).model_copy(
                         update={"replayed": True}
                     )
@@ -2289,10 +2303,12 @@ class AgentCanvasGuidedInteractionRepository:
                         connection,
                         resume_delivery,
                     )
-                connection.commit()
+                if transaction is None:
+                    connection.commit()
                 return accepted
             except BaseException:
-                connection.rollback()
+                if transaction is None:
+                    connection.rollback()
                 raise
 
     def publish_media_review_from_result(
@@ -2854,9 +2870,21 @@ class AgentCanvasGuidedInteractionRepository:
 def project_guided_interaction(
     connection: Connection, row: Mapping[str, object]
 ) -> GuidedInteractionV1:
-    """Refresh only scoped open-review admission; never rewrite its frozen source facts."""
+    """Project open question admission without rewriting its frozen source facts."""
 
     interaction = guided_interaction_from_row(row)
+    if (
+        interaction.status == "open"
+        and isinstance(
+            interaction.content, (GuidedProductSourceQuestionV1, GuidedReferenceSourceQuestionV1)
+        )
+        and interaction.content.expected_guidance_revision < interaction.expected_session_revision
+    ):
+        # Older rebases updated only the row. Both tokens describe that same persisted revision.
+        content = interaction.content.model_copy(
+            update={"expected_guidance_revision": interaction.expected_session_revision}
+        )
+        return interaction.model_copy(update={"content": content})
     if interaction.kind != "media_review" or interaction.status != "open":
         return interaction
     awaiting = _awaiting_for_workflow(
@@ -3339,7 +3367,7 @@ def _journey_after_state_action(
     submission_id: str,
 ) -> GuidedProductionJourneyV2:
     if proposal_action == "defer_topic":
-        return journey.model_copy(update={"stage_status": "waiting_user"})
+        return journey.model_copy(update={"stage_status": "waiting_user", "active_action": None})
     evidence_kind = {
         "world_view": "world_view_excluded",
         "props": "props_excluded",

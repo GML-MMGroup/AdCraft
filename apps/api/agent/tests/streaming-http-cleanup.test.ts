@@ -53,6 +53,7 @@ describe("streaming JSON HTTP cleanup", () => {
     const caller = new AbortController();
 
     await expect(executeOpenAICompletion(request, {
+      admission: "conformance",
       apiKey: "local-test-key",
       baseUrl,
       signal: caller.signal,
@@ -74,6 +75,7 @@ describe("streaming JSON HTTP cleanup", () => {
     const caller = new AbortController();
 
     const result = await executeOpenAICompletion(request, {
+      admission: "conformance",
       apiKey: "local-test-key",
       baseUrl,
       signal: caller.signal,
@@ -98,6 +100,7 @@ describe("streaming JSON HTTP cleanup", () => {
     const caller = new AbortController();
     const reason = new DOMException("cancel the model request", "AbortError");
     const completion = executeOpenAICompletion(request, {
+      admission: "conformance",
       apiKey: "local-test-key",
       baseUrl,
       signal: caller.signal,

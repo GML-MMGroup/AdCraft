@@ -67,6 +67,23 @@ export class PythonInternalClient {
     this.#fetch = reachable(options.fetchImpl ?? fetch);
   }
 
+  async admitOutsideCall(runId: string): Promise<void> {
+    const response = await this.#fetch(
+      `${this.#baseUrl}/internal/v1/agent-runs/${encodeURIComponent(runId)}/outside-call`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${this.#internalToken}`, "cache-control": "no-store" },
+        redirect: "error",
+        // The decision takes the database's write lock, which may itself wait five seconds.
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    const payload = await boundedJson(response);
+    if (response.status !== 200 || payload.allowed !== true) {
+      throw new Error("agent_protocol_mismatch");
+    }
+  }
+
   async credential(
     credentialRef: string,
     runId: string,
@@ -109,6 +126,7 @@ export class PythonInternalClient {
       response = await this.#fetch(
         `${this.#baseUrl}/internal/v1/agent-runtime-config/${encodeURIComponent(credentialRef)}?${query.toString()}`,
         {
+          redirect: "error",
           headers: {
             authorization: `Bearer ${this.#internalToken}`,
             "cache-control": "no-store",

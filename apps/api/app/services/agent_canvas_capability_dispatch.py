@@ -259,6 +259,12 @@ class CapabilityDispatchService:
                         activity_id=activity_id,
                         queued_at=existing.created_at,
                     )
+                if current["status"] == "superseded":
+                    raise V2PersistenceError(
+                        "continuation_lease_stale",
+                        "The source action was superseded before capability dispatch.",
+                        stage="capability_dispatch",
+                    )
                 if str(current["status"]) == "completed" and not allow_completed_source_replacement:
                     raise V2PersistenceError(
                         "operation_envelope_not_found",

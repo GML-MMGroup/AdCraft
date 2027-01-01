@@ -1,11 +1,23 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { LocaleProvider } from "../../../i18n/locale.tsx";
 import { AgentCanvasContextMenu } from "./AgentCanvasContextMenu.tsx";
 
 afterEach(() => cleanup());
 
 describe("AgentCanvasContextMenu", () => {
+  it("uses the translated node type in both the picker label and accessible name", () => {
+    render(
+      <LocaleProvider initialLocale="zh-CN">
+        <AgentCanvasContextMenu menuPosition={{ x: 240, y: 180 }} canvasPosition={{ x: 84, y: 132 }}
+          onCreateNode={vi.fn()} onClose={vi.fn()} />
+      </LocaleProvider>,
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "添加节点" }));
+    expect(screen.getByRole("menuitem", { name: "添加视频节点" }).textContent).toBe("视频");
+  });
+
   it("shows one shared-style Delete node action for a node context menu", () => {
     const onDeleteNode = vi.fn();
 

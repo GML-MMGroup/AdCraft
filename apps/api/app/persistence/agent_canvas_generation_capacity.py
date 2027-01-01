@@ -8,12 +8,35 @@ from datetime import datetime
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.engine import Connection
 
+from app.persistence.agent_canvas_executor_repository import executor_in_transaction
 from app.persistence.models import (
     AgentCanvasExecutionMemberRow as Member,
     AgentCanvasExecutionRow as Execution,
     AgentCanvasNodeLeaseRow as Lease,
     AgentCanvasNodeRow as Node,
 )
+
+
+def dispatches_to_codex(
+    connection: Connection, workflow_id: str, execution_id: str, node_id: str
+) -> bool:
+    executor = connection.execute(
+        select(_member_executor()).where(
+            Member.execution_id == execution_id, Member.node_id == node_id
+        )
+    ).scalar_one_or_none()
+    return (
+        executor == "codex" or executor_in_transaction(connection, workflow_id, node_id) == "codex"
+    )
+
+
+def _member_executor():
+    # Reservations and open submissions retain their lane across settings changes.
+    return func.coalesce(
+        func.json_extract(Member.prompt_metadata_json, "$.dispatch_executor"),
+        func.json_extract(Member.prompt_metadata_json, "$.generation_executor"),
+        "provider",
+    )
 
 
 def has_generation_capacity(
@@ -24,6 +47,7 @@ def has_generation_capacity(
     now: datetime,
     limits: Mapping[str, int],
     total_limit: int,
+    codex: bool = False,
 ) -> bool:
     """Count running remote work and unexpired local reservations across projects."""
 
@@ -34,6 +58,8 @@ def has_generation_capacity(
     ).one_or_none()
     if target is None or target.state not in {"queued", "waiting"}:
         return False
+    if codex:
+        return True
     rows = connection.execute(
         select(Node.node_type, func.count())
         .select_from(Member)
@@ -45,6 +71,7 @@ def has_generation_capacity(
         .where(
             Execution.status.in_(("queued", "running", "waiting")),
             Member.state.in_(("queued", "waiting", "running")),
+            _member_executor() != "codex",
             or_(Member.execution_id != execution_id, Member.node_id != node_id),
             or_(
                 Member.state == "running",

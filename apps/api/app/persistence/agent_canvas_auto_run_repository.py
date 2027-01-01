@@ -12,6 +12,7 @@ from sqlalchemy import and_, insert, or_, select, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
@@ -218,6 +219,10 @@ class AgentCanvasAutomaticRunRepository:
                         connection.execute(
                             select(AgentCanvasAutomaticRunCommandRow)
                             .where(
+                                provider_workflow(
+                                    AgentCanvasAutomaticRunCommandRow.workflow_id,
+                                    AgentCanvasAutomaticRunCommandRow.node_id,
+                                ),
                                 or_(
                                     and_(
                                         AgentCanvasAutomaticRunCommandRow.state == "pending",
@@ -229,7 +234,7 @@ class AgentCanvasAutomaticRunRepository:
                                         AgentCanvasAutomaticRunCommandRow.lease_expires_at
                                         <= now_value,
                                     ),
-                                )
+                                ),
                             )
                             .order_by(
                                 AgentCanvasAutomaticRunCommandRow.next_attempt_at.asc(),

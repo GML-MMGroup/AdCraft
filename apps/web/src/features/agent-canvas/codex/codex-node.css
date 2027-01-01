@@ -1,0 +1,177 @@
+.codex-node-badge {
+  --badge-ink: #cacaca;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+  color: #d1d1d1;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.codex-node-badge:not(.is-expanded) {
+  position: absolute;
+  z-index: 8;
+  top: calc(100% + 4px);
+  inset-inline: 0;
+  height: 24px;
+  white-space: nowrap;
+}
+
+.codex-node-badge[data-task-status="claimed"],
+.codex-node-badge[data-task-status="publishing"] { --badge-ink: #9dc5ff; }
+.codex-node-badge[data-task-status="succeeded"] { --badge-ink: #93dcc3; }
+.codex-node-badge[data-task-status="blocked"] { --badge-ink: #ffd289; }
+.codex-node-badge[data-task-status="failed"] { --badge-ink: #ff9fa5; }
+
+.codex-node-badge strong {
+  padding: 2px 7px;
+  flex: none;
+  color: var(--badge-ink);
+  background: color-mix(in srgb, var(--badge-ink) 12%, #191919);
+  border-radius: 5px;
+  font-weight: 600;
+}
+
+.codex-node-badge__version {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.codex-node-badge:not(.is-expanded) span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.codex-node-badge.is-expanded {
+  flex-wrap: wrap;
+  font-size: inherit;
+  color: inherit;
+}
+
+.codex-node-badge.is-expanded .codex-node-badge__line { flex-basis: 100%; }
+
+button.codex-node-details-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  font-size: 12px;
+  color: #dedede;
+  background: #333;
+  border: 1px solid #484848;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.agent-node-workbench > button.codex-node-details-trigger { margin: 8px 10px 0; }
+button.codex-node-details-trigger:hover { background: #424242; }
+button.codex-node-details-trigger:focus-visible { outline: 2px solid #91dedc; outline-offset: 2px; }
+
+.agent-execution-dialog:has(> .codex-node-details) {
+  box-sizing: border-box;
+  width: min(570px, calc(100vw - 28px));
+  overflow-wrap: anywhere;
+}
+
+.agent-execution-dialog:has(> .codex-node-details) > header {
+  position: sticky;
+  top: -20px;
+  z-index: 1;
+  margin: -20px -20px 16px;
+  padding: 12px 20px;
+  background: inherit;
+  border-bottom: 1px solid #383838;
+}
+
+.codex-node-details,
+.codex-node-history,
+.codex-node-history article,
+.codex-node-recovery {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.codex-node-details :is(h3, h4, p, ul) { margin: 0; }
+.codex-node-details p { color: #cecece; }
+.codex-node-details [role="alert"] { color: #ffb2b5; }
+.codex-node-details h3 { font-size: 14px; }
+.codex-node-details h4 { font-size: 13px; font-weight: 600; }
+.codex-node-details button { justify-self: start; }
+.codex-node-details label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.codex-node-details select {
+  box-sizing: border-box;
+  flex: 1 1 250px;
+  min-width: 0;
+  font: inherit;
+  padding: 7px;
+  border: 1px solid #505050;
+  border-radius: 7px;
+  color: inherit;
+  background: #292929;
+}
+
+.codex-node-recovery {
+  padding: 12px;
+  background: #302a20;
+  border-radius: 9px;
+}
+
+.codex-node-recovery__actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.codex-node-recovery .codex-instruction.is-compact {
+  justify-content: flex-start;
+}
+
+.codex-node-history,
+.codex-node-history article + article {
+  border-top: 1px solid #383838;
+  padding-top: 12px;
+}
+
+.codex-node-history > p { scroll-margin-top: 60px; }
+
+.codex-node-inputs ul { list-style: none; padding: 0; }
+.codex-node-inputs li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 8px;
+  margin-top: 4px;
+  color: #ddd;
+}
+
+.codex-node-inputs li > span + span { color: #bcbcbc; }
+.codex-node-version {
+  display: grid;
+  grid-template-columns: minmax(0, 36%) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.codex-node-version :is(img, video, audio) {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  border-radius: 8px;
+}
+
+.codex-node-version :is(audio, video, .codex-node-text, :only-child) { grid-column: 1 / -1; }
+.codex-node-version :is(audio, video, .codex-node-text) + div { grid-column: 1 / -1; }
+.codex-node-version p, .codex-node-version .codex-node-inputs { margin-top: 5px; }
+.codex-node-text { max-height: 200px; overflow: auto; white-space: pre-wrap; }
+
+@media (max-width: 520px) {
+  .codex-node-version { grid-template-columns: minmax(0, 1fr); }
+  .codex-node-details button { min-height: 40px; }
+}

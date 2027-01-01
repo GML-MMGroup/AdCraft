@@ -72,6 +72,7 @@ import type { BrandDecisionPanelV1 } from "../brand/brandDecisions.ts";
 import { normalizeBrandDecisionPanelV1 } from "../brand/brandDecisionNormalizers.ts";
 import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 import { LocaleProvider } from "../../../i18n/locale.tsx";
+import { CodexCanvasContext, emptyCodexCanvas } from "../codex/context.ts";
 import { LanguageSwitcher } from "../../../components/LanguageSwitcher.tsx";
 import { normalizeAgentCanvasChatTimelineV2 } from "../model/normalizers.ts";
 
@@ -1091,6 +1092,52 @@ describe("ProposalCard", () => {
     expect(screen.queryByRole("button", { name: "Revise options" })).toBeNull();
   });
 
+  it.each([
+    ["en-US", "Superseded"],
+    ["zh-CN", "已被替代"],
+  ] as const)("marks replaced options in the compact %s history", (locale, label) => {
+    render(
+      <LocaleProvider initialLocale={locale}>
+        <ProposalCard
+          card={{ ...proposalCard, proposal: { ...proposalCard.proposal, availability: "superseded" } }}
+          pending={false}
+          compact
+          readOnly
+        />
+      </LocaleProvider>,
+    );
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByText("A focused campaign hero")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it.each([
+    ["en-US", "Deferred", "Superseded"],
+    ["zh-CN", "稍后决定", "已被替代"],
+  ] as const)("marks only the postponed proposal as deferred until resumption in %s", (locale, deferred, superseded) => {
+    const closed = { ...proposalCard.proposal, availability: "superseded" as const };
+    const chat = mockChatResult([
+      { ...proposalCard, sequence: 3, proposal: { ...closed, proposal_id: "earlier" } },
+      { ...proposalCard, proposal: closed },
+    ]);
+    const topic = { topic_id: closed.topic_id, status: "deferred", source_proposal_id: closed.proposal_id };
+    const panel = () => <LocaleProvider initialLocale={locale}>
+      <AgentCanvasChatPanel workflow={roleMotionWorkflow} chatRevision={0} chatEvents={[]} onFocusNode={vi.fn()} />
+    </LocaleProvider>;
+    panelMocks.useAgentCanvasChat.mockReturnValue({
+      ...chat, state: { ...chat.state, guidanceSession: { topics: [topic], journey: { decisions: [] } } },
+    });
+    const view = render(panel());
+    expect(screen.getAllByText(superseded)).toHaveLength(1);
+    expect(screen.getByText(deferred)).toBeTruthy();
+
+    topic.status = "proposed";
+    topic.source_proposal_id = "resumed";
+    view.rerender(panel());
+    expect(screen.queryByText(deferred)).toBeNull();
+    expect(screen.getAllByText(superseded)).toHaveLength(2);
+  });
+
   it("renders an applied Timeline proposal as a non-interactive option preview", () => {
     render(
       <ProposalCard
@@ -1165,6 +1212,18 @@ describe("ProposalCard", () => {
     );
 
     expect(screen.getByRole("article", { name: "Selected option: Hero" })).toBeTruthy();
+  });
+
+  it("retains letters A to F and the selected direction in revised proposal history", () => {
+    const options = Array.from({ length: 6 }, (_, index) => ({
+      ...proposalCard.proposal.options[0], option_id: `id-${index}`, title: `Direction ${index + 1}`,
+    }));
+    render(<ProposalCard pending={false} readOnly optimisticSelectedOptionId="id-5"
+      card={{ ...proposalCard, proposal: { ...proposalCard.proposal, proposal_revision: 2, options } }} />);
+    expect(Array.from(document.querySelectorAll(".agent-chat__historical-option-marker"), el => el.textContent))
+      .toEqual(["A", "B", "C", "D", "E", "F"]);
+    expect(screen.getByRole("article", { name: "Selected option: Direction 6" })).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("renders historical option markers without circular chrome", () => {
@@ -1802,6 +1861,27 @@ describe("command and receipt cards", () => {
     expect(screen.getByText("The provider queue is temporarily unavailable.")).toBeTruthy();
   });
 
+  it("says in the chosen language that a confirmed run waits for a cancellation", () => {
+    const card: ChatActionReceiptCardV2 = {
+      item_type: "action_receipt", sequence: 6, created_at: "2026-08-04T00:00:00Z",
+      action_receipt: {
+        receipt_id: "receipt-1", workflow_id: "workflow-1", plan_id: "plan-1", action_id: null,
+        proposal_id: null, proposal_option_id: null, proposal_action: null, actor_kind: "user",
+        idempotency_key: "run-1", status: "not_applied",
+        summary: "Run not started. Will retry after cancellation finishes.",
+        created_node_ids: [], updated_node_ids: [], deleted_node_ids: [], created_binding_ids: [],
+        deleted_binding_ids: [], queued_execution_ids: [], run_queue_errors: ["execution_cancelling"],
+        operation_results: [], workflow_revision: 3, before_workflow_revision: 3, placement_hints: [],
+        continuation_turn_id: null, superseded_by: null, error_code: "execution_cancelling",
+        error_message: "Will retry after cancellation finishes.", created_at: "2026-08-04T00:00:00Z",
+      },
+    };
+    const view = render(<LocaleProvider initialLocale="zh-CN"><ActionReceiptCard card={card} /></LocaleProvider>);
+    expect(screen.getByRole("status").textContent).toBe("等待开始上一次运行取消完成后会自动开始。");
+    view.unmount();
+    render(<ActionReceiptCard card={card} />);
+    expect(screen.getByRole("status").textContent).toBe("Waiting to startWill retry after cancellation finishes.");
+  });
   it("shows capability work as status rather than another chat speaker", () => {
     const activity: ChatCapabilityActivityV2 = {
       item_type: "expert_activity",
@@ -2584,6 +2664,40 @@ describe("AgentCanvasChatPanel decision dock overlay", () => {
     return { ...rendered, chat };
   }
 
+  it("keeps the history and open question readable but moves conversation to Codex", () => {
+    const chat = mockChatResult([{
+      item_type: "message", message_kind: "conversation", message_id: "history",
+      conversation_id: "conversation-1", speaker: "user", text: "Show the noodles up close.",
+      sequence: 1, linked_node_ids: [], script_node_id: null, proposal_id: null, capability_id: null,
+      created_at: "2026-11-11T00:00:00Z",
+    }]);
+    panelMocks.useAgentCanvasChat.mockReturnValue({
+      ...chat, state: { ...chat.state, guidedInteraction: openInteraction() },
+    });
+    const show = (isCodex: boolean) => (
+      <CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, isCodex, projectName: "Noodles", projectId: "proj1" }}>
+        <AgentCanvasChatPanel workflow={roleMotionWorkflow} chatRevision={0} chatEvents={[]} onFocusNode={vi.fn()} />
+      </CodexCanvasContext.Provider>
+    );
+    const { rerender } = render(show(true));
+    expect(screen.getByText("Show the noodles up close.")).toBeTruthy();
+    expect(screen.getByText("How long should the ad be?")).toBeTruthy();
+    expect(screen.getByText("15 seconds")).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send message" })).toBeNull();
+    expect(screen.getByText("$adcraft Continue the AdCraft project “Noodles” (proj1)")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy instruction" })).toBeTruthy();
+    expect(panelMocks.useAgentCanvasChat).toHaveBeenCalledWith(expect.objectContaining({
+      brandMode: false, brandContextReady: false,
+    }));
+    rerender(show(false));
+    expect(screen.getByRole("textbox", { name: "Message AdCraft Video Agent" })).toBeTruthy();
+    expect(screen.queryByText("Continue in Codex")).toBeNull();
+    expect(chat.actions.submit).not.toHaveBeenCalled();
+    expect(chat.actions.submitGuidedInteraction).not.toHaveBeenCalled();
+  });
+
   function directionInteraction(): GuidedInteractionV1 {
     return {
       ...openInteraction(), kind: "concept_choice", context: "Choose your direction",
@@ -2635,9 +2749,13 @@ describe("AgentCanvasChatPanel decision dock overlay", () => {
     expect(chat.actions.submitGuidedInteraction).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("radio", { name: /Quiet world/ }));
     fireEvent.change(guided, { target: { value: "New direction" } });
+    const rebased = { ...interaction, revision: 3, expected_session_revision: 8 };
+    panelMocks.useAgentCanvasChat.mockReturnValue({ ...chat, state: { ...state, guidedInteraction: rebased } });
+    rerender(<AgentCanvasChatPanel {...props} />);
+    expect(guided.value).toBe("New direction");
     chat.actions.submitGuidedInteraction.mockResolvedValue(true);
     await act(async () => { fireEvent.keyDown(guided, { key: "Enter" }); });
-    expect(chat.actions.submitGuidedInteraction).toHaveBeenCalledWith(interaction,
+    expect(chat.actions.submitGuidedInteraction).toHaveBeenCalledWith(rebased,
       expect.objectContaining({ custom_text: "New direction" }));
     expect(chat.actions.submit).not.toHaveBeenCalled();
 
@@ -2652,6 +2770,141 @@ describe("AgentCanvasChatPanel decision dock overlay", () => {
     fireEvent.click(screen.getByRole("radio", { name: /Quiet world/ }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm direction" }));
   }
+
+  it.each(["custom", "select"])("keeps the %s answer across a side task and submits the latest revisions", async action => {
+    const interaction = directionInteraction();
+    if (interaction.content.content_kind !== "concept_choice") throw new Error("Expected directions");
+    interaction.content.proposal_id = proposalCard.proposal.proposal_id;
+    const reference = { source_kind: "image_asset", source_id: "hero", display_name: "Hero", media_type: "image",
+      binding_kind: "image_reference", input_role: "visual_reference", required: true, display_order: 0 } as const;
+    const card = { ...proposalCard, proposal: { ...proposalCard.proposal, proposed_references: [reference] } };
+    const chat = mockChatResult([card]);
+    chat.state.guidedInteraction = interaction;
+    chat.actions.submitGuidedInteraction.mockResolvedValue(true);
+    panelMocks.useAgentCanvasChat.mockReturnValue(chat);
+    const panel = () => <AgentCanvasChatPanel workflow={roleMotionWorkflow} chatRevision={0} chatEvents={[]} onFocusNode={vi.fn()} />;
+    const view = render(panel());
+    const composer = screen.getByRole("textbox", { name: "Message AdCraft Video Agent" }) as HTMLTextAreaElement;
+    const draft = "  Keep @Hero in the foreground  ";
+    if (action === "custom") fireEvent.change(composer, { target: { value: draft } });
+    else fireEvent.click(screen.getByRole("radio", { name: /Quiet world/ }));
+    const updated = { ...interaction, revision: 3, expected_session_revision: 8 };
+    chat.state.guidedInteraction = updated;
+    // Timeline entries can arrive before GET /proposals/{id} finishes.
+    const { workflow_id, proposal_id, proposal_revision } = card.proposal;
+    chat.state.items = normalizeAgentCanvasChatTimelineV2({
+      workflow_id, conversation_id: "chat", guidance_session: null, continuations: [], current_session_actions: [],
+      items: [{ entry_id: "entry", workflow_id, conversation_id: "chat", sequence_no: card.sequence,
+        entry_type: "concept_proposal", speaker: "adcraft_video_agent", content: "Review options.",
+        metadata: { proposal_id, proposal_revision }, created_at: card.created_at }], next_cursor: card.sequence,
+    }).items;
+    view.rerender(panel());
+    chat.state.items = [{ ...card, proposal: { ...card.proposal, guidance_session_revision: 8 } }];
+    view.rerender(panel());
+    if (action === "custom") expect(composer.value).toBe(draft);
+    else expect(screen.getByRole("radio", { name: /Quiet world/ }).getAttribute("aria-checked")).toBe("true");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: action === "custom" ? "Submit guided direction" : "Confirm direction" }));
+    });
+    expect(chat.actions.submitGuidedInteraction).toHaveBeenCalledWith(updated, expect.objectContaining({
+      expected_interaction_revision: 3, expected_session_revision: 8, action,
+      ...(action === "custom" ? { custom_text: draft.trim() }
+        : { option_id: "option-world", accepted_references: [expect.objectContaining(reference)] }),
+    }));
+  });
+
+  it("restores a refused draft after a side task without unlocking the pending answer", async () => {
+    const interaction = directionInteraction();
+    const { chat, rerender } = renderPanelWithInteraction(interaction);
+    let reply!: (accepted: boolean) => void;
+    chat.actions.submitGuidedInteraction.mockReturnValue(new Promise<boolean>(resolve => { reply = resolve; }));
+    const composer = screen.getByRole("textbox", { name: "Message AdCraft Video Agent" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "Keep the sunrise" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    chat.state.guidedInteraction = { ...interaction, revision: 3, expected_session_revision: 8 };
+    panelMocks.useAgentCanvasChat.mockReturnValue(chat);
+    rerender(<AgentCanvasChatPanel workflow={roleMotionWorkflow} chatRevision={1} chatEvents={[]} onFocusNode={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: "Confirm direction" })).toBeNull();
+    await act(async () => { reply(false); });
+    expect(composer.value).toBe("Keep the sunrise");
+    expect(chat.actions.submitGuidedInteraction).toHaveBeenCalledOnce();
+  });
+
+  it.each(["proposal", "options"])("clears the draft after a change to %s even if the interaction ID is reused", change => {
+    const interaction = directionInteraction();
+    if (interaction.content.content_kind !== "concept_choice") throw new Error("Expected directions");
+    interaction.content.proposal_id = proposalCard.proposal.proposal_id;
+    const chat = mockChatResult([proposalCard]);
+    chat.state.guidedInteraction = interaction;
+    panelMocks.useAgentCanvasChat.mockReturnValue(chat);
+    const props = { workflow: roleMotionWorkflow, chatRevision: 0, chatEvents: [], onFocusNode: vi.fn() };
+    const view = render(<AgentCanvasChatPanel {...props} />);
+    const composer = screen.getByRole("textbox", { name: "Message AdCraft Video Agent" }) as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "A different sunrise" } });
+    if (change === "proposal") {
+      chat.state.items = [{ ...proposalCard, proposal: { ...proposalCard.proposal, proposal_revision: 2 } }];
+    } else {
+      chat.state.guidedInteraction = { ...interaction, content: { ...interaction.content,
+        options: [{ ...interaction.content.options[0]!, title: "Noon" }] } };
+    }
+    view.rerender(<AgentCanvasChatPanel {...props} />);
+    expect(composer.value).toBe("");
+  });
+
+  it.each(["questionnaire", "product_source", "reference_source", "media_review"] as const)(
+    "retains the %s answer across a refresh and a refused submission", async kind => {
+      const interaction = openInteraction();
+      let submit = "Submit answers";
+      if (kind === "product_source") {
+        interaction.kind = kind;
+        interaction.content = { content_kind: kind, input_kind: "main", question_id: "product_main_source",
+          prompt: "Provide one Product Main image.", expected_guidance_revision: 3, min_asset_count: 1, max_asset_count: 1 };
+        interaction.allowed_actions = ["select_source"];
+        submit = "Generate Product";
+      } else if (kind === "media_review") {
+        interaction.kind = kind;
+        interaction.content = { content_kind: kind, node_id: "node", node_revision: 1, asset_id: "asset",
+          asset_version_id: "version", summary: "Scene" };
+        interaction.allowed_actions = ["accept", "replace"];
+        submit = "Submit replacement";
+      } else if (kind === "reference_source") {
+        interaction.kind = kind;
+        interaction.content = { content_kind: kind, reference_kind: "scene_main", target_node_id: "scene",
+          target_node_revision: 1, occurrence_id: null, question: "Scene?", use_reference_label: "Use reference",
+          skip_reference_label: "Skip reference", expected_guidance_revision: 3 };
+        interaction.allowed_actions = ["use_reference", "skip_reference"];
+        submit = "Skip reference";
+      }
+      const { chat, rerender } = renderPanelWithInteraction(interaction);
+      chat.actions.submitGuidedInteraction.mockResolvedValue(false);
+      if (kind === "media_review") {
+        fireEvent.click(screen.getByRole("button", { name: "Choose Replace" }));
+        fireEvent.change(screen.getByLabelText("Describe the replacement"), { target: { value: "At sunrise" } });
+      } else if (kind === "reference_source") {
+        fireEvent.change(screen.getByLabelText("Upload reference"), {
+          target: { files: [new File(["image"], "sunrise.png", { type: "image/png" })] },
+        });
+      } else {
+        fireEvent.click(screen.getByRole("radio", { name: kind === "questionnaire" ? /15 seconds/ : "Generate Product source" }));
+      }
+      const content = interaction.content;
+      chat.state.guidedInteraction = { ...interaction, revision: 3, expected_session_revision: 8,
+        content: "expected_guidance_revision" in content ? { ...content, expected_guidance_revision: 8 } : content };
+      panelMocks.useAgentCanvasChat.mockReturnValue(chat);
+      for (const loading of [true, false]) {
+        chat.state.loading = loading;
+        rerender(<AgentCanvasChatPanel workflow={roleMotionWorkflow} chatRevision={1} chatEvents={[]} onFocusNode={vi.fn()} />);
+      }
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: submit })); });
+      expect(chat.actions.submitGuidedInteraction).toHaveBeenCalledWith(chat.state.guidedInteraction, expect.objectContaining({
+        expected_interaction_revision: 3, expected_session_revision: 8,
+        ...(kind === "product_source" ? { action: expect.objectContaining({ expected_guidance_revision: 8 }) } : {}),
+      }));
+      expect((screen.getByRole("button", { name: submit }) as HTMLButtonElement).disabled).toBe(false);
+      if (kind === "reference_source") expect(screen.getByText("sunrise.png")).toBeTruthy();
+      if (kind === "media_review") expect(screen.getByDisplayValue("At sunrise")).toBeTruthy();
+    },
+  );
 
   it("reveals a ready scene choice while an earlier turn still reports working", () => {
     const chat = mockChatResult();
@@ -2728,6 +2981,40 @@ describe("AgentCanvasChatPanel decision dock overlay", () => {
     fireEvent.click(screen.getByRole("radio", { name: /Quiet world/ }));
     expect((screen.getByRole("button", { name: "Confirm direction" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByRole("status", { name: "World Setting Designer is working..." })).toBeNull();
+  });
+
+  it("shows all six directions in their question after a revision", async () => {
+    const interaction = directionInteraction();
+    const content = interaction.content;
+    if (content.content_kind !== "concept_choice") throw new Error("Expected directions");
+    content.proposal_id = proposalCard.proposal.proposal_id;
+    content.options = Array.from({ length: 6 }, (_, index) => ({
+      ...content.options[0]!, option_id: `id-${index}`, recommended: index === 0,
+      title: `A genuinely different world setting ${index + 1}`,
+    }));
+    interaction.title = content.options.map(option => option.title).join(" / ").slice(0, 160);
+    const options = content.options.map(({ option_id, title, summary }) => ({
+      option_id, title, public_summary: summary, key_decisions: [],
+    }));
+    const chat = mockChatResult([{ ...proposalCard, proposal: {
+      ...proposalCard.proposal, proposal_kind: "world_setting", capability_id: "world_setting", proposal_revision: 2, options,
+    } }]);
+    chat.state.guidedInteraction = interaction;
+    chat.actions.submitGuidedInteraction.mockResolvedValue(true);
+    panelMocks.useAgentCanvasChat.mockReturnValue(chat);
+    render(<AgentCanvasChatPanel workflow={roleMotionWorkflow} chatRevision={0} chatEvents={[]} onFocusNode={vi.fn()} />);
+
+    const question = screen.getByRole("article", { name: "Agent question" });
+    const choices = screen.getAllByRole("radio");
+    expect(choices).toHaveLength(6);
+    expect(choices.every(choice => question.contains(choice))).toBe(true);
+    expect(screen.queryByText(interaction.title)).toBeNull();
+    expect(document.querySelector(".agent-chat__historical-options")).toBeNull();
+    fireEvent.click(choices[5]!);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm direction" }));
+    await waitFor(() => expect(chat.actions.submitGuidedInteraction).toHaveBeenCalledWith(
+      interaction, expect.objectContaining({ action: "select", option_id: "id-5" }),
+    ));
   });
 
   it.each([false, true])("embeds exactly three directions in their question, linked proposal: %s", async (linked) => {

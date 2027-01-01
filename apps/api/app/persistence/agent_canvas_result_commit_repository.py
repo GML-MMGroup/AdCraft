@@ -11,12 +11,23 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.schemas.agent_canvas import node_text
+from app.persistence.agent_canvas_codex_results import (
+    codex_result,
+    record_attempt,
+    redo_receipts,
+    redo_row,
+)
+from app.persistence.agent_canvas_codex_text import append_text_version, text_identity
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
+from app.persistence.agent_canvas_node_media import publication_target
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
     AgentCanvasPromptPreparationDispatchRepository,
 )
 from app.persistence.agent_canvas_repository import (
     invalidate_prompt_preparations_for_source_in_transaction,
+    node_output_versions,
+    reconcile_editing_manifests,
 )
 from app.persistence.agent_canvas_result_publication_repository import (
     AgentCanvasResultPublicationIntentRepository,
@@ -82,6 +93,10 @@ class AgentCanvasResultCommitRepository:
         command: CanvasExecutionResultCommitCommandV2,
     ) -> CanvasExecutionResultCommitReceiptV2:
         timestamp = command.committed_at.isoformat()
+        codex = (
+            command.provider_task_id is not None
+            and command.logical_result_key == f"codex-task:{command.provider_task_id}"
+        )
         try:
             with self._database.engine.connect() as connection:
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
@@ -96,6 +111,8 @@ class AgentCanvasResultCommitRepository:
                         .mappings()
                         .one_or_none()
                     )
+                    if existing is None:
+                        existing = redo_row(connection, _commit_id(command.logical_result_key))
                     if existing is not None:
                         receipt = _receipt(existing)
                         if receipt.payload_digest != command.payload_digest:
@@ -199,30 +216,94 @@ class AgentCanvasResultCommitRepository:
                     prior_asset_id = cast(str | None, node["output_asset_id"])
                     commit_id = _commit_id(command.logical_result_key)
                     self._require_publication_intent(connection, command)
+                    prepared = command.prepared_result
+                    text_node = node["node_type"] in {"script", "text"}
+                    content = json.loads(node["structured_content_json"]) if text_node else {}
+                    history_only = False
+                    prior_version_id = target = None
+                    if prior_asset_id and command.outcome == "succeeded":
+                        prior_version_id = node_output_versions(connection, [node]).get(
+                            command.node_id
+                        )
+                        if codex:
+                            target = publication_target(connection, node, timestamp)
+                    if not codex and command.outcome == "succeeded" and prepared:
+                        metadata = json.loads(member["prompt_metadata_json"])
+                        frozen = metadata.get("frozen_node") or {}
+                        if text_node and prepared.structured_content is not None:
+                            if "admitted_output" in metadata:
+                                history_only = metadata["admitted_output"] != text_identity(
+                                    connection, command.node_id, content
+                                )
+                            elif "structured_content" in frozen:
+                                history_only = _digest(frozen["structured_content"]) != _digest(
+                                    content
+                                )
+                            model = metadata.get("model_resolution") or {}
+                            append_text_version(
+                                connection,
+                                node,
+                                prepared.structured_content,
+                                timestamp,
+                                origin="provider",
+                                task_id=None,
+                                revision=node["revision"],
+                                history_only=history_only,
+                                detail={
+                                    "provider": model.get("provider_id"),
+                                    "model_id": model.get("provider_model_id"),
+                                    "prompt": frozen.get("generation_prompt"),
+                                    "inputs": metadata.get("version_inputs", []),
+                                },
+                            )
+                        elif prior_version_id and "admitted_output" in metadata:
+                            history_only = prior_version_id != metadata["admitted_output"]
                     asset_id, version_id = self._register_asset(
                         connection,
                         command,
-                        stable_asset_id=prior_asset_id,
+                        stable_asset_id=None
+                        if history_only
+                        else target.asset_id
+                        if target
+                        else prior_asset_id,
+                        version_no=target.version_no if target else None,
                     )
                     self._fault("after_asset")
+                    if codex:
+                        codex_result(
+                            connection,
+                            self._events,
+                            command,
+                            node,
+                            member,
+                            asset_id,
+                            version_id,
+                            prior_version_id,
+                        )
+                    has_output = prior_asset_id is not None or (
+                        (codex or history_only)
+                        and text_node
+                        and bool((node_text(content) or "").strip())
+                    )
                     node_status = {
-                        "succeeded": "ready",
-                        "failed": "ready" if prior_asset_id is not None else "failed",
-                        "cancelled": "ready" if prior_asset_id is not None else "draft",
+                        "succeeded": "draft" if history_only and not has_output else "ready",
+                        "failed": "ready" if has_output else "failed",
+                        "cancelled": "ready" if has_output else "draft",
                     }[command.outcome]
                     node_values: dict[str, object] = {
                         "status": node_status,
                         "error_json": (
                             command.error.model_dump_json()
-                            if command.error and prior_asset_id is None
+                            if command.error and not has_output
                             else None
                         ),
                         "updated_at": timestamp,
                     }
-                    prepared = command.prepared_result
-                    if command.outcome == "succeeded" and prepared is not None:
+                    if command.outcome == "succeeded" and prepared is not None and not history_only:
                         if asset_id is not None:
                             node_values["output_asset_id"] = asset_id
+                        if target is not None:
+                            node_values["metadata_json"] = target.node_metadata(version_id)
                         if prepared.structured_content is not None:
                             node_values["structured_content_json"] = json.dumps(
                                 prepared.structured_content,
@@ -242,7 +323,7 @@ class AgentCanvasResultCommitRepository:
                             "execution_result_terminal_conflict",
                             "Canvas Node already has a terminal Ready result.",
                         )
-                    if command.outcome == "succeeded":
+                    if command.outcome == "succeeded" and not history_only:
                         invalidate_prompt_preparations_for_source_in_transaction(
                             connection,
                             events=self._events,
@@ -267,7 +348,7 @@ class AgentCanvasResultCommitRepository:
                     provider_task_id = command.provider_task_id or (
                         prepared.provider_task_id if prepared is not None else None
                     )
-                    if provider_task_id is not None:
+                    if provider_task_id is not None and not codex:
                         provider_status = command.outcome
                         connection.execute(
                             update(AgentCanvasProviderTaskRow)
@@ -318,6 +399,7 @@ class AgentCanvasResultCommitRepository:
                         asset_id=asset_id,
                         version_id=version_id,
                         execution_status=aggregate,
+                        history_only=history_only,
                     )
                     receipt = CanvasExecutionResultCommitReceiptV2(
                         commit_id=commit_id,
@@ -330,24 +412,41 @@ class AgentCanvasResultCommitRepository:
                         event_cursor=event_cursor,
                         committed_at=command.committed_at,
                     )
-                    connection.execute(
-                        insert(AgentCanvasExecutionResultCommitRow).values(
-                            commit_id=commit_id,
-                            logical_result_key=command.logical_result_key,
-                            payload_digest=command.payload_digest,
-                            workflow_id=command.workflow_id,
-                            execution_id=command.execution_id,
-                            member_id=command.member_id,
-                            node_id=command.node_id,
-                            outcome=command.outcome,
-                            asset_id=asset_id,
-                            version_id=version_id,
-                            event_cursor=event_cursor,
-                            receipt_json=receipt.model_dump_json(),
-                            committed_at=timestamp,
+                    if not codex or not record_attempt(connection, command, receipt):
+                        connection.execute(
+                            insert(AgentCanvasExecutionResultCommitRow).values(
+                                commit_id=commit_id,
+                                logical_result_key=command.logical_result_key,
+                                payload_digest=command.payload_digest,
+                                workflow_id=command.workflow_id,
+                                execution_id=command.execution_id,
+                                member_id=command.member_id,
+                                node_id=command.node_id,
+                                outcome=command.outcome,
+                                asset_id=asset_id,
+                                version_id=version_id,
+                                event_cursor=event_cursor,
+                                receipt_json=receipt.model_dump_json(),
+                                committed_at=timestamp,
+                            )
                         )
+                    if (
+                        asset_id
+                        and command.outcome == "succeeded"
+                        and not history_only
+                        and node["node_type"] in ("video", "audio")
+                    ):
+                        reconcile_editing_manifests(
+                            connection,
+                            command.workflow_id,
+                            timestamp,
+                            previous=(command.node_id, prior_version_id)
+                            if prior_version_id
+                            else None,
+                        )
+                    self._insert_effects(
+                        connection, command, commit_id=commit_id, history_only=history_only
                     )
-                    self._insert_effects(connection, command, commit_id=commit_id)
                     if command.publication_intent_id is not None:
                         self._publication_intents.mark_committed_in_transaction(
                             connection,
@@ -575,7 +674,9 @@ class AgentCanvasResultCommitRepository:
                 .mappings()
                 .all()
             )
-        return tuple(_receipt(row) for row in rows)
+            receipts = [_receipt(row) for row in rows]
+            receipts.extend(redo_receipts(connection, execution_id))
+        return tuple(sorted(receipts, key=lambda item: item.committed_at))
 
     def list_post_ready_effects(self, execution_id: str) -> tuple[CanvasPostReadyEffectV2, ...]:
         with self._database.engine.connect() as connection:
@@ -649,6 +750,8 @@ class AgentCanvasResultCommitRepository:
                     .mappings()
                     .one_or_none()
                 )
+                if row is None:
+                    row = redo_row(connection, source_commit_id)
         except SQLAlchemyError as error:
             raise _error(
                 "execution_result_lineage_unavailable",
@@ -667,7 +770,7 @@ class AgentCanvasResultCommitRepository:
             node_id=str(row["node_id"]),
             outcome=cast(str, row["outcome"]),
             asset_id=cast(str | None, row["asset_id"]),
-            asset_version_id=cast(str | None, row["version_id"]),
+            asset_version_id=_receipt(row).version_id,
             committed_at=str(row["committed_at"]),
         )
 
@@ -681,6 +784,8 @@ class AgentCanvasResultCommitRepository:
                         AgentCanvasExecutionResultCommitRow.commit_id == source_commit_id
                     )
                 ).scalar_one_or_none()
+                if row is None and (redo := redo_row(connection, source_commit_id)):
+                    row = redo["receipt_json"]
         except SQLAlchemyError as error:
             raise _error(
                 "execution_result_lineage_unavailable",
@@ -733,7 +838,9 @@ class AgentCanvasResultCommitRepository:
         if lease is None:
             raise _error("stale_execution_lease", "Execution lease ownership was lost.")
 
-    def _register_asset(self, connection, command, *, stable_asset_id: str | None):
+    def _register_asset(
+        self, connection, command, *, stable_asset_id: str | None, version_no: int | None
+    ):
         prepared = command.prepared_result
         if prepared is None or prepared.prepared_object is None:
             return None, None
@@ -756,6 +863,7 @@ class AgentCanvasResultCommitRepository:
             AssetVersionCreate(
                 version_id=prepared.version_id,
                 asset_id=asset_id,
+                version_no=version_no,
                 storage_key=content.storage_key,
                 sha256=content.sha256,
                 size_bytes=content.size_bytes,
@@ -781,12 +889,14 @@ class AgentCanvasResultCommitRepository:
         asset_id,
         version_id,
         execution_status,
+        history_only,
     ) -> int:
         event_types = []
         if command.outcome == "succeeded":
             if asset_id is not None:
                 event_types.append("asset_published")
-            event_types.extend(("node_output_published", "node_ready"))
+            if not history_only:
+                event_types.extend(("node_output_published", "node_ready"))
         elif command.outcome == "failed":
             event_types.append("node_failed")
         else:
@@ -921,7 +1031,7 @@ class AgentCanvasResultCommitRepository:
         return "failed"
 
     @staticmethod
-    def _insert_effects(connection, command, *, commit_id: str) -> None:
+    def _insert_effects(connection, command, *, commit_id: str, history_only: bool) -> None:
         prepared = command.prepared_result
         if command.outcome != "succeeded" or prepared is None:
             return
@@ -942,7 +1052,8 @@ class AgentCanvasResultCommitRepository:
                     node_id=command.node_id,
                     payload_digest=payload_digest,
                     payload_json=json.dumps(effect.payload, sort_keys=True),
-                    status="queued",
+                    # A replay checks the effect identities even for an unpublished result.
+                    status="completed" if history_only else "queued",
                     attempt_no=0,
                     lease_owner_id=None,
                     lease_generation=0,

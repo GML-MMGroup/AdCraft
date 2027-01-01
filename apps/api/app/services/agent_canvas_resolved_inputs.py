@@ -48,8 +48,9 @@ class AgentCanvasResolvedInputCompiler:
         node_run_id: str,
         run_intent_snapshot_id: str | None = None,
         binding_snapshots: tuple[NodeRunBindingSnapshotV2, ...] | None = None,
+        locked_workflow: AgentCanvasWorkflowV2 | None = None,
     ) -> ResolvedNodeInputManifestV2:
-        workflow = self._bindings.get_workflow(workflow_id)
+        workflow = locked_workflow or self._bindings.get_workflow(workflow_id)
         _require_explicit_document_source_bindings(workflow, target_node_id)
         if binding_snapshots is None:
             text_snapshot = self._bindings.capture_prompt_context_snapshot(
@@ -118,7 +119,11 @@ class AgentCanvasResolvedInputCompiler:
         world_setting_inputs = []
         omitted_list = list(omitted)
         for item in resolved_text_inputs:
-            if item.source_semantic_role != "world_setting":
+            # An edge without an audience carries the setting as ordinary text.
+            if (
+                item.source_semantic_role != "world_setting"
+                or "target_audience" not in item.binding_metadata
+            ):
                 text_inputs.append(item)
                 continue
             if self._world_settings is None:
@@ -172,7 +177,7 @@ class AgentCanvasResolvedInputCompiler:
         created_at = (
             text_snapshot.created_at
             if text_snapshot.inputs
-            else self._bindings.get_workflow(workflow_id)
+            else (locked_workflow or self._bindings.get_workflow(workflow_id))
             .nodes[_node_index(workflow, target_node_id)]
             .updated_at
         )

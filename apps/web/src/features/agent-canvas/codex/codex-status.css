@@ -1,0 +1,157 @@
+.codex-status-strip {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 2px 6px 8px;
+  color: #c5c5c5;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.codex-status-strip__summary { display: contents; }
+.codex-status-strip__summary strong { display: flex; gap: 7px; align-items: center; color: #eee; }
+.codex-status-strip__summary strong::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #74d9b9;
+}
+
+.codex-status-strip__summary strong[data-waiting="true"]::before { background: #efc480; }
+
+.codex-status-strip__counts {
+  display: flex;
+  gap: 2px 12px;
+  margin-inline: 8px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.codex-status-strip__counts span { white-space: nowrap; }
+.codex-status-strip [data-blocked="true"], .codex-session-report [data-state="unavailable"] { color: #efc480; }
+.codex-status-strip .is-failed { color: #ffa7a7; }
+.codex-status-strip .codex-provider-count { color: #efc480; border-color: #705535; }
+.codex-provider-nodes { margin-bottom: 16px; }
+.codex-provider-nodes > div, .codex-read-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.codex-provider-nodes > div { justify-content: space-between; margin-top: 8px; overflow-wrap: anywhere; }
+.codex-provider-nodes button { flex: none; }
+.codex-read-notice { color: #efc480; font-size: 12px; line-height: 1.5; }
+.codex-session-report [data-state="available"] { color: #8cd8c0; }
+
+.codex-status-strip button, .codex-instruction button, .codex-read-notice button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid #414141;
+  border-radius: 8px;
+  background: #222;
+  color: #e6e6e6;
+  font: 550 12px/1.4 var(--font-workflow-ui);
+}
+
+.codex-status-strip button:hover, .codex-instruction button:hover, .codex-read-notice button:hover { background: #303030; }
+.codex-status-strip button:focus-visible, .codex-instruction button:focus-visible, .codex-read-notice button:focus-visible {
+  outline: 2px solid #91dedc;
+  outline-offset: 2px;
+}
+
+.codex-instruction { display: grid; justify-items: start; gap: 10px; color: #c6c6c6; }
+.codex-instruction > p { margin: 0; }
+.codex-instruction code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: #e3e3e3;
+  user-select: all;
+  font: 12px/1.55 var(--font-workflow-ui);
+}
+
+.codex-instruction.is-compact {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  flex: 1;
+}
+
+.codex-instruction.is-compact code {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #b3b3b3;
+}
+
+.codex-chat-notice {
+  position: relative;
+  flex: none;
+  max-height: 52%;
+  overflow: auto;
+  margin: 12px var(--agent-chat-panel-gutter, 14px);
+  padding: 14px;
+  border: 1px solid #373737;
+  border-radius: 14px;
+  background: #1e1e1e;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.codex-chat-notice h3 { font-size: 14px; margin: 0 0 6px; color: #f2f2f2; }
+.codex-session-report { overflow-wrap: anywhere; }
+.codex-session-report dl { margin: 8px 0 14px; }
+.codex-session-report dl > div {
+  display: grid;
+  grid-template-columns: 34% minmax(0, 1fr);
+  gap: 8px;
+  border-bottom: 1px solid #373737;
+  padding-block: 7px;
+}
+
+.codex-session-report dt, .codex-session-report small { color: #bfbfbf; }
+.codex-session-report dd { margin: 0; }
+.codex-session-report small { display: block; font-size: 12px; }
+.agent-execution-dialog > .codex-instruction { margin-top: 14px; }
+.agent-execution-dialog textarea {
+  width: 100%;
+  min-height: 110px;
+  padding: 10px;
+  border-radius: 8px;
+  background: #222;
+  color: #eee;
+  resize: vertical;
+}
+
+@media (max-width: 1040px) {
+  .codex-status-strip .codex-instruction.is-compact code { display: none; }
+}
+
+@media (max-width: 900px) {
+  .codex-status-strip .codex-instruction.is-compact { min-width: 34px; }
+  .codex-status-strip button span { display: none; }
+  .codex-status-strip button { min-width: 34px; min-height: 34px; padding: 6px; }
+}
+
+@media (max-width: 790px) {
+  .codex-status-strip { flex-wrap: wrap; gap: 2px 6px; }
+  .codex-status-strip__counts {
+    width: 100%;
+    margin: 0;
+    order: 1;
+    font-size: 11px;
+    gap: 2px 9px;
+  }
+}
+
+@media (max-width: 480px) {
+  .codex-status-strip:has(.codex-provider-count) .codex-status-strip__summary strong { flex-basis: 100%; }
+}

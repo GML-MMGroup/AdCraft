@@ -1,20 +1,26 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { analyzeRemakeClip } from "../src/remake-script.js";
 
-const { stream } = vi.hoisted(() => ({ stream: vi.fn() }));
-vi.mock("@earendil-works/pi-ai/api/openai-completions", () => ({ stream }));
+afterEach(() => vi.unstubAllGlobals());
 
 it("submits the selected clip and labeled optional replacement images together", async () => {
-  stream.mockReturnValue({ result: async () => ({ stopReason: "stop", content: [
-    { type: "text", text: '{"shots":[{"start":0,"end":14,"description":"Close on product."}]}' },
-  ] }) });
+  const content = '{"shots":[{"start":0,"end":14,"description":"Close on product."}]}';
+  const chunk = { choices: [{ index: 0, delta: { content }, finish_reason: "stop" }] };
+  const send = vi.fn<typeof fetch>(async () => new Response(
+    "data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n",
+    { headers: { "content-type": "text/event-stream" } },
+  ));
+  vi.stubGlobal("fetch", send);
+  const admitOutsideCall = vi.fn().mockResolvedValue(undefined);
   const response = await analyzeRemakeClip({
+    runId: "script-1",
     video: "clip", duration: 14, direction: "", locale: "zh-CN", images: [{ role: "scene", url: "data:image/jpeg;base64,scene" }],
     model: "fixture", baseUrl: "https://example.invalid", apiKey: "fixture",
-  }, new AbortController().signal);
-  const [,, options] = stream.mock.calls[0]!;
-  const payload = options.onPayload({ messages: [{ role: "system", content: "skill" }, { role: "user", content: "" }] });
-  expect(payload.messages[0].content).toEqual("skill");
+  }, new AbortController().signal, { admitOutsideCall });
+  expect(admitOutsideCall).toHaveBeenCalledExactlyOnceWith("script-1");
+  expect(send).toHaveBeenCalledOnce();
+  const payload = JSON.parse(String(send.mock.calls[0]![1]!.body));
+  expect(payload.messages[0].content).toBeTruthy();
   expect(payload.messages[1].content).toEqual([
     { type: "video_url", video_url: { url: "data:video/mp4;base64,clip", fps: 4 } },
     { type: "text", text: "Replacement scene" },

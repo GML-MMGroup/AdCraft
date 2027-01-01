@@ -46,6 +46,7 @@ from app.services.agent_canvas_execution_result_commit import (
     AgentCanvasExecutionResultCommitService,
 )
 from app.services.agent_canvas_output_preparation import AgentCanvasOutputPreparationService
+from app.services.agent_canvas_codex_recovery import CodexResultRecovery
 from app.schemas.v2_persistence import V2EventInsert
 
 
@@ -81,6 +82,7 @@ class ProviderTaskRecoveryService:
         state_machine: AgentCanvasExecutionStateMachine | None = None,
         output_preparer: AgentCanvasOutputPreparationService | None = None,
         result_committer: AgentCanvasExecutionResultCommitService | None = None,
+        codex: CodexResultRecovery | None = None,
         guided_media_context_resolver: Callable[
             [NodeExecutionContext, int, str], GuidedMediaResultPublicationContextV1 | None
         ]
@@ -102,10 +104,11 @@ class ProviderTaskRecoveryService:
         self._submission_intents = ProviderSubmissionIntentService(runtime)
         self._output_preparer = output_preparer
         self._result_committer = result_committer
+        self.codex = codex
         self._guided_media_context_resolver = guided_media_context_resolver
 
     def recover_due_tasks(self) -> tuple[str, ...]:
-        reconciled: list[str] = []
+        reconciled = list(self.codex.recover_due_tasks()) if self.codex else []
         execution_ids: set[str] = set()
         for task in self._runtime.list_recoverable_tasks():
             now = self._clock()

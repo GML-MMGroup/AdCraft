@@ -83,10 +83,18 @@ class AgentRunRecord:
     finished_at: datetime | None
 
 
-def _unsubmitted_runtime_failure(failure: Mapping[str, Any]) -> bool:
-    """Require explicit evidence that an unreachable runtime never reached a model."""
+def can_resume_agent_failure(failure: Mapping[str, Any]) -> bool:
+    """Reopen a deliberate executor pause or a proven pre-submission outage."""
 
     audit = failure.get("audit")
+    if failure.get("code") == "codex_executor_active":
+        return isinstance(audit, Mapping) and (
+            audit.get("failure_boundary") == "provider_admission"
+            or (
+                audit.get("model_submission_count") == 0
+                and audit.get("failure_boundary") == "operation_preparation"
+            )
+        )
     return (
         failure.get("code") == "agent_runtime_unavailable"
         and failure.get("retryable") is True
@@ -528,7 +536,7 @@ class AgentRunRepository:
                     row["status"] != "failed"
                     or row["completed_result_identity"] is not None
                     or row["lease_generation"] != expected_lease_generation
-                    or not _unsubmitted_runtime_failure(_object(row["safe_failure_json"]))
+                    or not can_resume_agent_failure(_object(row["safe_failure_json"]))
                 ):
                     raise _error("agent_run_reopen_conflict", "Agent run cannot be reopened.")
                 audit_metadata = _object(row["audit_metadata_json"])
@@ -548,8 +556,7 @@ class AgentRunRepository:
                     .values(
                         status="running",
                         operation_stage="running",
-                        # No model was submitted, so the execution budget starts
-                        # after infrastructure recovery under the same policy.
+                        # Paused time does not consume the new dispatch deadline.
                         deadline_at=_iso(deadline_at)
                         if deadline_at is not None
                         else row["deadline_at"],

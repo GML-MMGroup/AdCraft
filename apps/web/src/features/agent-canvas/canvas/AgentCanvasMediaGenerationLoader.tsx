@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { useTranslation } from "../../../i18n/useTranslation.ts";
 
 const ORBIT_DURATION_SECONDS = 6.4;
 const BREATHE_DURATION_SECONDS = 2.4;
@@ -34,6 +35,7 @@ export function AgentCanvasMediaGenerationLoader({
   overMedia?: boolean;
   statusLabel?: string;
 }) {
+  const t = useTranslation();
   return (
     <div
       className={[
@@ -42,7 +44,7 @@ export function AgentCanvasMediaGenerationLoader({
         overMedia ? "agent-canvas-node__working--over-media" : "",
       ].filter(Boolean).join(" ")}
       role="status"
-      aria-label={statusLabel ?? `Generating ${mediaType}`}
+      aria-label={statusLabel ?? t(mediaType === "image" ? "Generating image" : "Generating video")}
       style={mediaGenerationLoaderDelays(nodeId)}
     >
       <span
