@@ -2,15 +2,14 @@ import { CircleAlert, CirclePause, Clock3, CircleCheck, CircleX, WandSparkles } 
 import { useCodexCanvas } from "./context.ts";
 import { nodeCopy, useNodeLanguage } from "./nodeCopy.ts";
 import { codexErrorMessage } from "./errors.ts";
-import type { CodexNodeStateV1 } from "./wire.ts";
+import type { CodexNodeStateV1, CodexTaskStatusV1 } from "./wire.ts";
 
-export function CodexTaskSummary({ entry }: { entry: CodexNodeStateV1 }) {
+export function CodexTaskSummary({ task, queued, status }: Pick<CodexNodeStateV1, "task" | "queued"> & {
+  status: CodexTaskStatusV1;
+}) {
   const language = useNodeLanguage();
   const copy = nodeCopy[language];
   const { nodeTitles } = useCodexCanvas();
-  const { queued } = entry;
-  const task = queued ? null : entry.task;
-  const status = task?.status ?? "waiting";
   const agent = task?.result?.execution.agent ?? task?.claim?.agent;
   const Icon = {
     waiting: Clock3, claimed: WandSparkles, publishing: WandSparkles, succeeded: CircleCheck,

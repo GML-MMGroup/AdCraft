@@ -13,7 +13,7 @@ const messages = {
   provider_billing_confirmation_required: ["切换到模型服务前，请先确认供应商可能收取的费用。", "Confirm possible provider charges before switching to model services."],
   film_shots_missing: ["还有镜头缺少视频，请补齐后再合成。", "Some shots still need clips. Finish them before assembling the film."],
   node_version_not_found: ["找不到这个版本，请刷新版本列表。", "This version could not be found. Refresh the version list."],
-  node_version_changed: ["当前版本已变化，未执行恢复。请查看最新版本后再试。", "The current version changed. Nothing was restored. Review the latest version and try again."],
+  node_version_changed: ["当前版本已变化，操作未完成。请查看最新版本后再试。", "The current version changed. The operation was not completed. Review the latest version and try again."],
   node_executor_changed: ["执行方式已更改，本次没有启动任务。请核对最新设置后再运行。", "The executor changed. Nothing started. Check the updated settings before running again."],
   execution_cancelling: ["上一次运行正在取消，请稍后再试。", "The previous run is still being cancelled. Try again in a moment."],
   editing_export_stale: ["导出期间有镜头或声音更新，请重新导出。", "A clip or sound changed during the export. Export the film again."],

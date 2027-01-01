@@ -178,6 +178,69 @@ def test_unusable_input_ends_downstream_in_reverse_admission_order(canvas, outco
     assert repo.get_active_execution(canvas.workflow_id) is None
 
 
+def test_retry_counts_only_the_new_queue_then_the_skip_and_keeps_task_history(canvas):
+    source = canvas.add("image")
+    target = canvas.add("image")
+    clip = canvas.add("video", inputs=(target,))
+    canvas.run(target)
+    (task,) = canvas.tasks()
+    assert canvas.client.post(f"{canvas.path(task)}/cancel").is_success
+    binding = canvas.client.post(
+        f"{canvas.url}/bindings",
+        headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
+        json={
+            "source": {"kind": "node_output", "source_node_id": source},
+            "input_role": "image_reference",
+            "target_node_id": target,
+        },
+    )
+    assert binding.is_success, binding.text
+    canvas.run(source, target, clip)
+    state = canvas.client.get(f"{canvas.url}/codex").json()
+    assert state["queued_count"] == 2
+    assert state["counts"] == {"waiting": 1}
+    (parent,) = canvas.tasks()
+    claim = canvas.claim(parent)
+    failed = canvas.client.post(
+        f"{canvas.path(parent)}/fail",
+        json={
+            "session_id": claim["task"]["claim"]["session_id"],
+            "claim_id": claim["claim_id"],
+            "outcome": "failed",
+            "problem": "tool_error",
+            "message": "No usable image.",
+        },
+    )
+    assert failed.is_success, failed.text
+    state = canvas.client.get(f"{canvas.url}/codex").json()
+    assert state["queued_count"] == 0
+    assert state["counts"] == {"blocked": 2, "failed": 1}
+    current = {row["node_id"]: row["task"] and row["task"]["status"] for row in state["nodes"]}
+    assert current == {source: "failed", target: None, clip: None}
+    assert not canvas.tasks()
+    history = canvas.client.get(f"{canvas.url}/codex/tasks?status=all&node_id={target}").json()
+    assert [row["status"] for row in history["tasks"]] == ["cancelled"]
+
+
+def test_writing_the_skipped_note_replaces_the_blocked_count(canvas):
+    source = canvas.add("text")
+    note = canvas.add("text", inputs=(source,))
+    canvas.run(source, note)
+    (task,) = canvas.tasks()
+    assert canvas.client.post(f"{canvas.path(task)}/cancel").is_success
+    assert canvas.client.get(f"{canvas.url}/codex").json()["counts"]["blocked"] == 1
+    edited = canvas.client.patch(
+        f"{canvas.url}/nodes/{note}",
+        headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
+        json={"structured_content": {"content": "Written by hand"}},
+    )
+    assert edited.is_success, edited.text
+    assert canvas.client.get(f"{canvas.url}/codex").json()["counts"] == {
+        "cancelled": 1,
+        "succeeded": 1,
+    }
+
+
 def test_node_remains_queued_for_enabled_reference_outside_initial_selection(canvas):
     source = canvas.add("image")
     target = canvas.add("video", inputs=(source,))

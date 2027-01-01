@@ -83,7 +83,7 @@ export function NodeReferenceStrip({
 }) {
   const t = useTranslation("en-US");
   const locale = useUiLocale();
-  const { usesCodex } = useCodexNode(node.node_id);
+  const { usesCodex } = useCodexNode(node);
   const inboundBindings = workflow.bindings
     .filter((binding) => binding.target_node_id === node.node_id)
     .sort((left, right) => left.order - right.order)

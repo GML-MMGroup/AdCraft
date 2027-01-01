@@ -35,7 +35,8 @@ export function useCodexProject(
   const current = snapshot?.workflowId === workflowId ? snapshot : null;
   const state = current?.state ?? null;
   const [discovered, setDiscovered] = useState<{ workflowId: string; ids: Set<string> } | null>(null);
-  const mixed = discovered?.workflowId === workflowId ? discovered.ids : null;
+  const known = discovered?.workflowId === workflowId ? discovered.ids : null;
+  const mixed = known?.size ? known : null;
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   const onExecutorChanged = useCallback((result: NodeExecutorV1) => {
@@ -69,26 +70,29 @@ export function useCodexProject(
       state.provider_node_ids?.some(id => executors.get(id) !== "provider")
       ? "unavailable" : "ready";
 
-  // Only the brief lists effective node choices on cold start. Read it once
-  // for nonempty provider projects, then rely on the live event stream.
-  const discover = executor === "provider" && nodeTitles.size > 0 && !state && !mixed && !update;
+  // Ordinary edits and provider runs also send events. Those say nothing about Codex.
+  const news = changed && (update.event_type === "codex_task_updated" || update.payload?.executor === "codex" || state);
+  // The brief shows the next executor. For work in flight, read the actual
+  // assignments instead, still using a single request on provider cold start.
+  const discover = executor === "provider" && nodeTitles.size > 0 && !current && !mixed && !news;
+  const checkAssignments = discover && !known && workflow?.nodes.some(node =>
+    ["queued", "waiting", "running"].includes(node.latest_attempt?.status ?? ""));
   useEffect(() => {
-    if (!discover) return;
+    if (!discover || checkAssignments) return;
     const controller = new AbortController();
     async function readChoices() {
       const brief = await getCodexBrief(workflowId, controller.signal);
       if (controller.signal.aborted || brief.workflow_id !== workflowId) return;
       const ids = new Set(brief.nodes.filter(node => node.executor === "codex").map(node => node.node_id));
-      if (ids.size) setDiscovered({ workflowId, ids });
+      setDiscovered({ workflowId, ids });
     }
     void readChoices().catch(() => { /* Older installations have no project brief. */ });
     return () => controller.abort();
-  }, [discover, workflowId, settingsRevision]);
+  }, [discover, checkAssignments, workflowId, settingsRevision]);
 
   const enabled = Boolean(workflowId && (
-    isCodex || (state && needsUpdates(state)) || mixed ||
-    (state && state.generation_executor !== executor) ||
-    (changed && (update.event_type === "codex_task_updated" || update.payload?.executor === "codex" || state))
+    checkAssignments || isCodex || (state && needsUpdates(state)) || mixed ||
+    (state && state.generation_executor !== executor) || news
   ));
 
   useEffect(() => {
@@ -102,7 +106,9 @@ export function useCodexProject(
         const next = await getCodexProject(workflowId, controller.signal);
         if (controller.signal.aborted) return;
         if (next.workflow_id !== workflowId) throw new Error("Workflow mismatch");
-        setSnapshot({ workflowId, settingsRevision, update, state: next, failed: false });
+        const ordinary = executor === "provider" && !needsUpdates(next) &&
+          next.nodes.every(node => node.executor_source === "project");
+        setSnapshot({ workflowId, settingsRevision, update, state: ordinary ? null : next, failed: false });
         setDiscovered(null);
       } catch {
         // Keep the last picture and task status, but do not authorize another run with stale choices.

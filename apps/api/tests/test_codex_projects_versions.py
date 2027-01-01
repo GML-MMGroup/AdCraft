@@ -472,6 +472,7 @@ def test_restore_after_clearing_text_keeps_the_blank_edit_and_fences_stale_clien
     assert undo.json()["versions"]["versions"][0]["is_current"]
     draft = client.get(url).json()
     assert draft["structured_content"] == {} and draft["status"] == "draft"
+    assert not client.get(f"{canvas.url}/codex").json()["counts"]
 
 
 def test_text_id_survives_publication_restore_and_late_claim(canvas):

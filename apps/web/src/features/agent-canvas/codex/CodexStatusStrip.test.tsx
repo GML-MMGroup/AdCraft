@@ -77,6 +77,16 @@ describe("Codex status", () => {
     expect(screen.getByText("Codex connected")).toBeTruthy();
   });
 
+  it.each([["zh-CN", "已取消", "已被新任务替代"], ["en-US", "Cancelled", "Superseded"]] as const)(
+    "includes stopped nodes in the %s totals", (locale, cancelled, superseded) => {
+      render(<LocaleProvider initialLocale={locale}>
+        {strip({ ...active, counts: { cancelled: 2, superseded: 1 } })}
+      </LocaleProvider>);
+      expect(screen.getByText(`${cancelled} 2`)).toBeTruthy();
+      expect(screen.getByText(`${superseded} 1`)).toBeTruthy();
+    },
+  );
+
   it("shows each reported ability, the actual model and reasons for a change", () => {
     const session = active.connection.session!;
     const changed = { ...session.agent_model, used: "gpt-6.2-sol", reason: "Requested model is busy." };

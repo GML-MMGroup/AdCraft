@@ -20,7 +20,7 @@ function Inputs({ heading, inputs }: { heading: string; inputs: DisplayInput[] }
         {inputs.map((input, index) => (
           <li key={index}>
             <span>{input.title}</span>
-            <span title={input.version_id ?? undefined}>
+            <span>
               {[
                 input.version_no ? `v${input.version_no}` : !input.version_id && copy.unavailable,
                 copy.origin[input.origin],
@@ -69,7 +69,7 @@ function VersionCard({ version, inputs, restoredFrom }: {
     <div className="codex-node-version">
       <VersionPreview version={version} />
       <div>
-        <strong title={version.version_id}>v{version.version_no}</strong>
+        <strong>v{version.version_no}</strong>
         {restoredFrom && <span> · {copy.restoredFrom} v{restoredFrom.version_no}</span>}
         <p>{Array.from(maker).join(" · ")}</p>
         {review && <p><b>{copy.review}</b> · {review}</p>}
@@ -89,8 +89,7 @@ export function CodexNodeHistory({ workflow, node, history, disabled, onSaving }
   const language = useNodeLanguage();
   const copy = nodeCopy[language];
   const { refresh, reloadWorkflow } = useCodexCanvas();
-  const { entry } = useCodexNode(node.node_id);
-  const task = entry?.queued ? null : entry?.task;
+  const { task } = useCodexNode(node);
   const taskId = task?.task_id;
   const { workflow_id: workflowId, node_id: nodeId } = node;
   const [details, setDetails] = useState<CodexTaskV1 | null>(null);

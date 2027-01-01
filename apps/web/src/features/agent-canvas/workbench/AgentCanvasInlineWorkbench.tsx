@@ -43,7 +43,7 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
   const draft = useNodeWorkbenchDraft(props);
   const t = useTranslation();
   const canvas = useCodexCanvas();
-  const { entry, active } = useCodexNode(node.node_id);
+  const { entry, active } = useCodexNode(node);
   const rejectedBindingId = useRejectedReference(workflow, node, runtime, props.inputManifest ?? null, draft.running);
   const promptEditorRef = useRef<HTMLTextAreaElement>(null);
 

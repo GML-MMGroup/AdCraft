@@ -72,6 +72,13 @@ describe("Codex error messages", () => {
     }
   });
 
+  it("does not call a rejected submission a restore", () => {
+    expect(codexErrorMessage({ code: "node_version_changed" }, "zh"))
+      .toBe("当前版本已变化，操作未完成。请查看最新版本后再试。");
+    expect(codexErrorMessage({ code: "node_version_changed" }, "en"))
+      .toBe("The current version changed. The operation was not completed. Review the latest version and try again.");
+  });
+
   it("names each missing shot once and ignores invalid numbers", () => {
     const missing = (numbers: unknown[]) => ({
       code: "film_shots_missing", details: { missing_shot_numbers: numbers },

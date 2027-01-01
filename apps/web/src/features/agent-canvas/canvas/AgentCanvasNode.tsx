@@ -20,7 +20,7 @@ import {
 
 import { PlayIcon } from "../../../icons.tsx";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
-import { AGENT_CANVAS_NODE_LABELS, structuredText } from "../model/nodeDefaults.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
 import { nodeRunActivity } from "../model/nodeRunActivity.ts";
 import { useCodexCanvas, useCodexNode } from "../codex/context.ts";
 import { CodexNodeBadge } from "../codex/CodexNodeBadge.tsx";
@@ -241,15 +241,13 @@ export function AgentCanvasNodeCard({
   const { exportSource } = useContext(FilmChecksContext);
   const editingExport = isCodex && node.node_type === "video"
     && Boolean(node.metadata.source_export_id || asset?.source_type === "editing_export" || exportSource(node.node_id));
-  const { entry, usesCodex, active } = useCodexNode(node.node_id);
-  const codexStatus = entry?.queued ? "waiting" : entry?.task?.status;
-  const tracked = Boolean(codexStatus && (usesCodex || active));
+  const { entry, task, status: codexStatus, usesCodex, active, skipped, textNode, hasOutput } = useCodexNode(node);
+  const tracked = (task || entry?.queued || skipped) && (usesCodex || active);
   const status = !tracked ? (runPending || activity ? "working" : node.status)
     : active ? "working" : node.output_asset_id || codexStatus === "succeeded" ? "ready"
     : codexStatus === "failed" ? "failed" : "draft";
   // An empty note can be ready for editing without a result to mark in green.
-  const blankText = usesCodex && status === "ready"
-    && (node.node_type === "text" || node.node_type === "script") && !structuredText(node)?.trim();
+  const blankText = usesCodex && status === "ready" && textNode && !hasOutput;
   const activityLabel = tracked ? undefined : activity === "queued" ? t("Queued")
     : activity === "waiting" ? t("Waiting to generate") : undefined;
   const previousNodeRef = useRef({
@@ -258,7 +256,7 @@ export function AgentCanvasNodeCard({
   });
   const [generationRevealNodeId, setGenerationRevealNodeId] = useState<string | null>(null);
   const taskTitle = editingExport ? t("Editing export")
-    : (usesCodex || active) && (entry?.queued?.title || entry?.task?.title)
+    : (usesCodex || active) && (entry?.queued?.title || task?.title)
       || ((isCodex || usesCodex || active) && node.title !== AGENT_CANVAS_NODE_LABELS[node.node_type] ? node.title : undefined);
   const label = taskTitle || canvasNodeDisplayName(node, t);
   const resolvedMediaDimensions = mediaDimensions
@@ -319,8 +317,8 @@ export function AgentCanvasNodeCard({
       <AgentCanvasNodeHeader node={node} status={blankText ? "draft" : status} dimensions={resolvedMediaDimensions}
         activityLabel={activityLabel} taskTitle={taskTitle} />
       <div className="agent-canvas-node__surface">
-        {tracked && entry && !asset && ["image", "video", "audio"].includes(node.node_type) ? (
-          <CodexTaskSummary entry={entry} />
+        {tracked && entry && codexStatus && !asset && ["image", "video", "audio"].includes(node.node_type) ? (
+          <CodexTaskSummary task={task} queued={entry.queued} status={codexStatus} />
         ) : (!generatingMediaType || hasPriorMediaOutput) ? (
           <NodeSurface
             node={node}
@@ -371,7 +369,7 @@ function AgentCanvasNodeRendererComponent({
 }: AgentCanvasNodeRendererProps) {
   const t = useTranslation();
   const { onRendered } = data;
-  const { usesCodex, active } = useCodexNode(id);
+  const { usesCodex, active } = useCodexNode(data.node);
   const { isCodex } = useCodexCanvas();
   const workflowId = data.node.workflow_id;
   const shellRef = useRef<HTMLDivElement>(null);

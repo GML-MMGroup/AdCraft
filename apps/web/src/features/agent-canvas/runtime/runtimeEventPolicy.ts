@@ -299,7 +299,9 @@ export function runtimeEventPolicy(
     refreshChat: CHAT_EVENTS.has(type) || GUIDED_CHAT_EVENTS.has(type) || documentEvent
       || (editing && type !== "editing_export_progress") || editingImported,
     refreshSettings: type === "agent_settings_updated",
-    ...(type === "codex_task_updated" || type === "codex_state_updated" ? { refreshCodex: true } : {}),
+    // A text edit or a skipped dependency changes the totals without a task event.
+    ...(["codex_task_updated", "codex_state_updated", "node_updated", "execution_member_skipped_dependency"]
+      .includes(type) ? { refreshCodex: true } : {}),
     refreshDocuments: documentEvent,
     refreshDocumentId: documentId,
     refreshNodeId: NODE_DETAIL_EVENTS.has(type) || terminalPublication || editingImported ? event.node_id : null,

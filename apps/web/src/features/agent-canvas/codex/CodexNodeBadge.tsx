@@ -1,5 +1,4 @@
 import type { CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../types-v2.ts";
-import { structuredText } from "../model/nodeDefaults.ts";
 import { useCodexCanvas, useCodexNode } from "./context.ts";
 import { codexErrorMessage } from "./errors.ts";
 import { nodeCopy, useNodeLanguage } from "./nodeCopy.ts";
@@ -17,41 +16,22 @@ interface BadgeProps {
 
 export function CodexNodeBadge({ node, asset, expanded = false, currentVersion }: BadgeProps) {
   const { state, nodeTitles } = useCodexCanvas();
-  const { entry, usesCodex, active } = useCodexNode(node.node_id);
+  const { entry, task, status, skipped, usesCodex, active, hasOutput, textNode, displayedText } = useCodexNode(node);
   const language = useNodeLanguage();
   const copy = nodeCopy[language];
   const queued = entry?.queued;
   const attempt = node.latest_attempt;
   const output = node.output_asset_version_id ?? asset?.version_id;
-  const textNode = node.node_type === "text" || node.node_type === "script";
-  const displayedText = textNode ? structuredText(node) : undefined;
-  const hasText = Boolean(displayedText?.trim());
-  const hasOutput = textNode ? hasText : Boolean(output || node.output_asset_id);
-  // Text that someone wrote after the last attempt no longer belongs to that attempt.
-  const rewritten = hasText && node.status === "ready" && !queued
-    && !(entry?.task && ["waiting", "claimed", "publishing"].includes(entry.task.status))
-    && [entry?.task, attempt].some(Boolean)
-    && [entry?.task, attempt].every(item => !item || Date.parse(node.updated_at) > Date.parse(item.updated_at));
-  // A dependency skip ends the run member before Codex can receive a task.
-  const skipped = !queued && !rewritten && attempt?.status === "skipped_dependency"
-    && (!entry?.task || Date.parse(attempt.updated_at) > Date.parse(entry.task.updated_at));
-  const task = queued || skipped || rewritten ? null : entry?.task;
-  const fallback = rewritten ? "succeeded"
-    : skipped || attempt?.status === "blocked" ? "blocked"
-    : attempt?.status === "cancelled" ? "cancelled"
-    : attempt?.status === "failed" || node.status === "failed" ? "failed"
-    : hasOutput ? "succeeded" : null;
-  const status = task?.status ?? (queued ? "waiting" : usesCodex ? fallback : null);
   // Text nodes have no output version ID. Only their saved version identifies
   // the author after a manual edit, a restore or a plan with no task.
-  const result = !hasText && output && output === task?.result?.version_id ? task.result : null;
+  const result = !textNode && output && output === task?.result?.version_id ? task.result : null;
   const saved = useNodeVersions(node, task?.result?.submitted_at,
     !expanded && usesCodex && hasOutput && !active && !result);
   const current = expanded ? currentVersion : saved.current;
-  const version = hasText
+  const version = active ? null : textNode
     ? current?.kind === "text" && current.text === displayedText ? current : null
     : current?.version_id === output ? current : null;
-  const cleared = textNode && (!hasText || (current?.kind === "text" && !current.text?.trim()));
+  const cleared = textNode && (!hasOutput || (current?.kind === "text" && !current.text?.trim()));
   if (!status || (status === "succeeded" && cleared)) return null;
   const redo = hasOutput && (status === "blocked" || status === "failed");
   const label = redo
@@ -65,7 +45,7 @@ export function CodexNodeBadge({ node, asset, expanded = false, currentVersion }
   const agent = ownFile ? null : execution?.agent ?? (active || (!hasOutput && status !== "succeeded") ? task?.claim?.agent : null);
   const number = result?.version_no ?? version?.version_no;
   const versionLabel = number ? `v${number}` : null;
-  const matchingAsset = !hasText && asset?.version_id === output ? asset : null;
+  const matchingAsset = !active && !textNode && asset?.version_id === output ? asset : null;
   const maker = ownFile ? copy.origin.user_upload
     : execution?.tool || execution?.model || agent?.model || version?.model_id || matchingAsset?.model_id;
   const origin = version?.origin ?? (matchingAsset ? assetOrigin(matchingAsset) : null);
@@ -91,7 +71,7 @@ export function CodexNodeBadge({ node, asset, expanded = false, currentVersion }
     redo && copy.keepResult,
     !active && !execution && origin && copy.origin[origin],
   ].filter(Boolean).join(" · ");
-  const title = [label, versionLabel ?? output, line].filter(Boolean).join(" · ");
+  const title = [label, versionLabel, line].filter(Boolean).join(" · ");
   return (
     <div className={`codex-node-badge${expanded ? " is-expanded" : ""}`}
       data-task-status={status} role="status" title={title}>

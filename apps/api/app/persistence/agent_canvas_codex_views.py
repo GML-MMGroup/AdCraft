@@ -26,7 +26,7 @@ from app.persistence.models import (
     AgentCanvasWorkflowRow as Workflow,
     ProjectRow,
 )
-from app.schemas.agent_canvas import AgentCanvasWorkflowV2
+from app.schemas.agent_canvas import AgentCanvasWorkflowV2, node_text
 from app.schemas.agent_canvas_codex import (
     CODEX_OPEN_TASK_STATUSES,
     CodexConnectionV1,
@@ -170,10 +170,38 @@ def project_state(
             .all()
         )
         queue = _queued(conn, workflow)
-        tasks = {
-            task.node_id: task
-            for task in visible_tasks(workflow, rows, queue=queue, include_brief=False)
-        }
+        latest = visible_tasks(workflow, rows, queue=queue, include_brief=False)
+    tasks = {task.node_id: task for task in latest}
+    counts = Counter()
+    for node in workflow.nodes:
+        if node.node_id in queue:
+            continue
+        task = tasks.get(node.node_id)
+        attempt = node.latest_attempt
+        status = task.status if task else None
+        if (
+            attempt
+            and attempt.status == "skipped_dependency"
+            and (not task or attempt.updated_at > task.updated_at)
+        ):
+            # An input was missing, so the last run ended before it had a task. The one before
+            # it is history.
+            tasks.pop(node.node_id, None)
+            task = None
+            status = "blocked" if overrides.get(node.node_id, executor) == "codex" else None
+        if not status:
+            continue
+        if node.node_type in ("script", "text") and status not in CODEX_OPEN_TASK_STATUSES:
+            text = (node_text(node.structured_content) or "").strip()
+            if not text and status == "succeeded":
+                continue
+            if (
+                text
+                and node.status == "ready"
+                and all(not item or node.updated_at > item.updated_at for item in (task, attempt))
+            ):
+                status = "succeeded"
+        counts[status] += 1
     nodes = tuple(
         CodexNodeStateV1(
             node_id=n.node_id,
@@ -195,8 +223,8 @@ def project_state(
         connection=CodexConnectionV1(
             connected=bool(session and session.connected), session=session
         ),
-        counts=Counter(n.task.status for n in nodes if n.task),
+        counts=counts,
         updated_at=max(
-            [datetime.fromisoformat(project.updated_at), *(t.updated_at for t in tasks.values())]
+            [datetime.fromisoformat(project.updated_at), *(task.updated_at for task in latest)]
         ),
     )

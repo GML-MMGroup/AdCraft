@@ -6,7 +6,7 @@ import { ExecutionDialog } from "../settings/ExecutionDialog.tsx";
 import { setNodeExecutor } from "./api.ts";
 import { useCodexCanvas } from "./context.ts";
 import { codexErrorMessage } from "./errors.ts";
-import { useNodeLanguage } from "./nodeCopy.ts";
+import { nodeCopy, useNodeLanguage } from "./nodeCopy.ts";
 import type { CodexProjectStateV1 } from "./wire.ts";
 import "./codex-status.css";
 
@@ -157,6 +157,7 @@ function ProviderNodes({ state, ids }: { state: CodexProjectStateV1; ids: string
 
 export function CodexStatusStrip() {
   const { state, isCodex, executorStatus } = useCodexCanvas();
+  const { status } = nodeCopy[useNodeLanguage()];
   const t = useTranslation();
   const [open, setOpen] = useState(false);
   if (!isCodex) return null;
@@ -174,7 +175,7 @@ export function CodexStatusStrip() {
     ...state.nodes.filter(node => node.executor_source === "node" && node.executor === "provider")
       .map(node => node.node_id),
   ])];
-  const unclaimed = counts.waiting ?? state.nodes.filter(node => node.task?.status === "waiting").length;
+  const unclaimed = counts.waiting ?? state.nodes.filter(node => !node.queued && node.task?.status === "waiting").length;
   const waiting = !connection.connected || unclaimed > 0;
   return (
     <section className="codex-status-strip" aria-label={t("Codex status")}>
@@ -185,6 +186,8 @@ export function CodexStatusStrip() {
           <span>{t("Running {count}", { count: (counts.claimed ?? 0) + (counts.publishing ?? 0) })}</span>
           <span data-blocked={Boolean(counts.blocked)}>{t("Blocked {count}", { count: counts.blocked ?? 0 })}</span>
           <span>{t("Done {count}", { count: counts.succeeded ?? 0 })}</span>
+          {!!counts.cancelled && <span>{status.cancelled} {counts.cancelled}</span>}
+          {!!counts.superseded && <span>{status.superseded} {counts.superseded}</span>}
           {!!counts.failed && <span className="is-failed">{t("Failed {count}", { count: counts.failed })}</span>}
         </div>
       </div>

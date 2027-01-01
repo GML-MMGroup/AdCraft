@@ -139,12 +139,30 @@ describe("Codex task badges", () => {
     expect(value).not.toContain("Failed");
   });
 
+  it.each(["cancelled", "failed"] as const)("replaces an old %s and its reason on the whole skipped card", status => {
+    const entry = { ...failed, task: { ...failed.task!, status } };
+    const node = nodeFor(entry);
+    node.metadata = {};
+    node.status = "draft";
+    node.latest_attempt = {
+      execution_id: "next", member_id: "next", run_intent_snapshot_id: null,
+      status: "skipped_dependency", created_at: "2027-01-01T00:00:00Z", updated_at: "2027-01-01T00:00:01Z",
+      error: { code: "skipped_dependency", message: "Input missing", retryable: false },
+    };
+    const { container } = render(<CodexCanvasContext.Provider value={contextFor(entry)}>
+      <AgentCanvasNodeCard node={node} />
+    </CodexCanvasContext.Provider>);
+    expect(container.querySelector(".codex-task-summary")?.textContent).toBe("Blocked");
+    expect(screen.getByRole("status").textContent).toContain("An input was missing");
+    expect(container.textContent).not.toMatch(/Cancelled|Failed|Input missing|skipped_dependency/);
+  });
+
   it("distinguishes a blocked redo from failure and explains which version is shown", () => {
     const element = badge(blocked, "clip-older", "zh-CN");
     for (const detail of ["重做受阻", "第 3 镜", "当前会话没有视频生成工具。", "仍显示上一个版本。"]) {
       expect(element.textContent).toContain(detail);
     }
-    expect(element.title).toContain("clip-older");
+    expect(element.title).not.toContain("clip-older");
     expect(element.textContent).not.toContain("clip-older");
   });
 
@@ -190,7 +208,7 @@ describe("Codex task badges", () => {
 
   it("does not credit the latest task's agent for an older restored result", () => {
     const element = badge(completed, "restored-version");
-    expect(element.title).toContain("restored-version");
+    expect(element.title).not.toContain("restored-version");
     expect(element.textContent).not.toContain("image_gen.imagegen");
   });
 
@@ -347,6 +365,26 @@ describe("Codex node details", () => {
   beforeEach(() => {
     vi.mocked(getCodexTask).mockResolvedValue(full);
     vi.mocked(getNodeVersions).mockResolvedValue(history);
+  });
+
+  it("credits a redo to the current worker and keeps the previous tool in version history", async () => {
+    const previous = history.versions[0];
+    const task = { ...claimed.task!, claim: { ...claimed.task!.claim!,
+      agent: { ...claimed.task!.claim!.agent, label: "Current worker", model: "Current model" } } };
+    const entry = { ...claimed, task };
+    const node = nodeFor(entry, previous.version_id);
+    const workflow = { nodes: [node], assets: [], bindings: [] } as unknown as AgentCanvasWorkflowV2;
+    render(<CodexCanvasContext.Provider value={contextFor(entry)}>
+      <CodexNodeDetails node={node} workflow={workflow} />
+    </CodexCanvasContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: "Execution and versions" }));
+    await screen.findByText("Current version");
+    const badge = within(screen.getByRole("dialog")).getByRole("status");
+    expect(badge.textContent).toContain("Current worker");
+    expect(badge.textContent).toContain("Current model");
+    expect(badge.textContent).not.toContain(previous.execution!.tool);
+    expect(screen.getByRole("dialog").querySelector(".codex-node-history")?.textContent).toContain(previous.execution!.tool);
+    expect(screen.getByRole("dialog").querySelector("[title*='version_']")).toBeNull();
   });
 
   it("never shows an unknown executor as inherited in the details", async () => {

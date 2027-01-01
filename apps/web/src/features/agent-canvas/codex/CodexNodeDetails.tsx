@@ -48,8 +48,7 @@ function NodeDialog({ node, workflow, onRun, onUpload, disabled, onClose }: Deta
   const language = useNodeLanguage();
   const copy = nodeCopy[language];
   const { isCodex, onExecutorChanged, refresh, reloadWorkflow, settingsPending, executorStatus } = useCodexCanvas();
-  const { entry, usesCodex, active } = useCodexNode(node.node_id);
-  const task = entry?.queued ? null : entry?.task;
+  const { entry, task, usesCodex, active } = useCodexNode(node);
   const choice = !entry || executorStatus !== "ready" ? null
     : entry.executor_source === "node" ? entry.executor : "inherit";
   const [confirm, setConfirm] = useState<NodeExecutorChoiceV1 | null>(null);

@@ -78,7 +78,7 @@ export function useNodeWorkbenchDraft({
   | "onSaveImageToLibrary"
   | "onWorkflowRefresh"
 >) {
-  const { usesCodex, active, entry } = useCodexNode(node.node_id);
+  const { usesCodex, active, entry } = useCodexNode(node);
   const { isCodex, executorStatus, settingsPending } = useCodexCanvas();
   const t = useTranslation();
   const [question, setQuestion] = useState<PaidRunQuestion | null>(null);

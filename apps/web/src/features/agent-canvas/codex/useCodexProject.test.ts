@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
-import type { AgentCanvasWorkflowV2, CanvasRuntimeEventV2 } from "../../../types-v2.ts";
+import type { AgentCanvasWorkflowV2, CanvasNodeV2, CanvasRuntimeEventV2 } from "../../../types-v2.ts";
 import { useCodexProject } from "./useCodexProject.ts";
 import { normalizeCodexProjectBriefV1, normalizeCodexProjectStateV1 } from "./wire.ts";
 import project from "./fixtures/project-state.json";
@@ -127,6 +127,52 @@ describe("Codex project read model", () => {
     renderHook(() => useCodexProject(workflow, "provider", null));
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
     expect(choices).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks nothing more when an ordinary provider project starts its first run", async () => {
+    const read = vi.spyOn(agentCanvasApi, "getCodexProject").mockResolvedValue(state);
+    const choices = vi.spyOn(agentCanvasApi, "getCodexBrief").mockResolvedValue({ ...brief, generation_executor: "provider",
+      nodes: brief.nodes.map(node => ({ ...node, executor: "provider" })) });
+    const { rerender } = renderHook(({ current }) => useCodexProject(current, "provider", null), { initialProps: { current: workflow } });
+    await act(async () => {});
+    const nodes = workflow.nodes.map(node => ({ ...node, latest_attempt: { status: "running" } }) as CanvasNodeV2);
+    rerender({ current: { ...workflow, nodes } });
+    await act(async () => {});
+    expect(choices).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("still learns which nodes use Codex when an ordinary edit arrives first", async () => {
+    const pending = Promise.withResolvers<typeof brief>();
+    const choices = vi.spyOn(agentCanvasApi, "getCodexBrief").mockReturnValue(pending.promise);
+    const { result, rerender } = renderHook(({ event }) => useCodexProject(workflow, "provider", event), {
+      initialProps: { event: null as CanvasRuntimeEventV2 | null },
+    });
+    rerender({ event: { event_type: "node_updated", workflow_id: workflow.workflow_id, payload: {} } as CanvasRuntimeEventV2 });
+    expect(choices).toHaveBeenCalledOnce();
+    vi.spyOn(agentCanvasApi, "getCodexProject").mockReturnValue(Promise.withResolvers<typeof state>().promise);
+    const node = brief.nodes[0].node_id;
+    await act(async () => pending.resolve({ ...brief, generation_executor: "provider",
+      nodes: brief.nodes.map(n => ({ ...n, executor: n.node_id === node ? "codex" : "provider" })) }));
+    expect(result.current.usesCodex(node)).toBe(true);
+  });
+
+  it.each([true, false])("reads once on provider reopen and only follows actual Codex work (active %s)", async active => {
+    vi.useFakeTimers();
+    const node = { ...workflow.nodes[2], status: "working", output_asset_id: "previous",
+      latest_attempt: { status: "running" } } as CanvasNodeV2;
+    const entry = { ...state.nodes[2], executor: "provider" as const, task: active ? state.nodes[2].task : null };
+    const reopened = { ...state, generation_executor: "provider" as const, nodes: [entry] };
+    const read = vi.spyOn(agentCanvasApi, "getCodexProject").mockResolvedValue(reopened);
+    const choices = vi.spyOn(agentCanvasApi, "getCodexBrief").mockResolvedValue(normalizeCodexProjectBriefV1({
+      ...brief, generation_executor: "provider", nodes: brief.nodes.map(n => ({ ...n, executor: "provider" })),
+    }));
+    const view = renderHook(() => useCodexProject({ ...workflow, nodes: [node] }, "provider", null));
+    await act(async () => {});
+    expect(read.mock.calls.length + choices.mock.calls.length).toBe(1);
+    expect(view.result.current.state?.nodes[0]?.task?.status).toBe(active ? "claimed" : undefined);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(read.mock.calls.length + choices.mock.calls.length).toBe(active ? 4 : 1);
   });
 
   it("uses the confirmed executor immediately and ignores stale responses after navigation", async () => {

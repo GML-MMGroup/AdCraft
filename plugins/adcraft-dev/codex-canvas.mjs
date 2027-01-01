@@ -63,8 +63,11 @@ export class Canvas {
     const session = [...this.sessions.values()].findLast(s => s.connected) ?? null;
     const counts = {};
     const nodes = this.brief.nodes.map(({ node_id, executor }) => {
-      const task = this.latest(node_id);
-      if (task) counts[task.status] = (counts[task.status] ?? 0) + 1;
+      // A run that lost its input had no task. An older one is history.
+      const skipped = this.skipped.has(node_id);
+      const task = skipped ? null : this.latest(node_id);
+      const status = skipped ? "blocked" : task?.status;
+      if (status) counts[status] = (counts[status] ?? 0) + 1;
       return {
         node_id, executor, executor_source: this.choices.has(node_id) ? "node" : "project",
         task: task ? { ...task, brief: null } : null, queued: this.queued.find(q => q.node_id === node_id) ?? null,

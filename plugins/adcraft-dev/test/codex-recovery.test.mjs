@@ -145,6 +145,21 @@ for (const language of ["zh", "en"]) {
   });
 }
 
+test("a repeated run that lost its input replaces the older cancellation", async t => {
+  const { ok, task, finish, fail } = await setup(t, [{ ...clip(1), inputs: [] }]);
+  await ok("run", { all_drafts: true });
+  await ok("cancel", { task_id: task("clip_1").task_id });
+  // The user wants it after all, now with a keyframe. The keyframe fails first.
+  await ok("plan", { items: [keyframe(1), clip(1)] });
+  await ok("run", { node_ids: ["node_key_1", "node_clip_1"] });
+  await fail("key_1");
+  const retry = { node_ids: ["node_key_1"], retry_failed: true };
+  assert.deepEqual(steps(await ok("tasks")), [["adcraft_run", retry]]);
+  await ok("run", retry);
+  await finish("key_1");
+  assert.deepEqual(steps(await ok("tasks")), [["adcraft_run", { node_ids: ["node_clip_1"] }]]);
+});
+
 test("a failure that cannot be retried is left to the user", async t => {
   const { ok, fail } = await setup(t, [keyframe(1), clip(1)]);
   await ok("run", { all_drafts: true });

@@ -24,10 +24,10 @@ function event(eventType: string, overrides: Partial<CanvasRuntimeEventV2> = {})
 }
 
 describe("runtimeEventPolicy", () => {
-  it.each(["codex_task_updated", "codex_state_updated"] as const)("routes %s to the Codex projection", type => {
+  it.each(["codex_task_updated", "codex_state_updated", "node_updated"] as const)("routes %s to the Codex projection", type => {
     expect(AGENT_CANVAS_SSE_EVENT_TYPES).toContain(type);
     expect(runtimeEventPolicy(event(type))).toMatchObject({
-      refreshCodex: true, refreshChat: false, refreshWorkflow: type === "codex_state_updated",
+      refreshCodex: true, refreshChat: false, refreshWorkflow: type !== "codex_task_updated",
     });
   });
 
@@ -333,6 +333,7 @@ describe("runtimeEventPolicy", () => {
     }
     // The node's last attempt changed, so the canvas must read that node again.
     expect(runtimeEventPolicy(event("execution_member_skipped_dependency", { node_id: "node-1" }))).toMatchObject({
+      refreshCodex: true,
       refreshRuntime: true,
       refreshChat: true,
       refreshWorkflow: false,

@@ -6,6 +6,7 @@ export const AGENT_CANVAS_SSE_EVENT_TYPES = [
   "node_created",
   "node_updated",
   "node_deleted",
+  "node_restored",
   "binding_created",
   "binding_updated",
   "binding_deleted",
