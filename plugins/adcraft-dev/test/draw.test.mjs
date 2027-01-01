@@ -294,6 +294,26 @@ test("a provider retry needs a new decision after each failed or cancelled gener
   assert.equal(new Set(posts.map(p => p.idempotencyKey)).size, 3);
 });
 
+test("an approval does not pay again for a node that the user has run on the canvas since", async () => {
+  for (const [tool, before, input] of [[run, {}, { node_ids: ["node_1"] }],
+    [redraw, ready, { node_id: "node_1", mode: "replace", instruction: "Night" }]]) {
+    const node = draft(1, "video", { ...before });
+    const { ctx, posts } = setup([node]);
+    const args = userConsent(await tool(ctx, { ...instant, ...input }));
+    const attempt = { execution_id: "manual", member_id: "m1", updated_at: "2026-12-31T10:00:00Z" };
+    Object.assign(node, { status: "working", latest_attempt: { ...attempt, status: "running" } });
+    await assert.rejects(tool(ctx, args), { code: "node_already_working" });
+    Object.assign(node, ready, { output_asset_version_id: "v9", latest_attempt: { ...attempt, status: "succeeded" } });
+    const { summary, data } = await tool(ctx, args);
+    if (tool === run) assert.match(summary, /^Nothing was generated because the requested results are ready/);
+    else {
+      assert.equal(data.state, "needs_confirmation");
+      assert.match(summary, /^The plan changed since the user agreed/);
+    }
+    assert.deepEqual(posts, []);
+  }
+});
+
 test("reordering the same approved selection replays the identical request and key", async () => {
   const { ctx, posts, workflow } = setup([draft(1, "video"), draft(2)]);
   const args = userConsent(await run(ctx, { node_ids: ["node_2", "node_1"], wait_seconds: 0 }));
