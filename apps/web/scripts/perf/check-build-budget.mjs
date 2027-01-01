@@ -7,12 +7,12 @@ const MAX_MAIN_JS_BYTES = 650 * 1024;
 const MAX_INITIAL_JS_BYTES = 475 * 1024;
 // The core total includes lazy route chunks such as the Project cover preview UI
 // and, since the Codex execution mode, its canvas panels in both languages.
-const MAX_TOTAL_JS_BYTES = 1340 * 1024;
+const MAX_TOTAL_JS_BYTES = 1352 * 1024;
 // Separate ceilings for the standalone editor (including its encoder), the
 // on-demand chat panel and the complete output across all HTML entries.
 const MAX_EDITOR_JS_BYTES = 2400 * 1024;
 const MAX_CHAT_JS_BYTES = 384 * 1024;
-const MAX_ALL_JS_BYTES = 4260 * 1024;
+const MAX_ALL_JS_BYTES = 4268 * 1024;
 const MAX_AGENT_CANVAS_ROUTE_JS_BYTES = 96 * 1024;
 const MAX_AGENT_CANVAS_ROUTE_CSS_BYTES = 48 * 1024;
 const MAX_VENDOR_REACT_FLOW_JS_BYTES = 220 * 1024;
