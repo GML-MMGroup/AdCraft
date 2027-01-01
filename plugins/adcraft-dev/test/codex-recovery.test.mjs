@@ -148,8 +148,8 @@ for (const language of ["zh", "en"]) {
 
       const asked = await ok("takeover", { ...report, node_id: "node_key_1" });
       assert.equal(asked.state, "needs_input");
-      assert.equal(asked.pending.question, language === "zh" ? "第 1 镜重做已取消，仍显示第 1 版。要重新开始吗？"
-        : "The redo for Shot 1 was cancelled. Version 1 is still visible. Should I start it again?");
+      assert.equal(asked.pending.question, language === "zh" ? "第 1 镜重做已取消，仍使用第 1 版。要重新开始吗？"
+        : "The redo for Shot 1 was cancelled. Version 1 is still in use. Should I start it again?");
       assert.ok(asked.summary.endsWith(asked.pending.question), asked.summary);
       const again = ["adcraft_run", { node_ids: ["node_key_1"], retry_failed: true }];
       assert.deepEqual(steps(asked), [again]);

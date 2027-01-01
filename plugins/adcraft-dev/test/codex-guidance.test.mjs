@@ -446,6 +446,13 @@ test("the sound guide reopens the completed music node before handing in a mix",
   }
 });
 
+// After a cancelled redo, a real conversation drew five shots from the upload instead of the accepted picture.
+test("the guide keeps the accepted product picture in every shot, also after a stopped redo", async () => {
+  const guide = await readFile(new URL("../../adcraft/skills/adcraft/references/codex.md", import.meta.url), "utf8");
+  assert.match(guide.split("## 3.")[0], /keyframes to the accepted product picture, not to the uploads/);
+  assert.match(guide.split("## 5.")[1], /version before a stopped redo stays in use, also as an input/);
+});
+
 test("script submission explains the complete text and optional shot fields within the tool budget", async () => {
   const guide = await readFile(new URL("../../adcraft/skills/adcraft/references/codex.md", import.meta.url), "utf8");
   for (const description of [findTool("adcraft_submit").description, guide.split("## 4. Review and submit")[1]]) {

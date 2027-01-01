@@ -63,6 +63,7 @@ by number and length.
 
 Use real node IDs or pin both `asset_id` and `version_id`. Connect every
 product picture to the user's uploads, or it shows an invented product.
+Connect keyframes to the accepted product picture, not to the uploads.
 Name the author of completed `text` in `writer`. To
 delegate a script, give a `prompt`, run the node, then plan shots from the
 result. Link the clips and planned sound to one `film`. Planning runs nothing,
@@ -176,6 +177,7 @@ Stop on stale claims or changed inputs.
   for a clip. Leave other shots alone. Cancel one task by `task_id` with
   `adcraft_cancel`. Start cancelled work again only if the user agrees,
   a cancelled redo with `retry_failed: true`.
+  The version before a stopped redo stays in use, also as an input.
   Use `adcraft_versions` to list or show earlier results.
   Restore only on request with the observed `expected_current_version_id`.
 - Ask before extra payment, executor changes or replacing accepted work.

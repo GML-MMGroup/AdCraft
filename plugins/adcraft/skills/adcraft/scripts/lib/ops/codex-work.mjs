@@ -34,8 +34,8 @@ export async function describeAttempts(work, items, report, brief) {
     const title = taskTitle(node, zh);
     const outcome = zh ? { blocked: "受阻", failed: "失败", cancelled: "已取消" }[item.status]
       : { blocked: "was blocked", failed: "failed", cancelled: "was cancelled" }[item.status];
-    retained.set(item, zh ? `${title}重做${outcome}，仍显示${version ? "第 " + version + " 版" : "原版本"}。`
-      : `The redo for ${title} ${outcome}. ${version ? "Version " + version : "The previous version"} is still visible.`);
+    retained.set(item, zh ? `${title}重做${outcome}，仍使用${version ? "第 " + version + " 版" : "原版本"}。`
+      : `The redo for ${title} ${outcome}. ${version ? "Version " + version : "The previous version"} is still in use.`);
   }
   const reasons = new Set(ended.filter(item => item.error?.code === "codex_text_too_long").map(item => stopReason(item.error, brief.nodes, zh)));
   return { zh, retained: [...retained.values()], ordinary: items.filter(item => !retained.has(item)), reasons };

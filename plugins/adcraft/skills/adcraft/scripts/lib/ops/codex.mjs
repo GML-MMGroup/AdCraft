@@ -209,7 +209,7 @@ export async function takeover(ctx, input) {
     action.next = nextProjectStep(project, brief, newest, abilities, runs);
     if (!action.next.length) action.next = checkFilm(project, zh);
   } else if (!action.next.length && newest.some(({ status }) => status === "cancelled")) {
-    // The summary of a redo already names the version that is still visible.
+    // The summary of a redo already names the version that is still in use.
     summary = node.has_result ? summary + (zh ? "要重新开始吗？" : " Should I start it again?") : restartQuestion([node], zh);
     Object.assign(action, { state: "needs_input", pending: { question: summary } });
     action.next = next(project, "adcraft_run", zh ? "仅在用户同意后重新开始。" : "Only after the user agrees to start it again.",

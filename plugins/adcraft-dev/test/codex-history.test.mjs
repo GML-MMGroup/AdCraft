@@ -99,13 +99,13 @@ for (const [view, args] of Object.entries(views)) {
     for (const [status, label] of [["cancelled", "已取消"], ["blocked", "受阻"], ["failed", "失败"]]) {
       attempt(status, status === "cancelled" ? undefined : "工具不可用");
       const result = await call(view, args);
-      assert.ok(result.summary.includes(`第 3 镜重做${label}，仍显示第 1 版。`), result.summary);
+      assert.ok(result.summary.includes(`第 3 镜重做${label}，仍使用第 1 版。`), result.summary);
       if (view !== "takeover") assert.equal(result.nodes[0].status, status);
     }
     const v1 = mock.versions.get(node_id)[0];
     mock.store(node_id, { ...v1, restored_from_version_id: v1.version_id }, media.video);
     attempt("cancelled");
-    assert.match((await call(view, args)).summary, /重做已取消，仍显示第 2 版/);
+    assert.match((await call(view, args)).summary, /重做已取消，仍使用第 2 版/);
   });
 }
 
@@ -115,7 +115,7 @@ for (const [view, args] of Object.entries(views)) {
     attempt("succeeded");
     mock.early.set(node_id, { execution_id: "exec_9", status: "cancelled", error: null });
     const result = success(view, await call(view, args));
-    assert.match(result.summary, /(^|。)第 3 镜重做已取消，仍显示第 1 版。/);
+    assert.match(result.summary, /(^|。)第 3 镜重做已取消，仍使用第 1 版。/);
     if (view !== "takeover") assert.equal(result.nodes[0].status, "cancelled");
     assert.ok(!result.next?.some(step => ["adcraft_save", "adcraft_run"].includes(step.tool)));
   });
