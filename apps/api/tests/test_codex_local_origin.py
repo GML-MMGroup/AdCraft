@@ -132,6 +132,7 @@ def test_private_paths_and_dot_tricks_are_not_public_media(site):
         "assets/originals/metadata.json",
         "assets/originals/.hidden.png",
         "assets/originals/test.html",
+        "assets/originals/demo/review.html",
         "assets/objects/sha256/.temp.png",
         "other/private.mp4",
         "runs/wf/artifact.mp4",
@@ -160,6 +161,42 @@ def test_private_paths_and_dot_tricks_are_not_public_media(site):
         "assets/originals/demo./test.png",
     ):
         assert client.get("/media/" + path).status_code == 404, path
+
+
+def test_uploads_keep_working_under_any_name(site):
+    """The older API stores an upload under the name that it had on the person's computer."""
+    client, root = site
+    jpeg, aiff = b"\xff\xd8\xff\xe0sample", b"FORM\0\0\0\x10AIFFsample"
+    for name, content in (
+        ("photo.jfif", jpeg),
+        ("photo.jpe", jpeg),
+        ("photo", jpeg),
+        ("photo.jpg_large", jpeg),
+        ("sound.aiff", aiff),
+        ("clip.3gp", b"\0\0\0\x18ftyp3gp4sample"),
+    ):
+        _publish(root, f"assets/images/asset_1/{name}").write_bytes(content)
+        assert client.get(f"/media/assets/images/asset_1/{name}").content == content, name
+    for name, content in (
+        ("metadata", b'{"local_path": "private"}'),
+        ("page", b"<html><script>private()</script>"),
+        ("adcraft.db", b"SQLite format 3\0private"),
+    ):
+        _publish(root, f"assets/images/asset_1/{name}").write_bytes(content)
+        assert client.get(f"/media/assets/images/asset_1/{name}").status_code == 404, name
+
+
+def test_a_vector_logo_is_shown_without_running_its_scripts(site):
+    client, root = site
+    logo = b'<svg xmlns="http://www.w3.org/2000/svg"><script>fetch("/api")</script></svg>'
+    _publish(root, "assets/originals/demo/logo.svg").write_bytes(logo)
+    response = client.get("/media/assets/originals/demo/logo.svg")
+    assert response.content == logo
+    policy = response.headers["content-security-policy"]
+    assert "sandbox" in policy and "default-src 'none'" in policy
+    _publish(root, "assets/originals/demo/photo.png")
+    photo = client.get("/media/assets/originals/demo/photo.png")
+    assert "content-security-policy" not in photo.headers
 
 
 def test_media_does_not_follow_links(site, tmp_path):
