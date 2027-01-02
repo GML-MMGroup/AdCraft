@@ -14,15 +14,20 @@ import json
 from hashlib import sha256
 from typing import Any
 
-from sqlalchemy import and_, exists, insert, or_, select, update
+from sqlalchemy import and_, exists, func, insert, or_, select, update
 from sqlalchemy.engine import Connection, RowMapping
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 
+from app.persistence.agent_canvas_continuation_repository import (
+    AgentCanvasContinuationOutboxRepository,
+)
 from app.persistence.agent_canvas_executor_repository import (
     RUN_BILLING_REQUIRED,
     executor_in_transaction,
     has_open_codex_task,
+    live_node,
 )
 from app.persistence.agent_canvas_node_revision_write import node_revision_values
 from app.persistence.agent_canvas_outside_call_repository import provider_workflow
@@ -44,6 +49,7 @@ from app.schemas.agent_canvas import CanvasNodeV2
 from app.schemas.agent_canvas_errors import ActionableFailureV1, CanvasNodeErrorV2
 from app.schemas.agent_canvas_prompt_preparation import (
     INTERRUPTED_PREPARATION_CODES,
+    RECOVERABLE_PREPARATION_CODES,
     NodePromptPreparationV1,
     interrupted_prompt_error,
 )
@@ -60,6 +66,28 @@ from app.services.agent_canvas_node_change_authority import creative_node_input_
 APPLICABLE_NODE_TYPES = frozenset({"text", "script", "image", "video", "audio"})
 NON_TERMINAL_STATUSES = ("waiting_user", "queued", "leased")
 EXCLUSIVE_ROLE_VARIANTS = frozenset({"storyboard_grid", "video_segment"})
+
+
+def prompt_needs_repair() -> ColumnElement[bool]:
+    """Its node is deleted, or the Main of its scene is missing. A worker takes it afterwards."""
+
+    outbox, node = AgentCanvasPromptPreparationOutboxRow, AgentCanvasNodeRow
+    # While the Main is deleted, only the frozen inputs still name it.
+    source = func.json_each(outbox.source_snapshot_json, "$.bindings").table_valued("value").c.value
+    return or_(
+        exists().where(
+            node.workflow_id == outbox.workflow_id, node.node_id == outbox.node_id, ~live_node()
+        ),
+        exists().where(
+            func.json_extract(source, "$.metadata.reference_purpose") == "scene_main_identity",
+            node.workflow_id == outbox.workflow_id,
+            node.node_id == func.json_extract(source, "$.source_node_id"),
+            or_(
+                ~live_node(),
+                func.json_extract(node.prompt_preparation_json, "$.status") == "failed",
+            ),
+        ),
+    )
 
 
 class AgentCanvasPromptPreparationDispatchRepository:
@@ -800,7 +828,11 @@ class AgentCanvasPromptPreparationDispatchRepository:
                     project_provider = provider_workflow(outbox.workflow_id)
                     pending = (
                         select(outbox)
-                        .where(due, provider_workflow(outbox.workflow_id, outbox.node_id))
+                        .where(
+                            due,
+                            ~prompt_needs_repair(),
+                            provider_workflow(outbox.workflow_id, outbox.node_id),
+                        )
                         .order_by(outbox.available_at, outbox.created_at, outbox.dispatch_id)
                     )
                     runnable = and_(project_provider, outbox.attempt_count < outbox.max_attempts)
@@ -1439,10 +1471,6 @@ class AgentCanvasPromptPreparationDispatchRepository:
                     )
                 if interrupted_only:
                     _require_interrupted_retry(connection, row)
-                    if not self._project_dispatch_state_in_transaction(
-                        connection, row, now=timestamp
-                    ):
-                        raise _stale_dispatch()
                 if row["status"] == "queued":
                     return _dispatch_from_row(row)
                 if row["status"] != "failed":
@@ -1450,16 +1478,21 @@ class AgentCanvasPromptPreparationDispatchRepository:
                         "prompt_preparation_dispatch_state_conflict",
                         "Only a failed prompt-preparation dispatch can be recovered.",
                     )
-                if not interrupted_only and str(row["last_error_code"] or "") not in {
-                    "agent_runtime_unavailable",
-                    "agent_provider_transport_failed",
-                    "agent_provider_timeout",
-                    "prompt_preparation_failed",
-                }:
+                if (
+                    not interrupted_only
+                    and row["last_error_code"] not in RECOVERABLE_PREPARATION_CODES
+                ):
                     raise _error(
                         "prompt_preparation_dispatch_not_recoverable",
                         "This prompt-preparation failure requires a new authoring operation.",
                     )
+                if not self._project_dispatch_state_in_transaction(connection, row, now=timestamp):
+                    raise _stale_dispatch()
+                AgentCanvasContinuationOutboxRepository(
+                    self._database, self._events
+                ).recover_prompt_owner(
+                    connection, row["workflow_id"], row["node_id"], row["operation_id"], timestamp
+                )
                 values = {
                     "status": "queued",
                     "attempt_count": row["attempt_count"] if interrupted_only else 0,
@@ -2132,7 +2165,7 @@ class AgentCanvasPromptPreparationDispatchRepository:
             if (
                 preparation.status != "failed"
                 or not preparation.error
-                or preparation.error.code not in INTERRUPTED_PREPARATION_CODES
+                or preparation.error.code != dispatch_row["last_error_code"]
             ):
                 return False
             successor = preparation.model_copy(

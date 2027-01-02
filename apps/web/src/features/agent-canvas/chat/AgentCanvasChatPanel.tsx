@@ -29,6 +29,7 @@ import {
 } from "../../../icons.tsx";
 import type {
   AgentCanvasWorkflowV2,
+  CanvasNodeV2,
   AgentCanvasChatTurnV2,
   AgentActionReceiptV2,
   CanvasRuntimeEventV2,
@@ -444,7 +445,25 @@ export function AgentCanvasChatPanel({
     standaloneGuidedInteraction, waitingForInteraction, chat.state.activeContinuation, brandMode, brandStage]);
   const showWorking = waitingForInteraction || (chat.state.agentWorking
     && (!interactionReady || currentInteractionSubmitted || conceptInteractionPending || chat.state.submissionPending));
+  const waitingForPromptRepair = useMemo(() => {
+    if (chat.state.activeContinuation?.last_error_code !== "prompt_preparation_pending"
+      || chat.state.submissionPending) return false;
+    const failure = chat.state.items.findLast(item => item.item_type === "message"
+      && item.metadata?.type === "prompt_preparation" && item.metadata.status === "failed");
+    if (failure?.item_type !== "message" || !failure.metadata?.operation_id) return false;
+    return workflow.nodes.some(node => node.node_id === failure.metadata?.node_id
+      && node.prompt_preparation?.status === "failed"
+      && node.prompt_preparation.operation_id === failure.metadata?.operation_id);
+  }, [chat.state.activeContinuation, chat.state.items, chat.state.submissionPending, workflow.nodes]);
   const session = chat.state.guidanceSession;
+  const lastRun = useMemo(() => workflow.nodes.reduce<CanvasNodeV2 | null>((latest, node) => {
+    if (!node.latest_attempt || node.node_type === "editing") return latest;
+    return !latest?.latest_attempt || node.latest_attempt.created_at > latest.latest_attempt.created_at
+      ? node : latest;
+  }, null), [workflow.nodes]);
+  const interruptedRun = session?.status === "active" && session.workflow_id === workflow.workflow_id
+    && (lastRun?.latest_attempt?.status === "failed" || lastRun?.latest_attempt?.status === "cancelled")
+    ? lastRun : null;
   const finalAssetId = session?.workflow_id === workflow.workflow_id && session.completion?.delivery === "ready"
     ? session.completion.final_asset_id : null;
   const finalAsset = finalAssetId ? workflow.assets.find(asset => asset.asset_id === finalAssetId) : null;
@@ -1456,7 +1475,16 @@ export function AgentCanvasChatPanel({
                 <a href={finalVideoUrl} target="_blank" rel="noreferrer">{t("View final video")}</a>
               </div>
             )}
-            {showWorking && <AgentWorkingRow messageKey={workingMessage} />}
+            {showWorking && !waitingForPromptRepair && <AgentWorkingRow messageKey={workingMessage} />}
+            {interruptedRun && (
+              <div className="agent-chat__command-actions">
+                <button type="button" onClick={() => onFocusNode(interruptedRun.node_id)}>
+                  {interruptedRun.title} · {interruptedRun.latest_attempt?.status === "cancelled"
+                    ? t("Run cancelled. Open the node to run again.")
+                    : t("Run failed. Open the node to review and run again.")}
+                </button>
+              </div>
+            )}
             {!showWorking && chat.actions.continueProduction && (
               <div className="agent-chat__command-actions">
                 <button type="button" className="is-confirm" onClick={chat.actions.continueProduction}>{t("Continue production")}</button>

@@ -20,6 +20,7 @@ from app.schemas.agent_canvas_requirements import CharacterAuthoringPhaseV1
 
 __all__ = (
     "INTERRUPTED_PREPARATION_CODES",
+    "RECOVERABLE_PREPARATION_CODES",
     "interrupted_prompt_error",
     "NodePromptPreparationV1",
     "PromptAssertionEvidenceV1",
@@ -31,6 +32,21 @@ __all__ = (
 
 INTERRUPTED_PREPARATION_CODES = frozenset(
     {"codex_executor_active", "provider_billing_confirmation_required"}
+)
+
+# An explicit retry can repeat a model request even when automatic retries are exhausted.
+RECOVERABLE_PREPARATION_CODES = frozenset(
+    {
+        "agent_runtime_unavailable",
+        "agent_provider_transport_failed",
+        "agent_provider_timeout",
+        "agent_protocol_mismatch",
+        "agent_run_cancelled",
+        "agent_run_interrupted",
+        "agent_deadline_exceeded",
+        "prompt_preparation_failed",
+        "prompt_preparation_retry_exhausted",
+    }
 )
 
 

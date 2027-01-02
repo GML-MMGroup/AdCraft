@@ -114,6 +114,7 @@ export function localizePromptPreparation(
   if (view.status === "failed") {
     const text = promptInterruptionMessage(view.nodeTitle, view.errorCode, t);
     if (text) return { ...message, text };
+    if (metadataString(message, "recovery")) return message;
   }
   const detail = view.status === "failed" && view.errorCode ? ` (${view.errorCode})` : "";
   return { ...message, text: `${view.nodeTitle} · ${t(label)}${detail}` };

@@ -210,6 +210,18 @@ describe("timeline presentation reconciliation", () => {
     expect(item.text).not.toMatch(/Reply|回复|codex_executor_active|provider_billing_confirmation_required/);
   });
 
+  it.each([["en", /edit.*run/i], ["zh-CN", /修改.*运行/]] as const)(
+    "keeps prompt revision instructions in %s",
+    (locale, expected) => {
+      const item = localizeTimelinePresentationItem({
+        ...mediaReviewPresentation(locale, []),
+        message_key: "prompt_preparation.failed",
+        message_args: { node_title: "Product", error_code: "role_brief_contract_invalid", recovery: "revise" },
+      });
+      expect(item).toMatchObject({ text: expect.stringMatching(expected) });
+    },
+  );
+
   it("tells the user to reply continue after a prompt preparation failure", () => {
     const failure = (locale: string, errorCode: string) => localizeTimelinePresentationItem({
       ...mediaReviewPresentation(locale, []),

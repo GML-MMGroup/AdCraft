@@ -5,6 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 from collections.abc import Callable
 
+from app.schemas.agent_canvas_conversation import ChatTurnAcceptedV2
 from app.schemas.agent_canvas_creative_session import GuidedSessionStateV2
 
 from app.persistence.agent_canvas_conversation_repository import (
@@ -124,13 +125,7 @@ class ParentDerivedMaterializationCoordinator:
             session.workflow_id
         )
         turn = self._conversations.get_turn(turn_id)
-        derivative_turn = self._conversations.create_continuation_turn(
-            session.workflow_id,
-            source_action_id=intent_id,
-            workflow_revision=self._workflows.get_workflow(session.workflow_id).revision,
-            video_skill_run_id=parent.style_skill_run_id,
-            idempotency_key=f"parent-derived:{intent_id}",
-        )
+        derivative_turn = self._derivative_turn(parent, intent_id)
         envelope = self.build_derivative_envelope(
             parent.model_copy(update={"derivative_intent": intent, "created_at": turn.created_at}),
             intent=intent,
@@ -143,6 +138,26 @@ class ParentDerivedMaterializationCoordinator:
         lease_guard()
         return self._materializations.queue_derivative(
             envelope, source_turn_id=turn_id, expected_action_turn_id=turn_id
+        )
+
+    def _derivative_turn(
+        self, parent: ProposalPublicationEnvelopeV1, intent_id: str
+    ) -> ChatTurnAcceptedV2:
+        # A failed queue attempt can leave the child turn without its envelope.
+        # Replay its original request even if repairing the prompt advanced the workflow.
+        key = f"parent-derived:{intent_id}"
+        prior = self._conversations.get_turn_by_idempotency_key(key)
+        revision = prior.request.get("workflow_revision") if prior is not None else None
+        return self._conversations.create_continuation_turn(
+            parent.workflow_id,
+            source_action_id=intent_id,
+            workflow_revision=(
+                revision
+                if isinstance(revision, int)
+                else self._workflows.get_workflow(parent.workflow_id).revision
+            ),
+            video_skill_run_id=parent.style_skill_run_id,
+            idempotency_key=key,
         )
 
     def reconcile_after_parent(
@@ -182,15 +197,7 @@ class ParentDerivedMaterializationCoordinator:
                 source_turn_id=handoff_source_turn_id,
             )
         lease_guard()
-        workflow = self._workflows.get_workflow(parent.workflow_id)
-        session = self._conversations.get_guidance_session(parent.workflow_id)
-        derivative_turn = self._conversations.create_continuation_turn(
-            parent.workflow_id,
-            source_action_id=intent.intent_id,
-            workflow_revision=workflow.revision,
-            video_skill_run_id=parent.style_skill_run_id,
-            idempotency_key=f"parent-derived:{intent.intent_id}",
-        )
+        derivative_turn = self._derivative_turn(parent, intent.intent_id)
         session = self._conversations.get_guidance_session(parent.workflow_id)
         derivative_requirement_revision_id = parent.requirement_revision_id
         derivative_requirement_revision_no = parent.requirement_revision_no

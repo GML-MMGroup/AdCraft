@@ -1,10 +1,12 @@
 """Role authoring can be interrupted at any point without blocking local work."""
 
 from datetime import datetime, timezone
+import json
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 import pytest
+from sqlalchemy import insert, select, update
 
 from app.api.v2.etag import workflow_etag
 from app.main import create_app
@@ -12,6 +14,7 @@ from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import 
     AgentCanvasPromptPreparationDispatchRepository,
 )
 from app.persistence.event_repository import EventRepository
+from app.persistence.models import AgentCanvasNodeRow, AgentCanvasPromptPreparationOutboxRow
 from app.services.pi_agent_runtime_client import PiAgentRuntimeClient, PiAgentRuntimeError
 from codex_boundary_support import admit_agent_send, outside_calls
 from test_codex_boundary import queue_prompt, recorder as recorder, settings as settings
@@ -218,3 +221,33 @@ def test_return_to_provider_does_not_restore_a_replaced_worker(project, recorder
     preparation = project.runtime.workflows.get_node(wf, node).prompt_preparation
     assert preparation.error.code == "codex_executor_active"
     assert not worker.run_once().claimed
+
+
+def test_prompts_that_need_repair_do_not_hide_the_next_one(project):
+    node = queue_prompt(project.runtime, project.workflow_id)
+    main, view = project.add("image"), project.add("image")
+    main_input = {"source_node_id": main, "metadata": {"reference_purpose": "scene_main_identity"}}
+    older = {
+        "node_id": view,
+        "available_at": "2026-01-01T00:00:00+00:00",
+        "source_snapshot_json": json.dumps({"bindings": [main_input]}),
+    }
+    db, outbox = project.runtime.database, AgentCanvasPromptPreparationOutboxRow
+    with db.engine.begin() as connection:
+        row = connection.execute(select(outbox).where(outbox.node_id == node)).mappings().one()
+        names = [f"older-{number}" for number in range(64)]
+        connection.execute(
+            insert(outbox),
+            [
+                {**row, **older, "dispatch_id": name, "operation_id": name, "logical_key": name}
+                for name in names
+            ],
+        )
+        connection.execute(
+            update(AgentCanvasNodeRow)
+            .where(AgentCanvasNodeRow.node_id == main)
+            .values(prompt_preparation_json='{"status": "failed"}')
+        )
+    dispatches = AgentCanvasPromptPreparationDispatchRepository(db, EventRepository(db))
+    (lease,) = dispatches.claim_due(worker_id="author", now=datetime.now(timezone.utc))
+    assert lease.node_id == node

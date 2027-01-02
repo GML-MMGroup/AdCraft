@@ -1073,7 +1073,17 @@ class CapabilityMaterializationPublicationService:
             outcome.prompt_preparation_ids,
             strict=True,
         ):
-            node = self._workflows.get_node(envelope.workflow_id, node_id)
+            try:
+                node = self._workflows.get_node(envelope.workflow_id, node_id)
+            except V2PersistenceError as error:
+                if error.code == "node_not_found":
+                    # The periodic recovery check can run between Delete and Undo.
+                    self._prompt_preparation_barrier.require_terminal(
+                        workflow_id=envelope.workflow_id,
+                        materialization_id=envelope.materialization_id,
+                        operations=((node_id, operation_id),),
+                    )
+                raise
             if (
                 is_user_edited_prompt(node.prompt_presentation)
                 and node.prompt_preparation.status == "ready"
@@ -1281,24 +1291,16 @@ class CapabilityMaterializationPublicationService:
             allowed_reasons.add("dependency_or_binding_revision_changed")
         if not allowed_reasons:
             return None
-        committed = self._prompt_dispatch.get_by_node_operation(
+        current = self._prompt_preparation_barrier.resolve_current_dispatch(
             workflow_id,
             node_id,
             committed_operation_id,
-        )
-        current = self._prompt_dispatch.get_by_node_operation(
-            workflow_id,
-            node_id,
-            current_operation_id,
+            allowed_reasons=allowed_reasons,
         )
         if (
-            committed is None
-            or current is None
-            or getattr(committed, "status", None) != "superseded"
-            or getattr(committed, "supersession_reason", None) not in allowed_reasons
-            or getattr(committed, "superseded_by_dispatch_id", None)
-            != getattr(current, "dispatch_id", None)
-            or getattr(current, "status", None) not in {"queued", "leased", "completed"}
+            current is None
+            or current.operation_id != current_operation_id
+            or current.status not in {"queued", "leased", "completed", "failed"}
         ):
             return None
         return current.operation_id
@@ -1345,7 +1347,12 @@ class CapabilityMaterializationPublicationService:
             current_operation_id=current_operation_id,
             allow_reference_successor=self._requires_reference_source_checkpoint(envelope),
         )
-        if resolved_operation_id is None:
+        if resolved_operation_id is None and not (
+            current_operation_id is None
+            and is_user_edited_prompt(current.prompt_presentation)
+            and current.prompt_preparation.status == "ready"
+            and (current.generation_prompt or "").strip()
+        ):
             raise V2PersistenceError(
                 "prompt_preparation_dispatch_stale",
                 "Current parent Node does not match its committed preparation identity.",

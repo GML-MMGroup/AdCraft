@@ -46,7 +46,7 @@ class AgentCanvasMaterializationPromptPreparationBarrier:
         materialization_id: str,
         operations: tuple[tuple[str, str], ...],
     ) -> None:
-        """Return when every exact dispatch has settled, including failures."""
+        """Keep the original publication waiting until its drafts are usable."""
 
         pending = self._inspect(
             workflow_id=workflow_id,
@@ -96,10 +96,7 @@ class AgentCanvasMaterializationPromptPreparationBarrier:
         ):
             return None
         materialization_id = active.last_error_message
-        operations = self._latest_wait_operations(
-            workflow_id=dispatch.workflow_id,
-            materialization_id=materialization_id,
-        )
+        operations = latest_wait_operations(self._events, dispatch.workflow_id, materialization_id)
         if operations is None:
             return None
         resolved = self._resolve_wait_operations(dispatch.workflow_id, operations)
@@ -110,6 +107,25 @@ class AgentCanvasMaterializationPromptPreparationBarrier:
             continuation_id=active.continuation_id,
             materialization_id=materialization_id,
         )
+
+    def reconcile_authored_node(self, workflow_id: str, node_id: str) -> None:
+        """A manual prompt replaces its dispatch and has no worker callback."""
+        active = self._continuations.get_active_for_workflow(workflow_id)
+        if (
+            active is None
+            or active.status != "retry_wait"
+            or active.last_error_code != "prompt_preparation_pending"
+            or not active.last_error_message
+        ):
+            return
+        operations = latest_wait_operations(self._events, workflow_id, active.last_error_message)
+        if operations and any(target == node_id for target, _ in operations):
+            # Publication rechecks the current user prompt and all siblings under its lease.
+            self._continuations.wake_prompt_preparation_wait(
+                active.continuation_id,
+                materialization_id=active.last_error_message,
+                now=self._clock(),
+            )
 
     def owns_dispatch(self, dispatch: PromptPreparationDispatchV1) -> bool:
         """Return whether an active materialization continuation owns this dispatch."""
@@ -124,6 +140,15 @@ class AgentCanvasMaterializationPromptPreparationBarrier:
             operations = _wait_operations(event.payload)
             if operations is not None and operation in operations:
                 return True
+            if operations and event.payload.get("materialization_id") == active.last_error_message:
+                # A refreshed sibling still belongs to this publication. Letting
+                # the independent ready callback promote it would advance twice.
+                for node_id, operation_id in operations:
+                    if node_id == dispatch.node_id:
+                        current = self.resolve_current_dispatch(
+                            dispatch.workflow_id, node_id, operation_id
+                        )
+                        return current is not None and current.dispatch_id == dispatch.dispatch_id
         return False
 
     def reconcile_dependency_wait(
@@ -144,10 +169,7 @@ class AgentCanvasMaterializationPromptPreparationBarrier:
             or active.last_error_message != materialization_id
         ):
             return None
-        operations = self._latest_wait_operations(
-            workflow_id=workflow_id,
-            materialization_id=materialization_id,
-        )
+        operations = latest_wait_operations(self._events, workflow_id, materialization_id)
         if operations is None:
             return None
         resolved = self._resolve_wait_operations(workflow_id, operations)
@@ -174,27 +196,42 @@ class AgentCanvasMaterializationPromptPreparationBarrier:
 
         resolved: list[tuple[str, str]] = []
         for node_id, operation_id in operations:
-            dispatch = self._dispatches.get_by_node_operation(workflow_id, node_id, operation_id)
+            dispatch = self.resolve_current_dispatch(workflow_id, node_id, operation_id)
             if dispatch is None:
                 return None
-            visited: set[str] = set()
-            while dispatch.status == "superseded":
-                if dispatch.dispatch_id in visited or len(visited) >= 32:
-                    return None
-                visited.add(dispatch.dispatch_id)
-                successor_id = dispatch.superseded_by_dispatch_id
-                if not successor_id:
-                    return None
-                successor = self._dispatches.get(successor_id)
-                if successor.workflow_id != workflow_id or successor.node_id != node_id:
-                    return None
-                dispatch = successor
-            if visited:
-                current = self._dispatches.get_current_for_node(workflow_id, node_id)
-                if current is None or current.dispatch_id != dispatch.dispatch_id:
-                    return None
             resolved.append((node_id, dispatch.operation_id))
         return tuple(resolved)
+
+    def resolve_current_dispatch(
+        self,
+        workflow_id: str,
+        node_id: str,
+        operation_id: str,
+        *,
+        allowed_reasons: set[str] | None = None,
+    ) -> PromptPreparationDispatchV1 | None:
+        """An upstream failure and its repair can each refresh the same sibling."""
+        dispatch = self._dispatches.get_by_node_operation(workflow_id, node_id, operation_id)
+        if dispatch is None:
+            return None
+        visited: set[str] = set()
+        while dispatch.status == "superseded":
+            if dispatch.dispatch_id in visited or len(visited) >= 32:
+                return None
+            if allowed_reasons is not None and dispatch.supersession_reason not in allowed_reasons:
+                return None
+            visited.add(dispatch.dispatch_id)
+            successor_id = dispatch.superseded_by_dispatch_id
+            if not successor_id:
+                return None
+            dispatch = self._dispatches.get(successor_id)
+            if dispatch.workflow_id != workflow_id or dispatch.node_id != node_id:
+                return None
+        if visited:
+            current = self._dispatches.get_current_for_node(workflow_id, node_id)
+            if current is None or current.dispatch_id != dispatch.dispatch_id:
+                return None
+        return dispatch
 
     def _inspect(
         self,
@@ -216,11 +253,10 @@ class AgentCanvasMaterializationPromptPreparationBarrier:
                     stage="capability_materialization_publication",
                     details={"node_id": node_id, "operation_id": operation_id},
                 )
-            if dispatch.status in {"waiting_user", "queued", "leased"}:
+            # Failure is terminal for the worker, but a retry or user edit still owns
+            # this draft. Consuming the wait here would orphan its publication.
+            if dispatch.status in {"waiting_user", "queued", "leased", "failed"}:
                 pending.append((node_id, operation_id))
-                continue
-            if dispatch.status == "failed":
-                # The source retains its own error; downstream authoring can continue.
                 continue
             if dispatch.status == "superseded":
                 raise V2PersistenceError(
@@ -231,20 +267,17 @@ class AgentCanvasMaterializationPromptPreparationBarrier:
                 )
         return tuple(pending)
 
-    def _latest_wait_operations(
-        self,
-        *,
-        workflow_id: str,
-        materialization_id: str,
-    ) -> tuple[tuple[str, str], ...] | None:
-        for event in reversed(self._events.list_after(workflow_id)):
-            if (
-                event.event_type != _WAIT_EVENT_TYPE
-                or event.payload.get("materialization_id") != materialization_id
-            ):
-                continue
+
+def latest_wait_operations(
+    events: EventRepository, workflow_id: str, materialization_id: str
+) -> tuple[tuple[str, str], ...] | None:
+    for event in reversed(events.list_after(workflow_id)):
+        if (
+            event.event_type == _WAIT_EVENT_TYPE
+            and event.payload.get("materialization_id") == materialization_id
+        ):
             return _wait_operations(event.payload)
-        return None
+    return None
 
 
 def _operation_set_digest(operations: tuple[tuple[str, str], ...]) -> str:
@@ -275,4 +308,4 @@ def _wait_operations(payload: dict[str, object]) -> tuple[tuple[str, str], ...] 
     return operations
 
 
-__all__ = ("AgentCanvasMaterializationPromptPreparationBarrier",)
+__all__ = ("AgentCanvasMaterializationPromptPreparationBarrier", "latest_wait_operations")

@@ -106,6 +106,10 @@ from app.schemas.agent_canvas_materialization import (
     CapabilityMaterializationContextV1,
     GuidedScriptCheckpointDraftV1,
 )
+from app.schemas.agent_canvas_prompt_preparation import (
+    INTERRUPTED_PREPARATION_CODES,
+    RECOVERABLE_PREPARATION_CODES,
+)
 from app.schemas.agent_canvas_requirements import RequirementPatchV1
 from app.schemas.agent_canvas_role_prompt_preparation import (
     RoleCreativeBriefV2,
@@ -198,6 +202,7 @@ from app.services.agent_canvas_next_action_context import (
     assemble_capability_policy_context,
 )
 from app.services.agent_canvas_next_action_dispatch import NextActionDispatchService
+from app.services.agent_canvas_materialization_prompt_barrier import latest_wait_operations
 from app.services.agent_canvas_materialization_submission import (
     ProposalPublicationSubmissionService,
     QuickMediaMaterializationSubmissionService,
@@ -1949,6 +1954,31 @@ class AgentConversationService:
         current_response_locale = requested_response_locale or (
             existing_session.response_locale if existing_session is not None else "und"
         )
+        # The advertised reply must also work while a continuation waits on this prompt.
+        if (
+            not validated_refs
+            and not mentioned_node_ids
+            and not mentioned_asset_ids
+            and str(turn.request.get("text") or "").strip().casefold().rstrip(".!。！")
+            in {"continue", "please continue", "继续", "请继续"}
+        ):
+            waiting = ()
+            if (
+                pending
+                and pending.last_error_code == "prompt_preparation_pending"
+                and pending.last_error_message
+            ):
+                waiting = (
+                    latest_wait_operations(
+                        self._conversations.events, turn.workflow_id, pending.last_error_message
+                    )
+                    or ()
+                )
+            reply = self._recover_failed_prompt_preparation(
+                workflow, {node_id for node_id, _ in waiting}, current_response_locale
+            )
+            if reply:
+                return self._complete_turn(turn_id, turn.workflow_id, reply)
         requirements = self._requirements.get_current_revision(turn.workflow_id)
         workflow_context = self._workflow_context.project(
             turn.workflow_id,
@@ -2326,13 +2356,13 @@ class AgentConversationService:
         journey_capability = None
         journey_internal_checkpoint = False
         if intent.mode == "guided_production":
-            if session.journey.stage_status == "failed" and self._recover_failed_prompt_preparation(
-                turn.workflow_id,
-                stage=session.journey.stage,
-            ):
-                return complete_message(
-                    "Retrying prompt preparation for the current Draft. The existing Storyboard content will be preserved."
+            if session.journey.stage_status == "failed":
+                # Any wording that asks to go on retries the draft that stopped the stage.
+                reply = self._recover_failed_prompt_preparation(
+                    workflow, set(), session.response_locale
                 )
+                if reply:
+                    return complete_message(reply)
             if session.journey.stage == "intake":
                 session = self._journey.apply_evidence(
                     turn.workflow_id,
@@ -2609,41 +2639,74 @@ class AgentConversationService:
         )
         return self._conversations.get_turn(turn_id)
 
-    def _recover_failed_prompt_preparation(self, workflow_id: str, *, stage: str) -> bool:
-        """Requeue one exhausted transient Draft prompt after an explicit Continue."""
-
-        if stage != "storyboard_grids":
-            return False
+    def _recover_failed_prompt_preparation(
+        self, workflow: AgentCanvasWorkflowV2, waiting: set[str], locale: str
+    ) -> str | None:
+        zh = locale.lower().startswith("zh")
+        if waiting.difference(node.node_id for node in workflow.nodes):
+            return (
+                "当前步骤需要已删除的草稿。请在画布上撤销删除。"
+                if zh
+                else "This step needs a deleted draft. Use Undo on the canvas to restore it."
+            )
+        hint = None
         recovered = False
         now = datetime.now(timezone.utc)
-        for dispatch in self._prompt_preparation_dispatches.list_for_workflow(workflow_id):
-            if dispatch.status != "failed" or dispatch.last_error_code not in {
-                "agent_runtime_unavailable",
-                "agent_provider_transport_failed",
-                "agent_provider_timeout",
-                "prompt_preparation_failed",
-            }:
+        for node in workflow.nodes:
+            if waiting and node.node_id not in waiting:
                 continue
-            try:
-                node = self._workflows.get_node(workflow_id, dispatch.node_id)
-            except V2PersistenceError:
+            prompt = node.prompt_preparation
+            if prompt.status != "failed" or not prompt.error:
                 continue
+            if waiting:
+                if prompt.error.code in INTERRUPTED_PREPARATION_CODES:
+                    hint = (
+                        f"请切回模型服务，在「{node.title}」上继续准备提示词。"
+                        if zh
+                        else f"Switch back to model services and retry preparation on {node.title}."
+                    )
+                else:
+                    hint = (
+                        f"请打开「{node.title}」，修改提示词后运行。"
+                        if zh
+                        else f"Open {node.title}, edit the prompt and run the node."
+                    )
             if (
-                node.creative_role != "storyboard_sequence"
-                or node.prompt_preparation.operation_id != dispatch.operation_id
+                node.status != "draft"
+                or not prompt.operation_id
+                or prompt.error.code not in RECOVERABLE_PREPARATION_CODES
             ):
                 continue
-            self._prompt_preparation_dispatches.requeue_failed_for_recovery(
-                dispatch.dispatch_id,
-                next_attempt_at=now,
-                now=now,
-                node_revision=dispatch.node_revision,
-                operation_id=dispatch.operation_id,
-                context_digest=dispatch.context_digest,
-                source_snapshot=dispatch.source_snapshot or None,
+            dispatch = self._prompt_preparation_dispatches.get_by_node_operation(
+                workflow.workflow_id, node.node_id, prompt.operation_id
             )
+            if dispatch is None or dispatch.status != "failed":
+                continue
+            try:
+                self._prompt_preparation_dispatches.requeue_failed_for_recovery(
+                    dispatch.dispatch_id,
+                    next_attempt_at=now,
+                    now=now,
+                    node_revision=dispatch.node_revision,
+                    operation_id=dispatch.operation_id,
+                    context_digest=dispatch.context_digest,
+                    source_snapshot=dispatch.source_snapshot or None,
+                )
+            except V2PersistenceError as error:
+                if error.code in {
+                    "prompt_preparation_dispatch_stale",
+                    "prompt_preparation_dispatch_state_conflict",
+                }:
+                    continue
+                raise
             recovered = True
-        return recovered
+        if not recovered:
+            return hint
+        return (
+            "正在重试当前草稿的提示词准备，已有内容会保留。"
+            if zh
+            else "Retrying prompt preparation for the current draft. Existing content will be preserved."
+        )
 
     def _brand_journey_for_workflow(self, workflow_id: str) -> BrandJourneyStateV1 | None:
         project_id = self._brand_decisions.project_id_for_workflow(workflow_id)

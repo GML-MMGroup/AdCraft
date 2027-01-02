@@ -796,11 +796,28 @@ class StoryboardPromptReadyPromotionRepository:
                 ),
             )
         ).scalars()
-        if not any(
+        if any(
             (payload := json.loads(raw)).get("awaiting_id") == awaiting_id
             and payload.get("checkpoint_id") == checkpoint_id
             and payload.get("node_ids") == entered.get("node_ids")
             for raw in terminal_payloads
+        ):
+            return
+        # An execution failure consumes the same wait before a successful
+        # retry can publish a result. It leaves a terminal-member receipt.
+        failures = connection.execute(
+            select(WorkflowEventRow.payload_json).where(
+                WorkflowEventRow.workflow_id == command.workflow_id,
+                WorkflowEventRow.event_type == "manual_node_run_awaiting_reconciled",
+            )
+        ).scalars()
+        if not any(
+            (payload := json.loads(raw)).get("awaiting_id") == awaiting_id
+            and payload.get("session_id") == command.session_id
+            and payload.get("stage") == "storyboard_grids"
+            and payload.get("stage_revision") == command.expected_stage_revision
+            and payload.get("node_id") in entered.get("node_ids", ())
+            for raw in failures
         ):
             raise _invalid("replay_awaiting")
 

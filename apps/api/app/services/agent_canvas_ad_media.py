@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel, ValidationError
 
 from app.persistence.errors import V2PersistenceError
+from app.schemas.agent_canvas import CanvasNodePatchRequestV2, CanvasNodeV2
 from app.schemas.agent_canvas_ad_media import (
     AdMediaRoleContractV2,
     BgmContentV2,
@@ -69,6 +70,57 @@ class AdMediaDraftValidationService:
 
     def __init__(self, registry: AdMediaRoleRegistry | None = None) -> None:
         self._registry = registry or AdMediaRoleRegistry()
+
+    def complete_manual_prompt(
+        self, node: CanvasNodeV2, request: CanvasNodePatchRequestV2
+    ) -> CanvasNodePatchRequestV2:
+        """A failed role brief can leave only the draft kind on the node."""
+        prompt = (request.generation_prompt or "").strip()
+        if not prompt:
+            return request
+        style = {"style_prompt": prompt[:8192], "source": "user"}
+        direction = "As directed in the user prompt."
+        defaults: dict[str, object]
+        if node.semantic_role in {"product", "prop", "character"}:
+            defaults = {
+                "subject_identity": prompt[:4096],
+                "design_summary": prompt[:8192],
+                "style": style,
+            }
+        elif node.semantic_role == "scene":
+            count = 9 if node.structured_content.get("scene_asset_kind") == "multi_view" else 1
+            defaults = {
+                "scene_identity": prompt[:4096],
+                "environment_summary": prompt[:2048],
+                "layout": direction,
+                "lighting": direction,
+                "materials": direction,
+                "time_of_day": direction,
+                "style": style,
+                "panels": [
+                    {
+                        "panel_index": index,
+                        "view_or_zone": str(index),
+                        "spatial_description": prompt[:4096],
+                        "lighting_material_detail": direction,
+                    }
+                    for index in range(1, count + 1)
+                ],
+            }
+        elif node.semantic_role == "bgm":
+            defaults = {
+                "music_summary": prompt[:8192],
+                "duration_seconds": node.parameters.get("duration_seconds", 30),
+                "pace": direction,
+                "energy_curve": direction,
+                "instrumentation": direction,
+                "mood": direction,
+            }
+        else:
+            return request
+        return request.model_copy(
+            update={"structured_content": {**defaults, **node.structured_content}}
+        )
 
     def validate(
         self,

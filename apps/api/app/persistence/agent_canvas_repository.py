@@ -19,6 +19,9 @@ from app.persistence.asset_library_repository import canvas_asset_is_referenced
 from app.persistence.database import V2Database
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks
 from app.persistence.agent_canvas_codex_text import edit_text_document, put_document
+from app.persistence.agent_canvas_continuation_repository import (
+    AgentCanvasContinuationOutboxRepository,
+)
 from app.persistence.agent_canvas_executor_repository import executor_in_transaction
 from app.persistence.agent_canvas_node_media import mark_browser_preview, pin_initial_media
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
@@ -1040,6 +1043,20 @@ class AgentCanvasWorkflowRepository:
                             now=node.updated_at,
                         )
                     elif requested_manual_prompt and current_preparation_managed:
+                        if (
+                            current_preparation_status == "failed"
+                            and current_node.prompt_preparation.operation_id
+                            and node.prompt_preparation.status == "ready"
+                        ):
+                            AgentCanvasContinuationOutboxRepository(
+                                self._database, self._events
+                            ).recover_prompt_owner(
+                                connection,
+                                node.workflow_id,
+                                node.node_id,
+                                current_node.prompt_preparation.operation_id,
+                                node.updated_at,
+                            )
                         self._prompt_dispatch.supersede_for_user_authoring_in_transaction(
                             connection,
                             workflow_id=node.workflow_id,
@@ -2325,9 +2342,19 @@ class AgentCanvasWorkflowRepository:
                     _restore_node_document(
                         connection, node, now=str(snapshot.get("text_updated_at") or now)
                     )
-                    # Ready/terminal preparations retain their immutable dispatch identity,
-                    # just as a non-creative node patch preserves a Ready preparation.
-                    if node.prompt_preparation.status not in {"ready", "failed", "superseded"}:
+                    # Undo must retain the queued owner's frozen authoring context. The
+                    # worker still validates all restored bindings before preparing it.
+                    prompt = node.prompt_preparation
+                    owner = (
+                        self._prompt_dispatch.get_for_node_operation_in_transaction(
+                            connection, workflow_id, node_id, prompt.operation_id
+                        )
+                        if prompt.status == "queued" and prompt.operation_id
+                        else None
+                    )
+                    if prompt.status not in {"ready", "failed", "superseded"} and not (
+                        owner and owner.status in {"queued", "leased", "waiting_user"}
+                    ):
                         bindings = _load_target_bindings(connection, workflow_id, node_id)
                         if node.prompt_preparation.status == "queued":
                             node = node.model_copy(
@@ -3466,6 +3493,10 @@ def _restore_snapshot_bindings(
         connection.execute(insert(AgentCanvasBindingRow).values(**values))
         restored.append(binding)
     for target_id in dict.fromkeys(binding.target_node_id for binding in restored):
+        # The original input order may have gaps. Renumbering it on an exact
+        # Undo would invalidate the queued prompt's frozen reference order.
+        if target_id == node.node_id and node.prompt_preparation.status == "queued" and not skipped:
+            continue
         _normalize_target_binding_order(
             connection, workflow_id=restored[0].workflow_id, target_node_id=target_id
         )

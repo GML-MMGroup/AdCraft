@@ -21,7 +21,11 @@ from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
+    AgentCanvasChatTurnRow,
     AgentCanvasContinuationOutboxRow,
+    AgentCanvasExpertActivityRow,
+    AgentCanvasGuidanceSessionRow,
+    AgentCanvasMaterializationCommitRow,
     AgentCanvasOperationEnvelopeRow,
 )
 from app.schemas.agent_canvas_capabilities import CapabilityIdV1
@@ -31,6 +35,7 @@ from app.schemas.v2_persistence import V2EventInsert
 
 
 _PROMPT_PREPARATION_RECOVERY_DELAY = timedelta(minutes=5)
+_PROMPT_PREPARATION_RECOVERY_LIMIT = timedelta(hours=1)
 
 
 class AgentCanvasContinuationOutboxRepository:
@@ -641,13 +646,18 @@ class AgentCanvasContinuationOutboxRepository:
                 "Prompt-preparation dependency identity is invalid.",
             )
         timestamp = _utc(now)
+        # Its prompts wake it. This recheck is a safety net, and a failed draft can wait for weeks.
+        waited = timestamp - self.get(continuation_id).created_at
+        delay = max(
+            _PROMPT_PREPARATION_RECOVERY_DELAY, min(waited, _PROMPT_PREPARATION_RECOVERY_LIMIT)
+        )
         return self._finish_owned(
             continuation_id,
             worker_id=worker_id,
             lease_generation=lease_generation,
             status="retry_wait",
             now=timestamp,
-            next_attempt_at=timestamp + _PROMPT_PREPARATION_RECOVERY_DELAY,
+            next_attempt_at=timestamp + delay,
             increment_attempt=False,
             error_code="prompt_preparation_pending",
             error_message=materialization_id,
@@ -722,6 +732,57 @@ class AgentCanvasContinuationOutboxRepository:
             raise
         except SQLAlchemyError as error:
             raise _persistence_error() from error
+
+    def recover_prompt_owner(
+        self,
+        connection: Connection,
+        workflow_id: str,
+        node_id: str,
+        operation_id: str,
+        now: datetime,
+    ) -> None:
+        """Older workers consumed the wait and failed the already committed publication."""
+        if _select_active_for_workflow(connection, workflow_id) is not None:
+            return
+        delivery = AgentCanvasContinuationOutboxRow
+        commit = AgentCanvasMaterializationCommitRow
+        session = AgentCanvasGuidanceSessionRow
+        turn = AgentCanvasChatTurnRow
+        rows = connection.execute(
+            select(delivery, commit.outcome_json, session.revision)
+            .join(commit, commit.action_turn_id == delivery.continuation_turn_id)
+            .join(session, session.workflow_id == delivery.workflow_id)
+            .join(turn, turn.turn_id == delivery.continuation_turn_id)
+            .where(
+                delivery.workflow_id == workflow_id,
+                commit.workflow_id == workflow_id,
+                session.status == "active",
+                delivery.operation == "capability_materialization",
+                delivery.status == "failed",
+                delivery.last_error_code.in_(
+                    ("parent_materialization_revision_stale", "prompt_preparation_failed")
+                ),
+                turn.status == "failed",
+                turn.error_code == delivery.last_error_code,
+            )
+        ).mappings()
+        for row in rows:
+            outcome = json.loads(row["outcome_json"])
+            if outcome["session_revision"] != row["revision"] or (node_id, operation_id) not in zip(
+                outcome["node_ids"], outcome["prompt_preparation_ids"]
+            ):
+                continue
+            owner = _delivery(row)
+            self.reopen_failed_materialization(
+                owner.continuation_id,
+                workflow_id=workflow_id,
+                envelope_id=owner.envelope_id,
+                expected_lease_generation=owner.lease_generation,
+                expected_error_code=row["last_error_code"],
+                now=now,
+                connection=connection,
+            )
+            return
 
     def reopen_failed_materialization(
         self,
@@ -801,6 +862,32 @@ class AgentCanvasContinuationOutboxRepository:
                             "Failed materialization continuation authority changed.",
                         )
                     updated = {**row, **values}
+                    turn_id = row["continuation_turn_id"]
+                    turn = AgentCanvasChatTurnRow
+                    connection.execute(
+                        update(turn)
+                        .where(turn.turn_id == turn_id)
+                        .values(
+                            status="queued",
+                            retryable=False,
+                            retry_attempt_no=turn.retry_attempt_no + 1,
+                            operation_stage=None,
+                            operation_failure_json=None,
+                            error_code=None,
+                            error_message=None,
+                            updated_at=_iso(timestamp),
+                        )
+                    )
+                    connection.execute(
+                        update(AgentCanvasExpertActivityRow)
+                        .where(AgentCanvasExpertActivityRow.turn_id == turn_id)
+                        .values(
+                            status="working",
+                            error_code=None,
+                            error_message=None,
+                            updated_at=_iso(timestamp),
+                        )
+                    )
                     self._append_lifecycle_event(
                         connection,
                         updated,

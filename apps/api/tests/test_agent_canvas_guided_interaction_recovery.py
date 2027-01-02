@@ -145,9 +145,13 @@ def guided_api(tmp_path_factory):
 
 @pytest.fixture
 def preparing_world(guided_api, request):
+    return start_world(guided_api, request.node.name)
+
+
+def start_world(guided_api, key):
     client, runtime = guided_api
     project = client.post(
-        "/api/v2/projects", json={"name": "Coffee"}, headers={"Idempotency-Key": request.node.name}
+        "/api/v2/projects", json={"name": "Coffee"}, headers={"Idempotency-Key": key}
     ).json()
     workflow_id = project["workflow_id"]
     base = f"/api/v2/workflows/{workflow_id}"

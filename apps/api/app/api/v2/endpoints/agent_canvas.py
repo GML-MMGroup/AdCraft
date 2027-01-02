@@ -592,6 +592,7 @@ class AgentCanvasRuntime:
     editing_default_exports: EditingDefaultExportCoordinator
     editing_export_repository: AgentCanvasEditingExportRepository
     continuation_outbox: AgentCanvasContinuationOutboxRepository
+    materialization_prompt_barrier: AgentCanvasMaterializationPromptPreparationBarrier
     continuation_worker: AgentCanvasContinuationWorker
     execution_settings: AgentCanvasExecutionSettingsService
     auto_run_dispatcher: AgentCanvasAutoRunDispatcher
@@ -2203,6 +2204,7 @@ def create_agent_canvas_runtime(
         editing_default_exports=editing_default_exports,
         editing_export_repository=editing_export_repository,
         continuation_outbox=continuation_outbox,
+        materialization_prompt_barrier=materialization_prompt_barrier,
         continuation_worker=continuation_worker,
         execution_settings=execution_settings,
         auto_run_dispatcher=auto_run_dispatcher,
@@ -2710,6 +2712,12 @@ def patch_node(
                 and current.metadata.get("source_input_kind") in {"main", "multiview"}
             )
             if not source_only_product:
+                if (
+                    current.prompt_preparation.status == "failed"
+                    and request.generation_prompt
+                    and request.structured_content is None
+                ):
+                    request = runtime.ad_media_validation.complete_manual_prompt(current, request)
                 runtime.ad_media_validation.validate(
                     node_type=current.node_type,
                     semantic_role=current.semantic_role,
@@ -2726,6 +2734,8 @@ def patch_node(
                 expected_revision=expected_revision,
                 expected_node_revision=if_match_node,
             )
+            if request.generation_prompt and node.prompt_preparation.status == "ready":
+                runtime.materialization_prompt_barrier.reconcile_authored_node(workflow_id, node_id)
         workflow = runtime.projects.get_workflow(workflow_id)
         workflow = runtime.editing_responses.project_workflow(workflow)
         node = _projected_node(workflow, node.node_id)

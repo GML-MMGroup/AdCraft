@@ -142,10 +142,13 @@ function promptFailureMessage(
   const interrupted = promptInterruptionMessage(title.trim(), code, key => translateUi(locale, key));
   if (interrupted) return interrupted;
   const reason = PROMPT_FAILURE_REASONS[code]?.[locale] ?? code;
+  const revise = args.recovery === "revise";
   if (locale === "zh") {
-    return `「${title.trim()}」的提示词生成失败${reason ? `（${reason}）` : ""}。回复「继续」即可重试。`;
+    const hint = revise ? "请打开节点，修改提示词后运行。" : "回复「继续」即可重试。";
+    return `「${title.trim()}」的提示词生成失败${reason ? `（${reason}）` : ""}。${hint}`;
   }
-  return `${title.trim()}: prompt preparation failed${reason ? ` (${reason})` : ""}. Reply "continue" to retry.`;
+  const hint = revise ? "Open the node, edit the prompt and run it." : 'Reply "continue" to retry.';
+  return `${title.trim()}: prompt preparation failed${reason ? ` (${reason})` : ""}. ${hint}`;
 }
 
 function localizedList(values: string[], locale: "en" | "zh"): string {

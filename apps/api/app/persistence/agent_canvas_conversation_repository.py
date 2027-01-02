@@ -2828,30 +2828,6 @@ class AgentCanvasConversationRepository:
                             now=plan.created_at,
                             connection=connection,
                         )
-                        connection.execute(
-                            update(AgentCanvasChatTurnRow)
-                            .where(AgentCanvasChatTurnRow.turn_id == recovery.leaf_turn_id)
-                            .values(
-                                status="queued",
-                                retryable=False,
-                                retry_attempt_no=recovery.retry_attempt_no + 1,
-                                operation_stage=None,
-                                operation_failure_json=None,
-                                error_code=None,
-                                error_message=None,
-                                updated_at=now,
-                            )
-                        )
-                        connection.execute(
-                            update(AgentCanvasExpertActivityRow)
-                            .where(AgentCanvasExpertActivityRow.turn_id == recovery.leaf_turn_id)
-                            .values(
-                                status="working",
-                                error_code=None,
-                                error_message=None,
-                                updated_at=now,
-                            )
-                        )
                     else:
                         continuation = ContinuationCommitV2(
                             continuation_id=plan.continuation_id,

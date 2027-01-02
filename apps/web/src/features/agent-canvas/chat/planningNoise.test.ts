@@ -32,6 +32,13 @@ function prompt(sequence: number, nodeId: string, status: string): ChatMessageV2
   }, `${nodeId}: ${status}`);
 }
 
+it("preserves localized recovery guidance on a failed prompt", () => {
+  const message = prompt(1, "node-a", "failed");
+  const text = 'Reply "continue" to retry.';
+  const metadata = { ...message.metadata, recovery: "retry" };
+  expect(localizePromptPreparation({ ...message, metadata, text }, key => key).text).toBe(text);
+});
+
 function round(sequence: number): ChatMessageV2 {
   return planning(sequence, { envelope_id: `envelope-${sequence}`, operation: "next_action" }, "Planning the next creative action.");
 }

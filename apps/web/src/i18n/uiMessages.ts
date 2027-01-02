@@ -510,6 +510,8 @@ export const uiMessages = {
   "Unable to create a source node.": "无法创建来源节点。",
   "Upload image or video to canvas": "上传图片或视频到画布",
   "Node run failed.": "节点运行失败。",
+  "Run cancelled. Open the node to run again.": "运行已取消。打开节点即可重新运行。",
+  "Run failed. Open the node to review and run again.": "运行失败。打开节点检查后重新运行。",
   "Select an Editing node before importing an export.": "请先选择剪辑节点，再导入导出内容。",
   "The Editing node is no longer available.": "剪辑节点已不可用。",
   "The exported video could not be added to canvas.": "无法将导出视频添加到画布。",

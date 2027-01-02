@@ -16,6 +16,10 @@ from app.persistence.models import (
     AgentCanvasGuidanceSessionRow,
     AgentCanvasNodeRow,
 )
+from app.schemas.agent_canvas_prompt_preparation import (
+    INTERRUPTED_PREPARATION_CODES,
+    RECOVERABLE_PREPARATION_CODES,
+)
 from app.schemas.agent_canvas_prompt_preparation_dispatch import PromptPreparationDispatchV1
 from app.schemas.agent_canvas_capability_identity import CapabilityIdV1
 from app.schemas.v2_persistence import V2EventInsert
@@ -53,6 +57,7 @@ def append_prompt_preparation_progress(
         connection.execute(
             select(
                 AgentCanvasNodeRow.title,
+                AgentCanvasNodeRow.status,
                 AgentCanvasNodeRow.creative_role,
                 AgentCanvasNodeRow.prompt_preparation_json,
             ).where(
@@ -77,20 +82,8 @@ def append_prompt_preparation_progress(
         # queued/working/ready/superseded progress stays on the Node and in
         # the live presentation stream. The workflow events are unchanged.
         return
-    labels = {
-        "waiting_user": "Prompt preparation awaits your choice",
-        "queued": "Prompt preparation queued",
-        "working": "Writing prompt",
-        "ready": "Prompt ready; media execution is separate",
-        "failed": "Prompt preparation failed",
-        "superseded": "Prompt preparation superseded",
-    }
-    content = f"{node['title']}: {labels[status]}."
-    if status == "failed" and dispatch.last_error_code:
-        content += f" Error: {dispatch.last_error_code}."
-    if status == "failed":
-        # User rule (2026-10-20): every failure names the recovery path.
-        content += " Reply 'continue' to retry."
+    if preparation.get("operation_id") != dispatch.operation_id:
+        return
     sequence_no = 1 + int(
         connection.execute(
             select(func.coalesce(func.max(AgentCanvasChatEntryRow.sequence_no), 0)).where(
@@ -103,7 +96,31 @@ def append_prompt_preparation_progress(
             AgentCanvasGuidanceSessionRow.workflow_id == dispatch.workflow_id
         )
     ).scalar_one_or_none()
+    code = dispatch.last_error_code
+    zh = str(locale).lower().startswith("zh")
+    if code in INTERRUPTED_PREPARATION_CODES:
+        recovery = "interrupted"
+        hint = (
+            "请切回模型服务，在节点上继续准备提示词。"
+            if zh
+            else "Switch back to model services and continue preparing from the node."
+        )
+    elif code in RECOVERABLE_PREPARATION_CODES and node["status"] == "draft":
+        recovery = "retry"
+        hint = "回复「继续」即可重试。" if zh else "Reply 'continue' to retry."
+    else:
+        recovery = "revise"
+        hint = (
+            "请打开节点，修改提示词后运行。" if zh else "Open the node, edit the prompt and run it."
+        )
+    reason = f" ({code})" if code else ""
+    content = (
+        f"「{node['title']}」的提示词生成失败{reason}。{hint}"
+        if zh
+        else f"{node['title']}: Prompt preparation failed{reason}. {hint}"
+    )
     base = {
+        "recovery": recovery,
         "type": "prompt_preparation",
         "node_id": dispatch.node_id,
         "node_title": node["title"],
@@ -118,6 +135,7 @@ def append_prompt_preparation_progress(
     metadata = build_presentation_metadata(
         message_key="prompt_preparation.failed",
         message_args={
+            "recovery": recovery,
             "node_title": node["title"],
             "error_code": dispatch.last_error_code,
         },

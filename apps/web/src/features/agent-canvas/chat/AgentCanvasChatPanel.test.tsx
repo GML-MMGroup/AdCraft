@@ -219,6 +219,51 @@ function referenceWorkflow() {
 describe("AgentCanvasChatPanel optimistic composer", () => {
   afterEach(cleanup);
 
+  it("shows the failed draft instruction while the continuation waits for a repair", () => {
+    const workflow = referenceWorkflow();
+    const node = workflow.nodes[0]!;
+    node.status = "draft";
+    node.prompt_preparation = { status: "failed", operation_id: "prep" } as NonNullable<typeof node.prompt_preparation>;
+    const text = 'Closeup: prompt preparation failed. Reply "continue" to retry.';
+    const chat = mockChatResult([{
+      item_type: "message", message_kind: "planning_progress", message_id: "failure",
+      conversation_id: "conversation-1", speaker: "adcraft_video_agent", text, sequence: 1,
+      linked_node_ids: [], script_node_id: null, proposal_id: null, capability_id: null,
+      created_at: "2026-12-31T10:00:00Z",
+      metadata: { type: "prompt_preparation", node_title: "Closeup", node_id: "shot",
+        operation_id: "prep", status: "failed", recovery: "retry" },
+    }]);
+    const activeContinuation = { delivery_status: "retry_wait", last_error_code: "prompt_preparation_pending" };
+    panelMocks.useAgentCanvasChat.mockReturnValue({ ...chat, state: { ...chat.state, agentWorking: true, activeContinuation } });
+    const panel = render(<AgentCanvasChatPanel workflow={workflow} chatRevision={0} chatEvents={[]} onFocusNode={vi.fn()} />);
+    expect(screen.getByText(/Reply "continue" to retry/)).toBeTruthy();
+    expect(document.querySelector(".agent-chat__working-loader")).toBeNull();
+    const next = { ...node, prompt_preparation: { ...node.prompt_preparation, status: "queued" as const } };
+    panel.rerender(<AgentCanvasChatPanel workflow={{ ...workflow, nodes: [next] }} chatRevision={1} chatEvents={[]} onFocusNode={vi.fn()} />);
+    expect(document.querySelector(".agent-chat__working-loader")).toBeTruthy();
+  });
+
+  it.each(["failed", "cancelled"] as const)("shows how to resume a %s guided node run", (status) => {
+    const workflow = referenceWorkflow();
+    const node = workflow.nodes[0]!;
+    node.status = status === "failed" ? "failed" : "draft";
+    node.latest_attempt = {
+      status, created_at: "2026-12-31T10:00:00Z", updated_at: "2026-12-31T10:01:00Z",
+      execution_id: "run", member_id: "member", run_intent_snapshot_id: null, error: null,
+    };
+    const chat = mockChatResult();
+    const guidanceSession = { workflow_id: workflow.workflow_id, status: "active", journey: { stage: "storyboard_grids" } };
+    panelMocks.useAgentCanvasChat.mockReturnValue({ ...chat, state: { ...chat.state, guidanceSession } });
+    const focus = vi.fn();
+    const panel = render(<AgentCanvasChatPanel workflow={workflow} chatRevision={0} chatEvents={[]} onFocusNode={focus} />);
+    const action = screen.getByRole("button", { name: /Closeup.*run again/i });
+    fireEvent.click(action);
+    expect(focus).toHaveBeenCalledWith("shot");
+    const next = { ...node, latest_attempt: { ...node.latest_attempt, status: "running" as const } };
+    panel.rerender(<AgentCanvasChatPanel workflow={{ ...workflow, nodes: [next] }} chatRevision={1} chatEvents={[]} onFocusNode={focus} />);
+    expect(screen.queryByRole("button", { name: /Closeup.*run again/i })).toBeNull();
+  });
+
   it("keeps text nodes selectable without a Nodes heading in the mention menu", () => {
     const workflow = referenceWorkflow();
     workflow.nodes.push({
