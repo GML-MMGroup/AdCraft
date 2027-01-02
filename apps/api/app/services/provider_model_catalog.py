@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import lru_cache
 import json
 from typing import Any, Callable, Mapping, Protocol
 from uuid import uuid4
@@ -1589,7 +1590,11 @@ class ProviderModelCatalogService:
             capability=required_capability,
             availability=None,
         )
-        models = tuple(self._with_current_credential_availability(model) for model in models)
+        # Many models share a provider. Its stored keys are looked up once per list.
+        available = lru_cache(maxsize=None)(self._capability_is_available)
+        models = tuple(
+            self._with_current_credential_availability(model, available) for model in models
+        )
         if not include_unavailable:
             models = tuple(
                 model
@@ -1605,7 +1610,9 @@ class ProviderModelCatalogService:
     def get_model(self, model_ref: str) -> ProviderModelRecord:
         """Return one model with current capability credential availability."""
 
-        return self._with_current_credential_availability(self._repository.get_model(model_ref))
+        return self._with_current_credential_availability(
+            self._repository.get_model(model_ref), self._capability_is_available
+        )
 
     def current_conformance(
         self,
@@ -1685,6 +1692,7 @@ class ProviderModelCatalogService:
     def _with_current_credential_availability(
         self,
         model: ProviderModelRecord,
+        capability_is_available: Callable[[str, str], bool],
     ) -> ProviderModelRecord:
         if model.provider_id == "fake":
             if not self._allow_fake and model.availability == "available":
@@ -1719,7 +1727,7 @@ class ProviderModelCatalogService:
                 )
         available = (
             model.model_ref in _CREDENTIAL_INDEPENDENT_SELECTION_REFS
-            or self._capability_is_available(model.provider_id, model.capability)
+            or capability_is_available(model.provider_id, model.capability)
         )
         availability = "available" if available else "unavailable"
         unavailable_reason = None if available else "provider_credentials_missing"

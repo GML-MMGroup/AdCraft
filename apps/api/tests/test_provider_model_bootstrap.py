@@ -95,6 +95,16 @@ def test_starting_again_leaves_unchanged_models_alone(repository, settings):
     assert repository.list_models() == stored
 
 
+def test_a_list_asks_once_for_each_kind_of_key(repository, settings):
+    bootstrap(repository, settings)
+    asked = []
+    catalog = ProviderModelCatalogService(
+        repository, capability_available=lambda *key: asked.append(key) is None
+    )
+    models = catalog.list_models(include_unavailable=True)
+    assert len(models) > len(asked) == len(set(asked)) > 1
+
+
 def defaults_client(repository):
     app = FastAPI()
     app.include_router(providers.router, prefix="/api/v1")

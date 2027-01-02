@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
+import ssl
 from typing import Any, Callable
 
 import httpx
@@ -20,6 +22,13 @@ from app.services.v2_agent_runtime_manifest import V2AgentRuntimeManifestService
 
 
 _TERMINAL_EVENTS = {"run_completed", "run_failed", "run_cancelled"}
+
+
+@lru_cache(maxsize=1)
+def _certificates() -> ssl.SSLContext:
+    """Every canvas request makes new clients. Loading the certificates is their main cost."""
+
+    return httpx.create_ssl_context()
 
 
 class PiAgentRuntimeError(RuntimeError):
@@ -77,6 +86,7 @@ class PiAgentRuntimeClient:
                 write=read_timeout_seconds,
                 pool=connect_timeout_seconds,
             ),
+            verify=_certificates(),
             transport=transport,
         )
 

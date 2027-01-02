@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from types import MappingProxyType
 
 from pydantic import BaseModel
@@ -148,6 +149,13 @@ def validate_video_agent_operation_context(operation: str, context: BaseModel) -
     AGENT_RUN_CONTEXT_REGISTRY.validate_operation_context(definition, context)
 
 
+@lru_cache(maxsize=1)
+def _request_contexts() -> frozenset[str]:
+    """Names in the request schema. Building it takes longer than most requests."""
+
+    return frozenset(AgentRunRequest.model_json_schema().get("$defs", {}))
+
+
 def validate_video_agent_context_parity(
     definitions: Iterable[VideoAgentOperationDefinitionV1],
     registry: AgentRunContextRegistry = AGENT_RUN_CONTEXT_REGISTRY,
@@ -160,7 +168,7 @@ def validate_video_agent_context_parity(
 
     definitions = tuple(definitions)
     validate_video_agent_contract_parity(definitions)
-    request_definitions = AgentRunRequest.model_json_schema().get("$defs", {})
+    request_definitions = _request_contexts()
     errors: list[dict[str, str]] = []
     for definition in definitions:
         try:

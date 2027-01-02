@@ -122,7 +122,7 @@ def _sites(source: str) -> list[str] | None:
                 calls.append(arg.value)
             continue
         method = imports.get(name, name).rsplit(".", 1)[-1]
-        if method in {"Request", "Timeout", "ProxyHandler", "build_opener"}:
+        if method in {"Request", "Timeout", "ProxyHandler", "build_opener", "create_ssl_context"}:
             continue
         if (
             method in _DIRECT
