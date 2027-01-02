@@ -63,7 +63,6 @@ def send_prepared(
 def send_httpx(
     client: httpx.Client, method: str, url: str, *, operation: str = "generate", **kwargs: Any
 ) -> httpx.Response:
+    # A reference video stays a stream. It may be hundreds of megabytes long.
     request = client.build_request(method, url, **kwargs)
-    # Multipart encoding otherwise reads the reference file lazily in the transport.
-    request.read()
     return send_prepared(client.send, request, operation=operation)

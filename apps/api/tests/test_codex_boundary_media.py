@@ -18,6 +18,7 @@ from codex_boundary_support import (
 from app.core.config import Settings
 from app.main import _recover_agent_canvas_provider_tasks, create_app
 from app.persistence.database import resolve_v2_database_path
+from app.services.agent_canvas_media_transport import send_httpx
 from app.services.agent_canvas_outside_calls import CodexExecutorActive
 from app.services.agent_canvas_provider_submission import ProviderSubmissionIntentService
 from urllib.request import OpenerDirector
@@ -303,6 +304,21 @@ def test_ark_local_reference_upload_and_generation_are_separately_guarded(
     assert node["status"] == "working"
     cancel_codex_task(client, workflow_id, target)
     assert "files.invalid" not in str(report)
+
+
+def test_a_large_reference_is_not_held_in_memory(tmp_path):
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(bytes(2_000_000))
+    parts = []
+
+    class Receiver(httpx.BaseTransport):
+        def handle_request(self, request):
+            parts.extend(len(part) for part in request.stream)
+            return httpx.Response(200)
+
+    with httpx.Client(transport=Receiver()) as client, clip.open("rb") as video:
+        send_httpx(client, "POST", "https://files.invalid", files={"file": ("clip.mp4", video)})
+    assert sum(parts) > 2_000_000 and max(parts) < 200_000, parts
 
 
 @pytest.mark.parametrize("kind", ["video", "audio"])
