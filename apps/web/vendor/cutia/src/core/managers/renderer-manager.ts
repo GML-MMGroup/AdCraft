@@ -5,6 +5,7 @@ import { SceneExporter } from "@/services/renderer/scene-exporter";
 import { buildScene } from "@/services/renderer/scene-builder";
 import { createTimelineAudioBuffer } from "@/lib/media/audio";
 import { getSelectedVideoClip } from "@/lib/export";
+import { i18next } from "@/lib/i18n";
 import type { TimelineTrack } from "@/types/timeline";
 
 export class RendererManager {
@@ -82,6 +83,15 @@ export class RendererManager {
 
 			if (duration === 0) {
 				return { success: false, error: emptyError };
+			}
+
+			const loaded = new Set(mediaAssets.map((asset) => asset.id));
+			for (const track of tracks) {
+				for (const element of track.elements) {
+					if ("mediaId" in element && !loaded.has(element.mediaId)) {
+						return { success: false, error: i18next.t("Missing media") + " — " + element.name };
+					}
+				}
 			}
 
 			const exportFps = fps || activeProject.settings.fps;

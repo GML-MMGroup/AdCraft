@@ -156,6 +156,8 @@ function CutiaSession(props: SessionProps) {
     }
   });
   const [loaded, setLoaded] = useState(false);
+  const [missing, setMissing] = useState<string[]>([]);
+  const [blocked, setBlocked] = useState(false);
   const [loadingMedia, setLoadingMedia] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(initial.error);
@@ -305,6 +307,10 @@ function CutiaSession(props: SessionProps) {
     const listener = async (event: MessageEvent) => {
       if (!isCutiaMessage(event, iframe.current?.contentWindow ?? null, session)) return;
       const data = event.data;
+      if ((data.type === "loaded" || data.type === "snapshot") && Array.isArray(data.missing)) {
+        setMissing(data.missing.filter(name => typeof name === "string"));
+        setBlocked(data.blocked === true);
+      }
       const respond = (value?: unknown, failure?: string) => { if (mounted.current) post("response", { requestId: data.requestId, value, error: failure }); };
       try {
         if (data.type === "ready") post("init", { snapshot: initial.snapshot, language: locale.startsWith("zh") ? "zh" : "en" });
@@ -412,7 +418,7 @@ function CutiaSession(props: SessionProps) {
         {exportAsset || renderedFile.current ? <button type="button" aria-label={t("Download exported video")} onClick={() => void download()}>{t("Download")}</button> : null}
         {exportAsset && props.onAddRenderedAssetToCanvas ? <button type="button" disabled={adding || busy || importingMedia || closing || exportStale || saving || Boolean(error)} onClick={async () => { setAdding(true); try { await props.onAddRenderedAssetToCanvas?.(exportAsset); } catch (failure) { setError(String(failure)); } finally { setAdding(false); } }}>{t(adding ? "Adding" : "Add to Canvas")}</button> : null}
         <select aria-label={t("Format")} value={format} disabled={busy} onChange={(event) => setFormat(event.currentTarget.value as "mp4" | "webm")}><option value="mp4">MP4</option><option value="webm">WebM</option></select>
-        {busy ? <button type="button" disabled={uploadingExport} onClick={() => post("cancel-export")}>{uploadingExport ? t("Uploading video") : `${t("Cancel")} ${Math.round(progress * 100)}%`}</button> : <button className="cutia-export-button" type="button" disabled={!loaded || closing || importingMedia || Boolean(error)} onClick={() => { setBusy(true); setProgress(0); setError(null); post("export", { format }); }}>{t("Export")}</button>}
+        {busy ? <button type="button" disabled={uploadingExport} onClick={() => post("cancel-export")}>{uploadingExport ? t("Uploading video") : `${t("Cancel")} ${Math.round(progress * 100)}%`}</button> : <button className="cutia-export-button" type="button" disabled={!loaded || blocked || closing || importingMedia || Boolean(error)} onClick={() => { setBusy(true); setProgress(0); setError(null); post("export", { format }); }}>{t("Export")}</button>}
         <button type="button" className="cutia-close-button" aria-label={t("Close editor")} disabled={busy || closing || importingMedia} onClick={() => { if (!loaded) { props.onClose(); return; } setClosing(true); post("close"); }}>×</button>
       </div>
     </header>
@@ -431,6 +437,10 @@ function CutiaSession(props: SessionProps) {
       </footer>
     </ExecutionDialog>}
     {initial.notes.map(note => <p className="cutia-editor-notice" key={note}>{t(note)}</p>)}
+    {missing.length > 0 && <p className="cutia-editor-notice" role="alert">
+      {t("Missing media")} — {missing.join(locale.startsWith("zh") ? "、" : ", ")}
+      {blocked && <> · {t("To export, restore the files and reopen the editor, or remove the affected clips.")}</>}
+    </p>}
     {initial.added.length > 0 && <p role="status" className="cutia-editor-notice">
       {locale.startsWith("zh") ? `已添加「${initial.added.join("」、「")}」到时间轴。`
         : `Added ${initial.added.join(", ")} to the timeline.`}

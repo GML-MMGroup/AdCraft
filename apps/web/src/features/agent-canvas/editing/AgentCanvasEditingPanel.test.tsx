@@ -37,6 +37,18 @@ function editorFrame(zh = false) {
 }
 
 describe("Cutia editing host", () => {
+  it("identifies missing media in Chinese and allows export once it is unused", async () => {
+    const { send, snapshot, patchNode } = setup(editingFixture(), false, true);
+    await send("loaded", { missing: ["镜头一"], blocked: true });
+    expect(screen.getByRole("alert").textContent).toContain("素材缺失 — 镜头一");
+    const render = screen.getByRole("button", { name: "导出视频" });
+    expect(render.hasAttribute("disabled")).toBe(true);
+    expect(patchNode).not.toHaveBeenCalled();
+    snapshot.project.scenes[0].tracks[0].elements = [];
+    await send("snapshot", { snapshot, missing: ["镜头一"], blocked: false });
+    expect(render.hasAttribute("disabled")).toBe(false);
+  });
+
   it.each(["redo", "copy", "missing URL"])("waits for the selected take before starting Cutia after a %s", async mode => {
     const { workflow, node } = editingFixture();
     const manifest = node.structured_content.manifest as { video_entries: unknown[]; bgm: unknown };

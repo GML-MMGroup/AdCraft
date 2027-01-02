@@ -1,6 +1,8 @@
 import { useUiLocale } from "../../../i18n/locale.tsx";
 
 const zh: Record<string, string> = {
+  "Missing media": "素材缺失",
+  "To export, restore the files and reopen the editor, or remove the affected clips.": "如需导出，请恢复文件后重新打开剪辑器，或移除受影响的片段。",
   "The editor could not load. Reopen it to retry.": "剪辑器没有加载成功，请重新打开再试。",
   "Use the shorter cut?": "使用缩短后的剪辑？",
   "Some parts of your saved cut no longer fit. Editing or exporting this shorter cut will replace your saved cut without those parts.": "当前素材无法保留已保存剪辑中的部分片段。继续编辑或导出会覆盖原剪辑，丢失这些片段。",

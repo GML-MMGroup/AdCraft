@@ -12,6 +12,7 @@ import type {
 } from "../../src/types-v2.ts";
 import { AgentCanvasNodeCard } from "../../src/features/agent-canvas/canvas/AgentCanvasNode.tsx";
 import { AgentCanvasEditingPanel } from "../../src/features/agent-canvas/editing/AgentCanvasEditingPanel.tsx";
+import { automaticCutiaSnapshot, CUTIA_PROJECT_KEY } from "../../src/features/agent-canvas/editing/cutia/project.ts";
 import { AgentCanvasInlineWorkbench } from "../../src/features/agent-canvas/workbench/AgentCanvasInlineWorkbench.tsx";
 import {
   mergeAgentCanvasWorkflow,
@@ -208,9 +209,10 @@ v2EtagStore.set("workflow", "workflow-1", '"workflow:workflow-1:revision:8"');
 
 function workflowForScenario(): AgentCanvasWorkflowV2 {
   const scenario = new URLSearchParams(window.location.search).get("manifest");
-  if (scenario === "short") {
+  if (scenario === "short" || scenario === "fades" || scenario === "saved") {
     const result = structuredClone(initialWorkflow);
-    const manifest = result.nodes.find(node => node.node_id === "editing-1")!.structured_content.manifest as typeof editing.structured_content.manifest;
+    const editor = result.nodes.find(node => node.node_id === "editing-1")!;
+    const manifest = editor.structured_content.manifest as typeof editing.structured_content.manifest;
     manifest.timeline_duration_seconds = 2;
     manifest.video_entries[0].trim_end_seconds = 2;
     manifest.bgm.trim_end_seconds = 2;
@@ -218,6 +220,14 @@ function workflowForScenario(): AgentCanvasWorkflowV2 {
     manifest.output.fps = 10;
     result.assets.push(asset("asset-extra-shot", "video", "Extra shot"));
     result.assets = result.assets.map(asset => ({ ...asset, duration_seconds: 2, width: asset.media_type === "video" ? 320 : null, height: asset.media_type === "video" ? 180 : null, mime_type: asset.media_type === "video" ? "video/mp4" : "audio/wav" }));
+    if (scenario === "saved") {
+      const snapshot = automaticCutiaSnapshot(result, editor);
+      const shot = snapshot.project.scenes[0].tracks[0].elements[0];
+      if (shot.type !== "video") throw new Error("Expected a video");
+      Object.assign(shot, { startTime: 0.2, duration: 1.5, trimStart: 0.25, trimEnd: 0.25, muted: true });
+      shot.transform.scale = 1.25;
+      editor.parameters[CUTIA_PROJECT_KEY] = { snapshot };
+    }
     return result;
   }
   if (scenario !== "nullable" && scenario !== "invalid") return initialWorkflow;

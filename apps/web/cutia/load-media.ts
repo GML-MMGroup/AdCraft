@@ -5,6 +5,11 @@ class MediaHttpError extends Error {
   constructor(readonly status: number, readonly retryAfterMs = 0) { super(`HTTP ${status}`); }
 }
 
+export function isMissingMedia(error: unknown) {
+  return error instanceof Error && error.cause instanceof MediaHttpError
+    && (error.cause.status === 404 || error.cause.status === 409);
+}
+
 const CHUNK_SIZE = 1024 * 1024;
 const MAX_ATTEMPTS = 8;
 const REQUEST_TIMEOUT_MS = 15_000;

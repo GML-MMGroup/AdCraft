@@ -6,11 +6,12 @@ import { isCutiaSnapshot, snapshotKey, type CutiaMedia, type CutiaSnapshot } fro
 import { setLanguage } from "./adapters/i18n";
 import { _setGlobalTranslation } from "../vendor/cutia/src/lib/i18n";
 import { t } from "./adapters/i18n";
-import { downloadMedia } from "./load-media";
+import { downloadMedia, isMissingMedia } from "./load-media";
 
 export const session = decodeURIComponent(window.location.hash.slice(1));
 const requests = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 const sources = new Map<string, CutiaMedia>();
+const missing = new Set<string>();
 const uploads = new Map<string, Promise<void>>();
 let editor: EditorCore | null = null;
 let lastSnapshotKey = "";
@@ -35,11 +36,31 @@ function request<T>(type: string, payload: Record<string, unknown>, transfer: Tr
 export function currentSnapshot(): CutiaSnapshot {
   if (!editor) throw new Error("Editor is not ready.");
   const project = editor.project.getActive();
+  const scenes = editor.scenes.getScenes();
+  const keep = new Set(editor.media.getAssets().map(asset => asset.id));
+  // Undo can restore a clip independently of the media bin.
+  for (const scene of scenes) for (const track of scene.tracks) for (const item of track.elements) {
+    if ("mediaId" in item) keep.add(item.mediaId);
+  }
   // AudioBuffer, File and object URLs belong to this browser session, never to
   // the persisted project. Media references remain backend asset IDs.
   return JSON.parse(JSON.stringify({ schemaVersion: 1, project: {
-    ...project, agentMessages: undefined, scenes: editor.scenes.getScenes(),
-  }, media: [...sources.values()].filter(source => editor!.media.getAssets().some(asset => asset.id === source.id)) }, (key, value) => key === "buffer" ? undefined : value));
+    ...project, agentMessages: undefined, scenes,
+  }, media: [...sources.values()].filter(source => keep.has(source.id) || missing.has(source.id)) }, (key, value) => key === "buffer" ? undefined : value));
+}
+
+function missingMedia(snapshot: CutiaSnapshot) {
+  const loaded = new Set(editor!.media.getAssets().map(asset => asset.id));
+  const names = new Map(snapshot.media.filter(source => !loaded.has(source.id)).map(source => [source.id, source.name]));
+  let blocked = false;
+  const scene = snapshot.project.scenes.find(scene => scene.id === snapshot.project.currentSceneId);
+  for (const track of scene?.tracks ?? []) for (const item of track.elements) {
+    if ("mediaId" in item && !loaded.has(item.mediaId)) {
+      blocked = true;
+      names.set(item.mediaId, item.name || names.get(item.mediaId) || item.mediaId);
+    }
+  }
+  return { missing: [...names.values()], blocked };
 }
 
 function publishSnapshot() {
@@ -48,7 +69,7 @@ function publishSnapshot() {
   const key = snapshotKey(snapshot);
   if (key === lastSnapshotKey) return;
   lastSnapshotKey = key;
-  send("snapshot", { snapshot });
+  send("snapshot", { snapshot, ...missingMedia(snapshot) });
 }
 
 async function persistMedia(asset: MediaAsset) {
@@ -111,10 +132,15 @@ async function initialize(snapshot: CutiaSnapshot, language: string) {
       send("loading-media", { loading });
     };
     report();
-    assets.push(await loadMedia(source, (loaded, total) => {
-      progress = total ? Math.round(loaded / total * 100) : 100;
-      report();
-    }, () => report(true)));
+    try {
+      assets.push(await loadMedia(source, (loaded, total) => {
+        progress = total ? Math.round(loaded / total * 100) : 100;
+        report();
+      }, () => report(true)));
+    } catch (error) {
+      if (!isMissingMedia(error)) throw error;
+      missing.add(source.id);
+    }
     sources.set(source.id, source);
   }
   editor.media.setAssets({ assets });
@@ -125,7 +151,7 @@ async function initialize(snapshot: CutiaSnapshot, language: string) {
   editor.project.subscribe(publishSnapshot);
   editor.media.subscribe(publishSnapshot);
   onStatus({ ready: true, loading: "" });
-  send("loaded");
+  send("loaded", missingMedia(snapshot));
 }
 
 async function flush() {

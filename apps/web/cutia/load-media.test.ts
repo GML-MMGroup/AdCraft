@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { downloadMedia } from "./load-media";
+import { downloadMedia, isMissingMedia } from "./load-media";
 
 const source = { name: "BGM", url: "/api/v2/assets/music/content?v=version-1" };
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
@@ -66,7 +66,16 @@ describe("editing source download", () => {
     await vi.runAllTimersAsync();
     expect((await result).message).toContain("BGM");
     expect((await result).message).toContain("Failed to fetch");
+    expect(isMissingMedia(await result)).toBe(false);
     expect(fetcher).toHaveBeenCalledTimes(8);
+  });
+
+  it.each([403, 404, 409, 503])("only treats missing file responses as unavailable (%s)", async status => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status }));
+    const result = downloadMedia(source).catch(error => error);
+    await vi.runAllTimersAsync();
+    expect(isMissingMedia(await result)).toBe(status === 404 || status === 409);
   });
 
   it("does not retry a missing asset or request an external source", async () => {

@@ -12,7 +12,7 @@ test.beforeAll(() => {
   execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=44100", "-t", "2", join(mediaDir, "bgm.wav")]);
 });
 
-async function setup(page: Page, scenario = "short") {
+async function setup(page: Page, scenario = "short", videoStatus = () => 200) {
   let workflow: AgentCanvasWorkflowV2;
   let output: Buffer | undefined;
   const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
@@ -21,11 +21,13 @@ async function setup(page: Page, scenario = "short") {
     const path = new URL(request.url()).pathname;
     if (request.method() === "GET" && path.includes("/assets/") && path.endsWith("/content")) {
       const isAudio = path.includes("audio-source");
+      if (!isAudio && videoStatus() !== 200) return route.fulfill({ status: videoStatus() });
       await route.fulfill({ contentType: isAudio ? "audio/wav" : "video/mp4", body: path.includes("asset-export") && output ? output : readFileSync(join(mediaDir, isAudio ? "bgm.wav" : "source.mp4")) });
       return;
     }
     const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { ETag: `"workflow:workflow-1:revision:${workflow?.revision || 8}"` }, body: JSON.stringify(body) });
     if (request.method() === "GET" && path.endsWith("/assets")) return json({ workflow_id: "workflow-1", assets: workflow.assets });
+    if (request.method() === "GET" && path.endsWith("/nodes/editing-1")) return json(workflow.nodes.find(node => node.node_id === "editing-1"));
     if (request.method() === "PATCH") {
       const patch = request.postDataJSON(); writes.push({ path, body: patch });
       workflow = { ...workflow, revision: workflow.revision + 1, nodes: workflow.nodes.map(node => node.node_id === "editing-1" ? { ...node, ...patch, revision: node.revision + 1 } : node) };
@@ -65,6 +67,45 @@ async function setup(page: Page, scenario = "short") {
   const frame = page.frameLocator("iframe.cutia-editor-frame");
   return { frame, writes, getWorkflow: () => workflow, getOutput: () => output };
 }
+
+for (const status of [404, 409]) test(`keeps a missing shot (${status}) through edits and recovery`, async ({ page }) => {
+  let missing = true;
+  const { frame, writes, getWorkflow } = await setup(page, status === 409 ? "saved" : "short", () => missing ? status : 200);
+  const shot = frame.getByRole("button", { name: "Source video", exact: true });
+  const render = page.getByRole("button", { name: "Export", exact: true });
+  await expect(shot).toBeVisible({ timeout: 15000 });
+  await expect(page.getByRole("alert")).toContainText(/Missing media.*Source video/);
+  await expect(render).toBeDisabled();
+  expect(writes).toEqual([]);
+  await shot.click();
+  await page.keyboard.press("Delete");
+  await expect(render).toBeEnabled();
+  await frame.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(render).toBeDisabled();
+  await frame.getByRole("slider", { name: "Timeline ruler" }).click({ position: { x: 50, y: 8 } });
+  await frame.getByRole("button", { name: "Input BGM", exact: true }).click();
+  await frame.getByRole("button", { name: "Split element", exact: true }).click();
+  await page.getByRole("button", { name: "Close editor" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const saved = getWorkflow().nodes.find(node => node.node_id === "editing-1")!.parameters.cutia_editor_v1 as CutiaSavedState;
+  expect(saved.snapshot.media.map(m => m.id)).toEqual(["asset-video-source", "asset-audio-source"]);
+  const tracks = saved.snapshot.project.scenes[0].tracks;
+  const settings = status === 409
+    ? { startTime: 0.2, duration: 1.5, trimStart: 0.25, trimEnd: 0.25, muted: true, transform: { scale: 1.25 } }
+    : { startTime: 0, duration: 2, trimStart: 0, trimEnd: 0, muted: false, transform: { scale: 1 } };
+  expect(tracks[0].elements).toMatchObject([{ mediaId: "asset-video-source", ...settings }]);
+  expect(tracks[1].elements).toHaveLength(2);
+  await page.getByRole("button", { name: "Reopen editor" }).click();
+  await expect(shot).toBeVisible();
+  await expect(render).toBeDisabled();
+  await expect(frame.getByRole("button", { name: /^Input BGM \(/ })).toHaveCount(2);
+  await page.getByRole("button", { name: "Close editor" }).click();
+  missing = false;
+  await page.getByRole("button", { name: "Reopen editor" }).click();
+  await expect(render).toBeEnabled();
+  await expect(shot).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
 
 test("loads nullable legacy edits without writes and rejects malformed data", async ({ page }) => {
   const { frame, writes } = await setup(page, "nullable");
