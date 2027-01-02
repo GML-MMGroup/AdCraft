@@ -358,7 +358,8 @@ const installed = (log) => log.split("\n").some((line) => line.trim() === "AdCra
 async function failed(ctx, name) {
   const log = await tail(ctx.dir, name);
   return new AdcraftError("start_failed", `The ${name} process exited before AdCraft was ready.`, {
-    hint: `Check the ${name} dependencies and logs in ${ctx.dir}, then run adcraft_start again.`,
+    hint: `Check the ${name} dependencies and logs in ${ctx.dir}, then run adcraft_start again.`
+      + (["agent", "web"].includes(name) ? " With the user's permission, install: true also updates packages that are older than AdCraft." : ""),
     details: { service: name, log },
   });
 }
@@ -585,7 +586,7 @@ async function assess(ctx, result, { starting = false, install = false } = {}) {
     }
   }
   if (!needed.length) return {};
-  const { tools, missing, prerequisites } = await dependencies(ctx, needed, retry);
+  const { tools, missing, prerequisites } = await dependencies(ctx, needed, retry, install);
   if (missing.length || prerequisites.length) {
     result.missing = missing;
     result.prerequisites = prerequisites;

@@ -274,7 +274,8 @@ the app, keep the app open until AdCraft is ready and your jobs have finished.
 
 Follow [backup and maintenance](local-maintenance.md) when updating AdCraft.
 Keep the source folder in place, refresh your installation and start a new chat.
-Chats that are already open keep the version they started with.
+Chats that are already open keep the version they started with. If AdCraft's packages
+are older than its files, the assistant asks before it downloads the new ones.
 
 | Installation | Refresh | Remove |
 | --- | --- | --- |

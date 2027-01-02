@@ -346,8 +346,48 @@ async function pythonReady(python) {
   return false;
 }
 
+// patch-package changes installed files. The lock files do not show whether it did, or with which version of a patch.
+async function patched(root, installed) {
+  const folder = path.join(root, "patches");
+  const files = (await fs.readdir(folder).catch(() => [])).filter((name) => name.endsWith(".patch"));
+  const lines = (text) => text.split("\n").map((line) => line.trimEnd());
+  for (const file of files) {
+    const patch = await fs.readFile(path.join(folder, file), "utf8").catch(() => "");
+    for (const part of patch.split(/^diff --git /m).slice(1)) {
+      const name = /^\+\+\+ b\/(node_modules\/.+)$/m.exec(part)?.[1];
+      if (!name || name.split("/").includes("..")) continue;
+      // npm leaves out optional packages for other systems.
+      if (installed && !installed[/^.*node_modules\/(@[^/]+\/)?[^/]+/.exec(name)[0]]) continue;
+      const content = ["", ...lines(await fs.readFile(path.join(root, name), "utf8").catch(() => "")), ""].join("\n");
+      for (const hunk of part.split(/^(?=@@ )/m).slice(1)) {
+        // What the patch leaves here: its new lines between the unchanged ones around them.
+        const [header, ...body] = lines(hunk);
+        const count = Number(/^@@ \S+ \+\d+(?:,(\d+))?/.exec(header)?.[1] ?? 1);
+        const result = body.filter((line) => !/^[-\\]/.test(line)).slice(0, count).map((line) => line.slice(1));
+        if (!content.includes(["", ...result, ""].join("\n"))) return false;
+      }
+    }
+  }
+  return true;
+}
+
+// An update of AdCraft leaves the old npm packages in place. A package or patch that is missing ends the service at start.
+// Another version of a package rarely does, so it counts only once the user has agreed to a download.
+async function packagesCurrent(root, exact) {
+  const [wanted, installed] = await Promise.all(["package-lock.json", "node_modules/.package-lock.json"].map(async (file) => {
+    try { return JSON.parse(await fs.readFile(path.join(root, file), "utf8")).packages; } catch { return null; }
+  }));
+  if (wanted && installed) {
+    for (const [name, { version, dev, optional, devOptional, peer }] of Object.entries(wanted)) {
+      if (!name || optional || devOptional || peer) continue;
+      if (exact ? installed[name]?.version !== version : !dev && !installed[name]) return false;
+    }
+  }
+  return patched(root, installed);
+}
+
 /** Only check tools for services we need to launch. A healthy stack needs no local executables. */
-export async function dependencies(ctx, services, retry = []) {
+export async function dependencies(ctx, services, retry = [], install = false) {
   const { repo } = ctx.config;
   const paths = await searchPaths(ctx.env);
   const tools = { install: [] };
@@ -365,11 +405,14 @@ export async function dependencies(ctx, services, retry = []) {
     if (!tools.node) {
       prerequisites.push("Install Node.js 22.12 or a later 22 release with npm from https://nodejs.org/dist/latest-v22.x/ or set tools.node to its executable.");
     }
-    if (services.includes("agent") && (retry.includes("agent") || !await isFile(path.join(repo, "apps/api/agent/node_modules/tsx/package.json")))) {
-      requireInstall("agent", "Agent npm packages (tsx)");
-    }
-    if (services.includes("web") && (retry.includes("web") || !await isFile(path.join(repo, "apps/web/node_modules/vite/bin/vite.js")))) {
-      requireInstall("web", "Web npm packages (Vite)");
+    for (const [service, folder, marker, label, tool] of [
+      ["agent", "apps/api/agent", "tsx/package.json", "Agent npm packages", "tsx"],
+      ["web", "apps/web", "vite/bin/vite.js", "Web npm packages", "Vite"],
+    ]) {
+      if (!services.includes(service)) continue;
+      const root = path.join(repo, folder);
+      if (retry.includes(service) || !await isFile(path.join(root, "node_modules", marker))) requireInstall(service, `${label} (${tool})`);
+      else if (!await packagesCurrent(root, install)) requireInstall(service, `${label} (out of date)`);
     }
     if (tools.install.length && tools.node) {
       tools.npm = await findTool(ctx, [path.dirname(tools.node), ...paths], "npm");

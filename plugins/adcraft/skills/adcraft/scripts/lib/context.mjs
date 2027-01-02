@@ -5,7 +5,7 @@ import { ApiClient } from "./http.mjs";
 import { findEndpoints as locate, windowsTask } from "./stack.mjs";
 import { createStateStore, StateStore } from "./state.mjs";
 
-export const VERSION = "1.1.0";
+export const VERSION = "1.1.1";
 
 export function success({ summary, data }) {
   return { ok: data?.state !== "failed", summary, ...data };

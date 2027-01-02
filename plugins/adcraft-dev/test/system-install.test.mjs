@@ -117,6 +117,50 @@ test("the Python environment is judged by its files, and nothing in the folder i
   assert.deepEqual(await install(), ["api"], "a package is missing");
 });
 
+test("npm packages from before an update of AdCraft are found by their files", async (t) => {
+  const ctx = await fixture(t);
+  const write = async (name, content) => {
+    const file = join(ctx.config.repo, "apps/api/agent", name);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, typeof content === "string" ? content : JSON.stringify(content));
+  };
+  const check = async (install) => (await dependencies(ctx, ["agent"], [], install)).missing;
+  const outdated = ["Agent npm packages (out of date)"];
+  await write("node_modules/tsx/package.json", "{}");
+  assert.deepEqual(await check(), [], "installed without lock files");
+
+  const packages = { "": {}, "node_modules/model": { version: "1.0.0" } };
+  const lock = (more) => write("package-lock.json", { packages: { ...packages, ...more } });
+  await write("node_modules/.package-lock.json", { packages });
+  await lock({ "node_modules/for-another-system": { version: "1.0.0", optional: true }, "node_modules/tool": { version: "1.0.0", dev: true } });
+  assert.deepEqual(await check(), []);
+  await lock({ "node_modules/new": { version: "1.0.0" } });
+  assert.deepEqual(await check(), outdated, "a new package");
+  await lock({ "node_modules/model": { version: "1.0.1" } });
+  assert.deepEqual(await check(), [], "another version rarely matters, so it does not block a start");
+  assert.deepEqual(await check(true), outdated, "with permission to download, it is brought up to date");
+  await lock({});
+  assert.deepEqual(await check(true), []);
+
+  // patch-package changes an installed file, and neither lock file shows it.
+  const model = "node_modules/model/index.js";
+  await write(model, "start();\nold();\nend();\nfirst(a + b);\n");
+  const patch = (...lines) => `diff --git a/${model} b/${model}\nindex 1..2 100644\n--- a/${model}\n+++ b/${model}\n@@ -1,3 +1,${lines.length + 2} @@\n`
+    + [" start();", "-old();", ...lines.map((line) => "+" + line), " end();"].join("\n") + "\n";
+  await write("patches/model+1.0.0.patch", patch("first(a + b);"));
+  assert.deepEqual(await check(), outdated, "a patch that was never applied");
+  await write(model, "start();\nfirst(a + b);\nend();\n");
+  assert.deepEqual(await check(true), []);
+  await write("patches/for-another-system+1.0.0.patch", patch("other();").replaceAll("/model/", "/for-another-system/"));
+  assert.deepEqual(await check(true), [], "npm leaves out optional packages for other systems");
+  await write("patches/model+1.0.0.patch", patch("first(a + b);", "", "second();").replaceAll("\n", "\r\n"));
+  assert.deepEqual(await check(), outdated, "a patch that grew");
+  await write(model, "start();\nfirst(a + b);\n\nsecond();\nend();\n");
+  assert.deepEqual(await check(), []);
+  await rm(join(ctx.config.repo, "apps/api/agent", model));
+  assert.deepEqual(await check(), outdated, "the patched file is gone");
+});
+
 async function listener(t) {
   const server = createServer((req, res) => res.end(JSON.stringify({
     status: "ok", service: "AdCraft", items: [], defaults: {},
