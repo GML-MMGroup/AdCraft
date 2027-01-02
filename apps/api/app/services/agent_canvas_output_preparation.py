@@ -86,8 +86,6 @@ class AgentCanvasOutputPreparationService:
         publication: ResultPublicationContext | None = None,
         guided_media_context: GuidedMediaResultPublicationContextV1 | None = None,
     ) -> PreparedNodeResultV2:
-        # Codex documents are committed synchronously. No director work is needed.
-        effects = () if context.provider_id == "codex" else _effects(context)
         if outcome.media is not None:
             metadata = project_canvas_publication_metadata(
                 context, publication, outcome.media.metadata
@@ -168,7 +166,7 @@ class AgentCanvasOutputPreparationService:
                 update={
                     "guided_media_context": guided_media_context,
                     "provider_task_id": outcome.provider_task_id,
-                    "post_ready_effects": effects,
+                    "post_ready_effects": _effects(context),
                 }
             )
             if self._publication_intents is not None:
@@ -188,7 +186,8 @@ class AgentCanvasOutputPreparationService:
             structured_content=structured,
             guided_media_context=guided_media_context,
             provider_task_id=outcome.provider_task_id,
-            post_ready_effects=effects,
+            # Codex documents are committed synchronously.
+            post_ready_effects=() if context.provider_id == "codex" else _effects(context),
         )
 
 

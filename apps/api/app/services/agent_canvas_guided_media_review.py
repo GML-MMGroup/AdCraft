@@ -27,7 +27,6 @@ from app.schemas.agent_canvas_media_review_authority import (
     CanvasExecutionResultLineageV2,
     GuidedMediaReviewPublicationCommandV1,
 )
-from app.schemas.agent_canvas_guided_authoring_policy import GuidedMediaResultEvidenceV2
 from app.schemas.agent_canvas_guided_authoring_policy import (
     GuidedMediaResultPublicationContextV1,
 )
@@ -142,6 +141,8 @@ class GuidedMediaReviewCoordinator:
     def publish_from_effect(
         self,
         effect: CanvasPostReadyEffectV2,
+        *,
+        on_current: Callable[[object], object] | None = None,
     ) -> CanvasPostReadyEffectDispositionV1:
         """Publish review authority from one immutable terminal result effect."""
 
@@ -162,12 +163,30 @@ class GuidedMediaReviewCoordinator:
                 "guided_media_result_lineage_invalid",
                 "Post-Ready result lineage does not match the effect.",
             )
-        node = (
-            self._node_resolver(effect.workflow_id, effect.node_id) if self._node_resolver else None
-        )
+        try:
+            node = (
+                self._node_resolver(effect.workflow_id, effect.node_id)
+                if self._node_resolver
+                else None
+            )
+        except V2PersistenceError as error:
+            if error.code != "node_not_found":
+                raise
+            node = None
+        if (
+            node is None
+            or node.status != "ready"
+            or node.output_asset_id != lineage.asset_id
+            or node.output_asset_version_id != lineage.asset_version_id
+        ):
+            return CanvasPostReadyEffectDispositionV1(
+                outcome="superseded", reason_code="current_output_replaced"
+            )
+        if on_current is not None:
+            on_current(node)
         session = self._conversations.get_guidance_session_or_none(effect.workflow_id)
         plan, record = _find_plan_record(self._plans, effect.workflow_id, effect.node_id)
-        if node is None or session is None:
+        if session is None:
             return CanvasPostReadyEffectDispositionV1(
                 outcome="superseded",
                 reason_code="not_current_guided_media",
@@ -177,15 +196,10 @@ class GuidedMediaReviewCoordinator:
             == "proposal_submit_auto_result_v1"
         )
         if plan is None or record is None:
-            resumed = (
-                automatic_result_policy
-                and node.status == "ready"
-                and node.output_asset_id == lineage.asset_id
-                and self._resume_ready_manual_node_wait(
-                    workflow_id=effect.workflow_id,
-                    session=session,
-                    node_id=lineage.node_id,
-                )
+            resumed = automatic_result_policy and self._resume_ready_manual_node_wait(
+                workflow_id=effect.workflow_id,
+                session=session,
+                node_id=lineage.node_id,
             )
             return CanvasPostReadyEffectDispositionV1(
                 outcome="applied" if resumed else "superseded",
@@ -386,27 +400,18 @@ class GuidedMediaReviewCoordinator:
         """Keep new-policy publication free of a synthetic user review."""
 
         planning_wave_id = getattr(getattr(session, "journey", None), "planning_wave_id", None)
-        if not planning_wave_id:
-            raise _error(
-                "guided_planning_wave_missing",
-                "Guided result publication requires a persisted planning wave.",
+        evidence = self._result_commits.get_result_evidence(lineage.commit_id)
+        if (
+            evidence is None
+            or evidence.planning_wave_id != planning_wave_id
+            or evidence.plan_document_id != plan.document_id
+            or evidence.plan_revision > plan.revision
+            or evidence.node_revision != node.revision
+            or evidence.asset_version_id != node.output_asset_version_id
+        ):
+            return CanvasPostReadyEffectDispositionV1(
+                outcome="superseded", reason_code="not_current_guided_media"
             )
-        evidence = GuidedMediaResultEvidenceV2(
-            evidence_id=f"guided-result:{lineage.commit_id}",
-            planning_wave_id=planning_wave_id,
-            workflow_id=lineage.workflow_id,
-            node_id=lineage.node_id,
-            node_revision=getattr(node, "revision", 1),
-            operation_id=lineage.commit_id,
-            asset_id=lineage.asset_id or "",
-            asset_version_id=lineage.asset_version_id or "",
-            publication_digest=f"sha256:{effect.payload_digest}",
-            plan_document_id=plan.document_id,
-            plan_revision=plan.revision,
-            publication_receipt_id=lineage.commit_id,
-            source_generation=effect.attempt_no,
-            recorded_at=lineage.committed_at,
-        )
         if self._events is not None:
             self._events.append(
                 V2EventInsert(
@@ -423,19 +428,25 @@ class GuidedMediaReviewCoordinator:
             session=session,
             node_id=lineage.node_id,
         )
-        if self._prompt_ready_activation is not None:
+        # Automatic Storyboard admission rejects a mixed batch. BGM has its
+        # own command and must not requeue a grid if the music finishes first.
+        automatic = self._is_automatic_mode(effect.workflow_id)
+        if self._prompt_ready_activation is not None and not (
+            automatic and record.node_role == "bgm"
+        ):
             planned_node_ids = tuple(
                 record.node_id
                 for record in (
                     getattr(plan.content, "planned_nodes", None)
                     or getattr(plan.content, "node_records", ())
                 )
-                if getattr(record, "node_role", None) in {"storyboard_grid", "video_segment", "bgm"}
+                if record.node_role in {"storyboard_grid", "video_segment"}
+                or (not automatic and record.node_role == "bgm")
             )
             self._prompt_ready_activation(
                 effect.workflow_id,
                 planned_node_ids,
-                source_id=f"guided-result:{lineage.commit_id}",
+                source_id=evidence.planning_wave_id if automatic else evidence.evidence_id,
             )
         if self._media_complete is not None and record.node_role in {"video_segment", "bgm"}:
             # The last Ready Video or BGM starts Editing in every media mode.

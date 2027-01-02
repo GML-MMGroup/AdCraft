@@ -14,10 +14,12 @@ from app.persistence.agent_canvas_result_origin import is_own_file
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
+    AgentCanvasAutomaticRunCommandRow as AutomaticRun,
     AgentCanvasExecutionMemberRow as Member,
     AgentCanvasExecutionResultCommitRow as Commit,
     AgentCanvasIdempotencyRow as Replay,
     AgentCanvasNodeRow as Node,
+    AgentCanvasPostReadyEffectRow as Effect,
     AssetRow,
     AssetVersionRow,
 )
@@ -134,6 +136,27 @@ def codex_result(
         result = result.model_copy(
             update={"asset_id": asset_id, "version_id": version_id, "version_no": version_no}
         )
+        # A restart can leave a claim behind. Neither it nor an unclaimed
+        # request should buy this output on a switch back to providers.
+        connection.execute(
+            update(AutomaticRun)
+            .where(
+                AutomaticRun.workflow_id == command.workflow_id,
+                AutomaticRun.node_id == command.node_id,
+                AutomaticRun.state.in_(("pending", "claimed")),
+            )
+            .values(
+                state="submitted",
+                execution_id=command.execution_id,
+                lease_owner=None,
+                lease_expires_at=None,
+                next_attempt_at=None,
+                last_error_code=None,
+                last_error_message=None,
+                last_error_retryable=None,
+                updated_at=command.committed_at.isoformat(),
+            )
+        )
     else:
         assert prepared.structured_content is not None
         text_id, number = publish_text(
@@ -188,8 +211,8 @@ def record_attempt(
     connection: Connection,
     command: CanvasExecutionResultCommitCommandV2,
     receipt: CanvasExecutionResultCommitReceiptV2,
-) -> bool:
-    """Return whether the member's visible commit slot is occupied.
+) -> str | None:
+    """Return the existing commit ID if the member's visible slot is occupied.
 
     The schema admits one commit per (execution, member). The canvas resolves
     the visible version from that slot, including during a failed redo. Preserve
@@ -207,11 +230,18 @@ def record_attempt(
         .one_or_none()
     )
     if prior and command.outcome == "succeeded":
-        if prior["logical_result_key"].startswith("codex-task:") or prior["outcome"] != "succeeded":
+        if prior["outcome"] != "succeeded" or (
+            prior["logical_result_key"].startswith("codex-task:")
+            and not connection.scalar(
+                select(Effect.effect_id)
+                .where(Effect.source_commit_id == prior["commit_id"])
+                .limit(1)
+            )
+        ):
             _archive_receipt(connection, prior)
             prior = None
         elif receipt.version_id:
-            # The original paid commit may still own post-ready effects via a foreign key.
+            # The original commit may still own post-ready effects via a foreign key.
             # Keep its receipt and identity intact. Only the canvas version pointer moves.
             connection.execute(
                 update(Commit)
@@ -262,7 +292,7 @@ def record_attempt(
                 ),
             )
         )
-    return redo
+    return prior["commit_id"] if prior else None
 
 
 def _frozen_labels(connection: Connection, member_id: str) -> dict:

@@ -1489,6 +1489,7 @@ class AgentConversationService:
         production_journey: GuidedProductionJourneyService | None = None,
         brand_interaction_resumer: Callable[[str, str], object] | None = None,
         progressive_storyboard_advance: Callable[[str], object] | None = None,
+        resume_codex_media: Callable[[AgentCanvasWorkflowV2], bool] | None = None,
     ) -> None:
         self._workflows = workflows
         self._brand_decisions = BrandDecisionRepository(workflows.database)
@@ -1511,6 +1512,7 @@ class AgentConversationService:
         self._asset_resolver = asset_resolver
         self._brand_interaction_resumer = brand_interaction_resumer
         self._progressive_storyboard_advance = progressive_storyboard_advance
+        self._resume_codex_media = resume_codex_media
         self._session_actions = GuidanceSessionActionService()
         self._continuation_outbox = continuation_outbox or (
             AgentCanvasContinuationOutboxRepository(
@@ -1979,6 +1981,19 @@ class AgentConversationService:
             )
             if reply:
                 return self._complete_turn(turn_id, turn.workflow_id, reply)
+            if (
+                existing_session is not None
+                and existing_session.status == "active"
+                and self._resume_codex_media is not None
+                and self._resume_codex_media(workflow)
+            ):
+                return self._complete_turn(
+                    turn_id,
+                    turn.workflow_id,
+                    "正在使用 Codex 已完成的素材继续制作。"
+                    if current_response_locale.lower().startswith("zh")
+                    else "Continuing production with the media Codex already finished.",
+                )
         requirements = self._requirements.get_current_revision(turn.workflow_id)
         workflow_context = self._workflow_context.project(
             turn.workflow_id,

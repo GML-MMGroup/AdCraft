@@ -35,6 +35,7 @@ from app.persistence.project_deletion_repository import storage_key_is_reference
 from app.schemas.agent_canvas import CanvasNodeErrorV2, CanvasNodeV2, ResolvedNodeInputManifestV2
 from app.schemas.agent_canvas_ad_media import CompiledProviderPromptV2
 from app.schemas.agent_canvas_codex import CodexTaskErrorV1, CodexTaskV1
+from app.schemas.agent_canvas_guided_authoring_policy import GuidedMediaResultPublicationContextV1
 from app.schemas.agent_canvas_runtime import CanvasExecutionMembershipV2
 from app.schemas.agent_canvas_runtime_authority import (
     CanvasExecutionResultCommitCommandV2,
@@ -73,6 +74,10 @@ class CodexResultRecovery:
         committer: AgentCanvasExecutionResultCommitService,
         resume: Callable[[str], None],
         events: EventRepository,
+        *,
+        guided_media_context_resolver: Callable[
+            [NodeExecutionContext, int, str], GuidedMediaResultPublicationContextV1 | None
+        ],
     ) -> None:
         self.data_dir = data_dir.resolve()
         self.runtime = runtime
@@ -80,6 +85,7 @@ class CodexResultRecovery:
         self.committer = committer
         self.resume = resume
         self.events = events
+        self.guided_media_context_resolver = guided_media_context_resolver
 
     def sweep_handoffs(self) -> None:
         """Recover legacy accepted handoffs and reap both sides of interrupted renames."""
@@ -197,7 +203,7 @@ class CodexResultRecovery:
             if task.status == "publishing":
                 guard = NodeLeaseService(self.runtime).guard(lease)
                 prepared, lease = guard.run_with_latest_lease(
-                    lambda: self._prepare(task, member, fingerprint)
+                    lambda: self._prepare(task, member, fingerprint, lease.generation)
                 )
                 outcome = "succeeded"
                 checksum = prepared.payload_digest
@@ -222,6 +228,7 @@ class CodexResultRecovery:
                     provider_task_id=task_id,
                     outcome=outcome,
                     prepared_result=prepared,
+                    guided_media_context=prepared.guided_media_context if prepared else None,
                     error=error,
                     committed_at=datetime.now(timezone.utc),
                 )
@@ -304,7 +311,11 @@ class CodexResultRecovery:
             logger.warning("Codex handoff %s cleanup failed: %s", task_id, failure_summary(error))
 
     def _prepare(
-        self, task: CodexTaskV1, member: CanvasExecutionMembershipV2, fingerprint: str
+        self,
+        task: CodexTaskV1,
+        member: CanvasExecutionMembershipV2,
+        fingerprint: str,
+        generation: int,
     ) -> PreparedNodeResultV2:
         result = task.result
         assert result and task.brief
@@ -379,4 +390,9 @@ class CodexResultRecovery:
                 structured_content=None if media else json.loads(data),
             ),
             fingerprint=fingerprint,
+            guided_media_context=(
+                self.guided_media_context_resolver(context, generation, fingerprint)
+                if media
+                else None
+            ),
         )

@@ -13,6 +13,7 @@ from sqlalchemy.dialects import sqlite
 from sqlalchemy.sql.elements import ColumnElement
 
 from app.persistence.agent_canvas_outside_call_repository import provider_workflow
+from app.persistence.agent_canvas_post_ready_repository import provider_effect
 from app.persistence.database import resolve_v2_database_path
 from app.persistence.models import (
     AgentCanvasCodexTaskRow as CodexTask,
@@ -42,7 +43,6 @@ _HELD_FOR_PROVIDERS = {
     "agent_canvas_continuation_outbox": (("queued", "retry_wait"), ("project",)),
     "agent_canvas_prompt_preparation_outbox": (("queued",), ("node",)),
     "agent_canvas_automatic_run_commands": (("pending",), ("node",)),
-    "agent_canvas_post_ready_effects": (("queued",), ("project", "node")),
     "brand_continuations": (("queued",), ("project",)),
 }
 
@@ -107,6 +107,8 @@ def _waits_for_codex(table: Table, state: ColumnElement[str]) -> ColumnElement[b
             exists().where(same_run, running, exists().where(its_task)),
             ~exists().where(same_run, running, ~exists().where(its_task)),
         )
+    if table.name == "agent_canvas_post_ready_effects":
+        return and_(state == "queued", ~provider_effect())
     states, owners = _HELD_FOR_PROVIDERS.get(table.name, ((), ()))
     columns = {"project": ("workflow_id",), "node": ("workflow_id", "node_id")}
     allowed = (provider_workflow(*(table.c[name] for name in columns[owner])) for owner in owners)

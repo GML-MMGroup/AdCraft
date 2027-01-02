@@ -32,6 +32,7 @@ from app.persistence.agent_canvas_generation_capacity import (
     has_generation_capacity,
 )
 from app.persistence.models import (
+    AgentCanvasAutomaticRunCommandRow,
     AgentCanvasBindingRow,
     AgentCanvasExecutionAdmissionRow,
     AgentCanvasExecutionMemberRow,
@@ -2101,6 +2102,16 @@ class AgentCanvasRuntimeRepository:
         # Work that was waiting must not start, and cost, in a project the user threw away.
         if workflow is None or workflow.status == "trashed":
             raise _error("workflow_not_found", "Workflow was not found.")
+        # A Codex publication can satisfy a claimed automatic command while
+        # its worker is preparing Run. Fence that worker under the admission lock.
+        if command.idempotency_key.startswith("auto_run_") and connection.scalar(
+            select(AgentCanvasAutomaticRunCommandRow.command_id).where(
+                AgentCanvasAutomaticRunCommandRow.command_id == command.idempotency_key,
+                AgentCanvasAutomaticRunCommandRow.workflow_id == command.workflow_id,
+                AgentCanvasAutomaticRunCommandRow.state == "submitted",
+            )
+        ):
+            raise _error("agent_auto_run_claim_stale", "Automatic Run command claim is stale.")
         if not command.node_scoped and workflow.revision != command.expected_workflow_revision:
             raise _error(
                 "run_intent_stale",

@@ -7,11 +7,11 @@ import json
 from collections.abc import Callable
 from typing import cast
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.schemas.agent_canvas import node_text
+from app.schemas.agent_canvas import AgentCanvasWorkflowV2, node_text
 from app.persistence.agent_canvas_codex_results import (
     codex_result,
     record_attempt,
@@ -19,6 +19,8 @@ from app.persistence.agent_canvas_codex_results import (
     redo_row,
 )
 from app.persistence.agent_canvas_codex_text import append_text_version, text_identity
+from app.persistence.agent_canvas_codex_tasks import transaction
+from app.persistence.agent_canvas_executor_repository import executor_in_transaction
 from app.persistence.asset_library_repository import V2AssetLibraryRepository
 from app.persistence.agent_canvas_node_media import publication_target
 from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
@@ -36,9 +38,12 @@ from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
+    AgentCanvasCodexTaskRow,
     AgentCanvasExecutionMemberRow,
     AgentCanvasExecutionResultCommitRow,
     AgentCanvasExecutionRow,
+    AgentCanvasGuidanceAwaitingRow,
+    AgentCanvasGuidanceSessionRow,
     AgentCanvasNodeLeaseRow,
     AgentCanvasNodeRow,
     AgentCanvasPostReadyEffectRow,
@@ -48,6 +53,7 @@ from app.schemas.agent_canvas_runtime_authority import (
     CanvasExecutionResultCommitCommandV2,
     CanvasExecutionResultCommitReceiptV2,
     CanvasPostReadyEffectV2,
+    PreparedPostReadyEffectV2,
 )
 from app.schemas.agent_canvas_guided_authoring_policy import GuidedMediaResultEvidenceV2
 from app.schemas.agent_canvas_media_review_authority import (
@@ -412,7 +418,10 @@ class AgentCanvasResultCommitRepository:
                         event_cursor=event_cursor,
                         committed_at=command.committed_at,
                     )
-                    if not codex or not record_attempt(connection, command, receipt):
+                    prior_commit_id = (
+                        record_attempt(connection, command, receipt) if codex else None
+                    )
+                    if prior_commit_id is None:
                         connection.execute(
                             insert(AgentCanvasExecutionResultCommitRow).values(
                                 commit_id=commit_id,
@@ -445,7 +454,12 @@ class AgentCanvasResultCommitRepository:
                             else None,
                         )
                     self._insert_effects(
-                        connection, command, commit_id=commit_id, history_only=history_only
+                        connection,
+                        command,
+                        commit_id=commit_id,
+                        history_only=history_only,
+                        codex=codex,
+                        prior_commit_id=prior_commit_id,
                     )
                     if command.publication_intent_id is not None:
                         self._publication_intents.mark_committed_in_transaction(
@@ -663,6 +677,74 @@ class AgentCanvasResultCommitRepository:
                 "Stale execution result could not be reconciled.",
             ) from error
 
+    def resume_codex_media(self, workflow: AgentCanvasWorkflowV2) -> bool:
+        """On explicit continue, recover only current results without a director delivery."""
+        versions = {
+            node.output_asset_version_id
+            for node in workflow.nodes
+            if node.status == "ready" and node.output_asset_version_id
+        }
+        if not versions:
+            return False
+        task, slot = AgentCanvasCodexTaskRow, AgentCanvasExecutionResultCommitRow
+        wait, effect = AgentCanvasGuidanceAwaitingRow, AgentCanvasPostReadyEffectRow
+        resumed = False
+        with transaction(self._database) as connection:
+            if executor_in_transaction(connection, workflow.workflow_id) != "provider":
+                return False
+            rows = connection.execute(
+                select(
+                    task.task_id, task.node_id, slot.commit_id, slot.receipt_json, task.updated_at
+                )
+                .join(
+                    slot, (slot.member_id == task.member_id) & (slot.version_id == task.version_id)
+                )
+                .where(
+                    task.workflow_id == workflow.workflow_id,
+                    task.status == "succeeded",
+                    task.version_id.in_(versions),
+                )
+            ).mappings()
+            waiting = {
+                node_id
+                for ids in connection.scalars(
+                    select(wait.node_ids_json).where(
+                        wait.workflow_id == workflow.workflow_id, wait.kind == "manual_node_run"
+                    )
+                )
+                for node_id in json.loads(ids)
+            }
+            for row in rows:
+                commit_id = _commit_id(f"codex-task:{row['task_id']}")
+                kind = "advance_storyboard_progression"
+                if connection.scalar(
+                    select(effect.effect_id).where(
+                        effect.effect_id == _effect_id(commit_id, kind, 0)
+                    )
+                ):
+                    continue
+                receipt = row if row["commit_id"] == commit_id else redo_row(connection, commit_id)
+                if row["node_id"] not in waiting and (
+                    not receipt or not _receipt(receipt).guided_media_result_evidence
+                ):
+                    continue
+                _insert_effect(
+                    connection,
+                    PreparedPostReadyEffectV2(
+                        effect_type=kind, payload={"node_id": row["node_id"]}
+                    ),
+                    ordinal=0,
+                    commit_id=commit_id,
+                    slot_id=row["commit_id"],
+                    codex=True,
+                    workflow_id=workflow.workflow_id,
+                    node_id=row["node_id"],
+                    timestamp=row["updated_at"],
+                    history_only=False,
+                )
+                resumed = True
+        return resumed
+
     def list_receipts(self, execution_id: str) -> tuple[CanvasExecutionResultCommitReceiptV2, ...]:
         with self._database.engine.connect() as connection:
             rows = (
@@ -721,7 +803,7 @@ class AgentCanvasResultCommitRepository:
                             == "advance_storyboard_progression",
                         )
                         .order_by(
-                            AgentCanvasExecutionResultCommitRow.committed_at.desc(),
+                            AgentCanvasPostReadyEffectRow.created_at.desc(),
                             AgentCanvasPostReadyEffectRow.effect_id.desc(),
                         )
                         .limit(1)
@@ -1031,37 +1113,39 @@ class AgentCanvasResultCommitRepository:
         return "failed"
 
     @staticmethod
-    def _insert_effects(connection, command, *, commit_id: str, history_only: bool) -> None:
+    def _insert_effects(
+        connection,
+        command,
+        *,
+        commit_id: str,
+        history_only: bool,
+        codex: bool,
+        prior_commit_id: str | None,
+    ) -> None:
         prepared = command.prepared_result
-        if command.outcome != "succeeded" or prepared is None:
+        if command.outcome != "succeeded" or prepared is None or not prepared.post_ready_effects:
+            return
+        if codex and (
+            executor_in_transaction(connection, command.workflow_id) == "codex"
+            or not connection.scalar(
+                select(AgentCanvasGuidanceSessionRow.session_id).where(
+                    AgentCanvasGuidanceSessionRow.workflow_id == command.workflow_id
+                )
+            )
+        ):
             return
         for ordinal, effect in enumerate(prepared.post_ready_effects):
-            effect_id = (
-                "effect_"
-                + hashlib.sha256(
-                    f"{commit_id}:{effect.effect_type}:{ordinal}".encode("utf-8")
-                ).hexdigest()[:32]
-            )
-            payload_digest = _digest(effect.payload)
-            connection.execute(
-                insert(AgentCanvasPostReadyEffectRow).values(
-                    effect_id=effect_id,
-                    effect_type=effect.effect_type,
-                    source_commit_id=commit_id,
-                    workflow_id=command.workflow_id,
-                    node_id=command.node_id,
-                    payload_digest=payload_digest,
-                    payload_json=json.dumps(effect.payload, sort_keys=True),
-                    # A replay checks the effect identities even for an unpublished result.
-                    status="completed" if history_only else "queued",
-                    attempt_no=0,
-                    lease_owner_id=None,
-                    lease_generation=0,
-                    lease_expires_at=None,
-                    error_json=None,
-                    created_at=command.committed_at.isoformat(),
-                    updated_at=command.committed_at.isoformat(),
-                )
+            _insert_effect(
+                connection,
+                effect,
+                ordinal=ordinal,
+                commit_id=commit_id,
+                slot_id=prior_commit_id or commit_id,
+                codex=codex,
+                workflow_id=command.workflow_id,
+                node_id=command.node_id,
+                timestamp=command.committed_at.isoformat(),
+                history_only=history_only,
             )
 
     @staticmethod
@@ -1072,23 +1156,35 @@ class AgentCanvasResultCommitRepository:
             if command.outcome == "succeeded" and prepared is not None
             else ()
         )
+        codex = command.logical_result_key == f"codex-task:{command.provider_task_id}"
+        effects = AgentCanvasPostReadyEffectRow
         persisted = (
             connection.execute(
-                select(AgentCanvasPostReadyEffectRow)
-                .where(AgentCanvasPostReadyEffectRow.source_commit_id == commit_id)
-                .order_by(AgentCanvasPostReadyEffectRow.effect_id.asc())
+                select(effects)
+                .where(
+                    effects.workflow_id == command.workflow_id,
+                    effects.node_id == command.node_id,
+                    func.coalesce(
+                        func.json_extract(effects.payload_json, "$.codex_receipt_id"),
+                        effects.source_commit_id,
+                    )
+                    == commit_id,
+                )
+                .order_by(effects.effect_id.asc())
             )
             .mappings()
             .all()
         )
+        # A Codex receipt may have been committed without a provider director.
+        if codex and not persisted:
+            return
         expected = sorted(
             (
-                "effect_"
-                + hashlib.sha256(
-                    f"{commit_id}:{effect.effect_type}:{ordinal}".encode("utf-8")
-                ).hexdigest()[:32],
+                _effect_id(commit_id, effect.effect_type, ordinal),
                 effect.effect_type,
-                _digest(effect.payload),
+                _digest(
+                    {**effect.payload, "codex_receipt_id": commit_id} if codex else effect.payload
+                ),
             )
             for ordinal, effect in enumerate(expected_effects)
         )
@@ -1107,19 +1203,59 @@ class AgentCanvasResultCommitRepository:
             )
 
 
+def _effect_id(commit_id: str, kind: str, ordinal: int) -> str:
+    return "effect_" + hashlib.sha256(f"{commit_id}:{kind}:{ordinal}".encode()).hexdigest()[:32]
+
+
+def _insert_effect(
+    connection,
+    effect: PreparedPostReadyEffectV2,
+    *,
+    ordinal: int,
+    commit_id: str,
+    slot_id: str,
+    codex: bool,
+    workflow_id: str,
+    node_id: str,
+    timestamp: str,
+    history_only: bool,
+) -> None:
+    # An active-run redo keeps the original commit as the member's FK
+    # target. Its own immutable receipt lives in the replay ledger.
+    payload = {**effect.payload, "codex_receipt_id": commit_id} if codex else effect.payload
+    connection.execute(
+        insert(AgentCanvasPostReadyEffectRow).values(
+            effect_id=_effect_id(commit_id, effect.effect_type, ordinal),
+            effect_type=effect.effect_type,
+            source_commit_id=slot_id,
+            workflow_id=workflow_id,
+            node_id=node_id,
+            payload_digest=_digest(payload),
+            payload_json=json.dumps(payload, sort_keys=True),
+            # A replay checks the effect identities even for an unpublished result.
+            status="completed" if history_only else "queued",
+            attempt_no=0,
+            lease_generation=0,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+    )
+
+
 def _receipt(row: RowMapping) -> CanvasExecutionResultCommitReceiptV2:
     return CanvasExecutionResultCommitReceiptV2.model_validate_json(str(row["receipt_json"]))
 
 
 def _effect(row: RowMapping) -> CanvasPostReadyEffectV2:
+    payload = json.loads(str(row["payload_json"]))
     return CanvasPostReadyEffectV2(
         effect_id=str(row["effect_id"]),
         effect_type=cast(str, row["effect_type"]),
-        source_commit_id=str(row["source_commit_id"]),
+        source_commit_id=payload.get("codex_receipt_id", row["source_commit_id"]),
         workflow_id=str(row["workflow_id"]),
         node_id=str(row["node_id"]),
         payload_digest=str(row["payload_digest"]),
-        payload=json.loads(str(row["payload_json"])),
+        payload=payload,
         status=cast(str, row["status"]),
         attempt_no=int(row["attempt_no"]),
         lease_owner_id=cast(str | None, row["lease_owner_id"]),

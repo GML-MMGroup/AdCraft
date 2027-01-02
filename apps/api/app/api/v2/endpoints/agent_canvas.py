@@ -1424,6 +1424,7 @@ def create_agent_canvas_runtime(
             result_committer,
             scheduler.resume,
             event_repository,
+            guided_media_context_resolver=guided_media_contexts.resolve,
         ),
         poller=poll_provider_task,
         downloader=download_provider_task,
@@ -1597,10 +1598,13 @@ def create_agent_canvas_runtime(
         )
 
     def handle_storyboard_progression(effect) -> CanvasPostReadyEffectDispositionV1:
-        queue_scene_parent_derived_auto_run(
-            workflow_repository.get_node(effect.workflow_id, effect.node_id)
+        if runtime_repository.uses_codex(effect.workflow_id):
+            return CanvasPostReadyEffectDispositionV1(
+                outcome="deferred", reason_code="project_executor_changed"
+            )
+        return guided_media_reviews.publish_from_effect(
+            effect, on_current=queue_scene_parent_derived_auto_run
         )
-        return guided_media_reviews.publish_from_effect(effect)
 
     post_ready_effects = AgentCanvasPostReadyEffectWorker(
         AgentCanvasPostReadyEffectRepository(database, event_repository),
@@ -1782,6 +1786,7 @@ def create_agent_canvas_runtime(
         production_journey=production_journey,
         brand_interaction_resumer=resume_brand_interaction,
         progressive_storyboard_advance=resume_storyboard_progression,
+        resume_codex_media=result_commit_repository.resume_codex_media,
     )
 
     capability_execution = CapabilityExecutionService(

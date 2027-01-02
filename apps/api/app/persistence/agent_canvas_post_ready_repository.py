@@ -9,6 +9,7 @@ from typing import cast
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import V2Database
@@ -21,6 +22,21 @@ from app.schemas.agent_canvas_media_review_authority import (
     CanvasPostReadyEffectDispositionV1,
 )
 from app.schemas.v2_persistence import V2EventInsert
+
+
+def provider_effect() -> ColumnElement[bool]:
+    """Only these start. The others stay queued while Codex owns their project or node."""
+
+    effect = AgentCanvasPostReadyEffectRow
+    return and_(
+        provider_workflow(effect.workflow_id),
+        or_(
+            # The project director owns progression, even when
+            # the node's executor has changed since publication.
+            effect.effect_type == "advance_storyboard_progression",
+            provider_workflow(effect.workflow_id, effect.node_id),
+        ),
+    )
 
 
 class AgentCanvasPostReadyEffectRepository:
@@ -53,11 +69,7 @@ class AgentCanvasPostReadyEffectRepository:
                         connection.execute(
                             select(AgentCanvasPostReadyEffectRow)
                             .where(
-                                provider_workflow(AgentCanvasPostReadyEffectRow.workflow_id),
-                                provider_workflow(
-                                    AgentCanvasPostReadyEffectRow.workflow_id,
-                                    AgentCanvasPostReadyEffectRow.node_id,
-                                ),
+                                provider_effect(),
                                 or_(
                                     and_(
                                         AgentCanvasPostReadyEffectRow.status == "queued",
@@ -368,14 +380,15 @@ class AgentCanvasPostReadyEffectRepository:
 
 def _effect(row: RowMapping | dict[str, object]) -> CanvasPostReadyEffectV2:
     error_json = row.get("error_json")
+    payload = json.loads(str(row["payload_json"]))
     return CanvasPostReadyEffectV2(
         effect_id=str(row["effect_id"]),
         effect_type=cast(str, row["effect_type"]),
-        source_commit_id=str(row["source_commit_id"]),
+        source_commit_id=payload.get("codex_receipt_id", row["source_commit_id"]),
         workflow_id=str(row["workflow_id"]),
         node_id=str(row["node_id"]),
         payload_digest=str(row["payload_digest"]),
-        payload=json.loads(str(row["payload_json"])),
+        payload=payload,
         status=cast(str, row["status"]),
         attempt_no=int(row["attempt_no"]),
         lease_owner_id=cast(str | None, row["lease_owner_id"]),

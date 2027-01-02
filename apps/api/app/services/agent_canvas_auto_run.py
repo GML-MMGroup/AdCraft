@@ -109,6 +109,8 @@ class AgentCanvasAutoRunDispatcher:
             )
         except Exception as exception:  # noqa: BLE001 - isolate each durable command.
             error = _dispatch_error(exception)
+            if error.code == "agent_auto_run_claim_stale":
+                return "superseded"
             delay = min(
                 self._base_backoff * (2**command.attempt_count),
                 self._maximum_backoff,
