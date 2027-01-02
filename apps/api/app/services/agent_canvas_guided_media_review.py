@@ -58,8 +58,6 @@ MediaAction = Callable[
     GuidedMediaActionOutcome,
 ]
 
-_STORYBOARD_PLAN_CREATIVE_ROLES = frozenset({"storyboard_sequence", "storyboard_video", "bgm"})
-
 
 class GuidedMediaResultPublicationContextResolver:
     """Resolve current proposal-authorized publication identity without mutation."""
@@ -81,27 +79,16 @@ class GuidedMediaResultPublicationContextResolver:
             or getattr(journey, "journey_policy_id", None) != "proposal_submit_auto_result_v1"
         ):
             return None
-        # Nodes outside the Storyboard plan (manual or design media) publish
-        # normally, even before the guided journey has a planning wave.
-        creative_role = getattr(context.node, "creative_role", None)
-        if creative_role is not None and creative_role not in _STORYBOARD_PLAN_CREATIVE_ROLES:
-            return None
-        planning_wave_id = getattr(journey, "planning_wave_id", None)
-        if not planning_wave_id:
-            raise _error(
-                "guided_planning_wave_missing",
-                "Guided result publication requires a persisted planning wave.",
-            )
         plan, record = _find_plan_record(
             self._plans,
             context.node.workflow_id,
             context.node.node_id,
         )
-        if plan is None or record is None:
-            raise _error(
-                "guided_media_result_plan_stale",
-                "Guided result publication requires the current owning Plan.",
-            )
+        planning_wave_id = getattr(journey, "planning_wave_id", None)
+        if plan is None or record is None or not planning_wave_id:
+            # Design media, or a node that the user added, whatever its role. The file is
+            # finished and often paid for, so it is published like in any other project.
+            return None
         return GuidedMediaResultPublicationContextV1(
             planning_wave_id=planning_wave_id,
             plan_document_id=plan.document_id,
