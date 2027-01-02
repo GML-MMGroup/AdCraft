@@ -157,6 +157,8 @@ test("npm packages from before an update of AdCraft are found by their files", a
   assert.deepEqual(await check(), outdated, "a patch that grew");
   await write(model, "start();\nfirst(a + b);\n\nsecond();\nend();\n");
   assert.deepEqual(await check(), []);
+  await write("patches/model+1.0.0+001+first.patch", patch("replaced();"));
+  assert.deepEqual(await check(), [], "a later patch has changed the same lines again");
   await rm(join(ctx.config.repo, "apps/api/agent", model));
   assert.deepEqual(await check(), outdated, "the patched file is gone");
 });

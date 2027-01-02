@@ -349,23 +349,27 @@ async function pythonReady(python) {
 // patch-package changes installed files. The lock files do not show whether it did, or with which version of a patch.
 async function patched(root, installed) {
   const folder = path.join(root, "patches");
-  const files = (await fs.readdir(folder).catch(() => [])).filter((name) => name.endsWith(".patch"));
+  const files = (await fs.readdir(folder).catch(() => [])).filter((name) => name.endsWith(".patch")).sort();
   const lines = (text) => text.split("\n").map((line) => line.trimEnd());
+  // A package can have several patches. Only the last one for a file is sure to be seen in it.
+  const changes = new Map();
   for (const file of files) {
     const patch = await fs.readFile(path.join(folder, file), "utf8").catch(() => "");
     for (const part of patch.split(/^diff --git /m).slice(1)) {
       const name = /^\+\+\+ b\/(node_modules\/.+)$/m.exec(part)?.[1];
-      if (!name || name.split("/").includes("..")) continue;
-      // npm leaves out optional packages for other systems.
-      if (installed && !installed[/^.*node_modules\/(@[^/]+\/)?[^/]+/.exec(name)[0]]) continue;
-      const content = ["", ...lines(await fs.readFile(path.join(root, name), "utf8").catch(() => "")), ""].join("\n");
-      for (const hunk of part.split(/^(?=@@ )/m).slice(1)) {
-        // What the patch leaves here: its new lines between the unchanged ones around them.
-        const [header, ...body] = lines(hunk);
-        const count = Number(/^@@ \S+ \+\d+(?:,(\d+))?/.exec(header)?.[1] ?? 1);
-        const result = body.filter((line) => !/^[-\\]/.test(line)).slice(0, count).map((line) => line.slice(1));
-        if (!content.includes(["", ...result, ""].join("\n"))) return false;
-      }
+      if (name && !name.split("/").includes("..")) changes.set(name, part);
+    }
+  }
+  for (const [name, part] of changes) {
+    // npm leaves out optional packages for other systems.
+    if (installed && !installed[/^.*node_modules\/(@[^/]+\/)?[^/]+/.exec(name)[0]]) continue;
+    const content = ["", ...lines(await fs.readFile(path.join(root, name), "utf8").catch(() => "")), ""].join("\n");
+    for (const hunk of part.split(/^(?=@@ )/m).slice(1)) {
+      // What the patch leaves here: its new lines between the unchanged ones around them.
+      const [header, ...body] = lines(hunk);
+      const count = Number(/^@@ \S+ \+\d+(?:,(\d+))?/.exec(header)?.[1] ?? 1);
+      const result = body.filter((line) => !/^[-\\]/.test(line)).slice(0, count).map((line) => line.slice(1));
+      if (!content.includes(["", ...result, ""].join("\n"))) return false;
     }
   }
   return true;
