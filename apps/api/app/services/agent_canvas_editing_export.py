@@ -56,6 +56,7 @@ from app.services.agent_canvas_export_files import ExportFiles, cleanup_exports
 
 
 Clock = Callable[[], datetime]
+_EARLIER_RENDERER = "agent-canvas-composition-renderer-v4"
 
 
 class _EditingLeaseGuard:
@@ -566,21 +567,19 @@ class EditingExportService:
                 "Editing manifest changed after this export was accepted.",
             )
         resolved = self._inputs.resolve(workflow_id, node_id, manifest)
-        fingerprint = _fingerprint(
-            manifest.model_dump(mode="json"),
-            resolved,
-            _renderer_fingerprint_payload(self._renderer),
-        )
+        content = manifest.model_dump(mode="json")
+        renderer = _renderer_fingerprint_payload(self._renderer)
+        # An export that was accepted before an update of AdCraft still shows this cut.
+        renderers = (renderer, {**renderer, "contract": _EARLIER_RENDERER})
         # Existing exports predate version-bound fingerprints; retain their
         # original admission contract, never use it as new full-delivery proof.
-        if not exact_versions and fingerprint != runtime.fingerprint:
-            fingerprint = _fingerprint(
-                manifest.model_dump(mode="json"),
-                resolved,
-                _renderer_fingerprint_payload(self._renderer),
-                contract_version=2,
-            )
-        if fingerprint != runtime.fingerprint:
+        contracts: tuple[Literal[2, 3], ...] = (3,) if exact_versions else (3, 2)
+        if not any(
+            runtime.fingerprint
+            == _fingerprint(content, resolved, identity, contract_version=contract)
+            for identity in renderers
+            for contract in contracts
+        ):
             raise _error(
                 "editing_export_stale",
                 "Editing source versions changed after this export was accepted.",

@@ -17,6 +17,7 @@ from app.persistence.models import (
     AssetVersionRow as Version,
 )
 from app.persistence.project_deletion_repository import storage_key_is_referenced
+from app.services.agent_canvas_composition_renderer import AgentCanvasCompositionRenderer
 from app.services.agent_canvas_editing_commit import AgentCanvasEditingExportCommitService
 from app.services.agent_canvas_orphan_objects import AgentCanvasOrphanObjectCleanup
 from app.services.v2_storage_adapter import StorageAdapter
@@ -160,6 +161,21 @@ def test_pending_export_reference_is_released_at_terminal_commit(
             conn.scalar(select(Export.pending_storage_key).where(Export.export_id == job)) is None
         )
         assert storage_key_is_referenced(conn, key) == (ending == "restart")
+
+
+def test_an_export_accepted_before_an_update_is_finished(canvas, tmp_path, monkeypatch):
+    _, editor = _cut(canvas, make(tmp_path / "video.mp4", seconds=1.2))
+    identity = AgentCanvasCompositionRenderer.fingerprint_payload
+
+    def earlier(renderer):
+        return {**identity(renderer), "contract": "agent-canvas-composition-renderer-v4"}
+
+    with monkeypatch.context() as before:
+        before.setattr(AgentCanvasCompositionRenderer, "fingerprint_payload", earlier)
+        job = _queue_export(canvas.runtime, canvas.workflow_id, editor)
+    canvas.runtime.editing_exports.resume(job)
+    export = canvas.runtime.editing_export_repository.get(job)
+    assert export.status == "completed", export.error
 
 
 @pytest.mark.parametrize("cause", ["restore", "missing_file", "missing_receipt"])
