@@ -32,7 +32,7 @@ from app.schemas.agent_model_trace import (
 )
 from app.schemas.agent_operation_recovery import AgentOperationPolicyV2
 from app.services.agent_request_admission import admit_live_run
-from app.services.agent_canvas_outside_calls import CodexExecutorActive
+from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallUndecided
 from app.services.v2_agent_credential_broker import (
     AgentCredentialError,
     V2AgentCredentialBroker,
@@ -125,6 +125,9 @@ def require_agent_internal_auth(
 def _checked_run(settings: Settings, run_id: str, *, preflight: bool) -> AgentRunRecord:
     try:
         return admit_live_run(settings, run_id, preflight=preflight)
+    except OutsideCallUndecided as error:
+        # Without a code the agent service waits, as it does for an API that is starting.
+        raise HTTPException(status_code=503) from error
     except CodexExecutorActive as error:
         raise HTTPException(
             status_code=409,

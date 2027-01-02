@@ -1,12 +1,18 @@
 """Offline helpers shared by the canvas boundary integration tests."""
 
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from functools import cache
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 
 def block_sockets(monkeypatch):
@@ -75,6 +81,39 @@ def set_executor(client, workflow_id, executor="codex"):
     return response.json()
 
 
+@contextmanager
+def busy_database(data_dir, *, free=0):
+    """Another writer holds the database when a request asks for permission."""
+    from app.persistence.agent_canvas_outside_call_repository import (
+        AgentCanvasOutsideCallRepository,
+    )
+    from app.persistence.database import resolve_v2_database_path
+
+    decision = AgentCanvasOutsideCallRepository.decision
+    undisturbed = iter(range(free))
+
+    @contextmanager
+    def locked(self):
+        if next(undisturbed, None) is not None:
+            with decision(self) as connection:
+                yield connection
+            return
+        with closing(sqlite3.connect(resolve_v2_database_path(data_dir))) as other:
+            other.execute("BEGIN IMMEDIATE")
+            with decision(self) as connection:
+                yield connection
+
+    def impatient(connection, *_):
+        connection.execute("PRAGMA busy_timeout=20")
+
+    event.listen(Engine, "checkout", impatient)
+    try:
+        with patch.object(AgentCanvasOutsideCallRepository, "decision", locked):
+            yield
+    finally:
+        event.remove(Engine, "checkout", impatient)
+
+
 def cancel_codex_task(client, workflow_id, node_id):
     """A refused dispatch waits for Codex. Close it before the provider may try again."""
     path = f"/api/v2/workflows/{workflow_id}/codex/tasks"
@@ -97,10 +136,12 @@ def outside_calls(client, workflow_id):
 def admit_agent_send(settings, request):
     """Simulate the physical callback of an offline PiAgentRuntimeClient."""
     from app.services.agent_request_admission import admit_live_run
-    from app.services.agent_canvas_outside_calls import CodexExecutorActive
+    from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallUndecided
     from app.services.pi_agent_runtime_client import PiAgentRuntimeError
 
     try:
         admit_live_run(settings, request.run_id, preflight=False)
+    except OutsideCallUndecided as error:
+        raise PiAgentRuntimeError("agent_runtime_unavailable", str(error)) from error
     except CodexExecutorActive as error:
         raise PiAgentRuntimeError(error.code, str(error)) from error

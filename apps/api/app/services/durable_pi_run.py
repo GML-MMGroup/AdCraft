@@ -28,7 +28,7 @@ from app.schemas.agent_runtime import (
     AgentRunRequest,
     AgentRuntimeEvent,
 )
-from app.services.agent_canvas_outside_calls import CodexExecutorActive
+from app.services.agent_canvas_outside_calls import CodexExecutorActive, OutsideCallUndecided
 from app.services.agent_request_admission import check_agent_request
 from app.services.pi_agent_runtime_client import (
     PiAgentRuntimeClient,
@@ -403,6 +403,17 @@ class DurablePiRunService:
 
             try:
                 check_agent_request(database, record, preflight=True)
+            except OutsideCallUndecided as error:
+                # No model has seen the request, so waiting work may try again by itself.
+                raise PiAgentRuntimeError(
+                    "agent_runtime_unavailable",
+                    str(error),
+                    retryable=True,
+                    details={
+                        "failure_boundary": "runtime_unreachable",
+                        "model_submission_count": 0,
+                    },
+                ) from error
             except CodexExecutorActive as error:
                 # Finish the owned lease and let the turn/preparation close normally.
                 raise PiAgentRuntimeError(

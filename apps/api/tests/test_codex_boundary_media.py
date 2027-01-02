@@ -1,6 +1,7 @@
 """Run the real canvas scheduler and intercept only the outbound media transports."""
 
 from io import BytesIO
+import sqlite3
 
 import httpx
 import pytest
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from codex_boundary_support import (
     block_sockets,
+    busy_database,
     cancel_codex_task,
     outside_calls,
     set_executor,
@@ -15,6 +17,7 @@ from codex_boundary_support import (
 )
 from app.core.config import Settings
 from app.main import _recover_agent_canvas_provider_tasks, create_app
+from app.persistence.database import resolve_v2_database_path
 from app.services.agent_canvas_outside_calls import CodexExecutorActive
 from app.services.agent_canvas_provider_submission import ProviderSubmissionIntentService
 from urllib.request import OpenerDirector
@@ -162,6 +165,47 @@ def test_executor_switch_after_submission_intent_and_provider_retry(
     run(client, workflow_id, node_id, "retry-in-codex", retry=True)
     assert requests == ["submit", "submit"]
     assert outside_calls(client, workflow_id)["sent_count"] == 2
+
+
+@pytest.mark.parametrize("kind", ["image", "video", "audio"])
+def test_a_busy_database_does_not_give_a_provider_node_to_codex(media, settings, kind):
+    client, workflow_id, requests = media
+    node_id = create_node(client, workflow_id, kind)
+    with busy_database(settings.media_data_dir):
+        node = run(client, workflow_id, node_id, "busy")
+    assert node["status"] == "failed", node
+    assert node["error"]["code"] == "outside_calls_unavailable", node
+    assert requests == []
+    tasks = client.get(f"/api/v2/workflows/{workflow_id}/codex/tasks").json()
+    assert tasks["tasks"] == tasks["queued"] == []
+    run(client, workflow_id, node_id, "again", retry=True)
+    assert requests == ["submit"]
+
+
+def test_deleting_a_node_before_it_is_sent_ends_its_run(media, settings, monkeypatch):
+    client, workflow_id, requests = media
+    path = f"/api/v2/workflows/{workflow_id}"
+    node_id = create_node(client, workflow_id, "video")
+    prepare = ProviderSubmissionIntentService.prepare
+
+    def delete_at_dispatch(self, **kwargs):
+        intent = prepare(self, **kwargs)
+        etag = client.get(path).headers["etag"]
+        deleted = client.delete(f"{path}/nodes/{node_id}", headers={"If-Match": etag})
+        assert deleted.status_code == 200, deleted.text
+        return intent
+
+    monkeypatch.setattr(ProviderSubmissionIntentService, "prepare", delete_at_dispatch)
+    accepted = client.post(
+        f"{path}/runs",
+        headers={"If-Match": client.get(path).headers["etag"], "Idempotency-Key": "delete"},
+        json={"node_ids": [node_id], "scope": "selected_nodes", "source_action": "node_run"},
+    ).json()
+    assert requests == []
+    with sqlite3.connect(resolve_v2_database_path(settings.media_data_dir)) as db:
+        runs = db.execute("SELECT execution_id, status FROM agent_canvas_executions").fetchall()
+    assert runs == [(accepted["execution_id"], "cancelled")]
+    assert client.get(f"{path}/codex/tasks").json()["tasks"] == []
 
 
 def test_switch_while_resolving_audio_callback_stops_submit(media, monkeypatch):

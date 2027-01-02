@@ -908,6 +908,7 @@ export const uiMessages = {
   "Prompt input needed": "需要提示词输入",
   "Prompt preparation needs attention": "提示词准备需要处理",
   "Prompt preparation paused when execution switched to Codex.": "执行方式切换到 Codex，提示词准备已暂停。",
+  "Permission to use a model provider could not be verified. Nothing was sent. Try again.": "暂时无法确认能否使用模型服务，本次没有发出请求，请重试。",
   "Prompt preparation paused because provider charges need confirmation.": "尚未确认供应商费用，提示词准备已暂停。",
   "Open this node to continue.": "请打开这个节点继续操作。",
   "Continue preparing": "继续准备提示词",

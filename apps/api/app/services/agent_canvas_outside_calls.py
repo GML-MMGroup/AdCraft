@@ -26,8 +26,17 @@ _UNDECIDED = "Permission to use a model provider could not be verified."
 
 
 class CodexExecutorActive(V2PersistenceError):
-    def __init__(self, message: str = _CODEX) -> None:
-        super().__init__("codex_executor_active", message, stage="agent_canvas_outside_calls")
+    def __init__(self, message: str = _CODEX, *, code: str = "codex_executor_active") -> None:
+        super().__init__(code, message, stage="agent_canvas_outside_calls")
+
+
+class OutsideCallUndecided(CodexExecutorActive):
+    """Nothing was sent, as after a refusal. But nobody knows that the work belongs to Codex."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"{_UNDECIDED} Nothing was sent. Try again.", code="outside_calls_unavailable"
+        )
 
 
 def provider_enabled(database: V2Database, workflow_id: str, node_id: str | None = None) -> bool:
@@ -72,7 +81,7 @@ class OutsideCallGuard:
     ) -> None:
         """Authorize one submission. Endpoint preflights only record refusals."""
         if not workflow_id:
-            raise CodexExecutorActive(_UNDECIDED)
+            raise OutsideCallUndecided()
         try:
             with self._calls.decision() as connection:
                 try:
@@ -114,6 +123,8 @@ class OutsideCallGuard:
                 self._calls.append(connection, workflow_id, call)
         except V2PersistenceError as error:
             # A missing or unwritable audit store can never grant permission.
-            raise CodexExecutorActive(_UNDECIDED) from error
+            raise OutsideCallUndecided() from error
+        if reason == _UNDECIDED:
+            raise OutsideCallUndecided()
         if reason is not None:
             raise CodexExecutorActive(reason)

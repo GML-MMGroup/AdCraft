@@ -27,6 +27,7 @@ from app.services.pi_agent_runtime_client import (
 )
 from codex_boundary_support import (
     block_sockets,
+    busy_database,
     cancel_codex_task,
     outside_calls,
     set_executor,
@@ -368,7 +369,7 @@ def test_resolution_and_audit_errors_deny_dispatch(settings, recorder):
         wf = new_project(client)
         error = V2PersistenceError("agent_settings_unavailable", "offline")
         with patch.object(AgentCanvasExecutorRepository, "resolve", side_effect=error):
-            assert message(client, wf).status_code == 409
+            assert message(client, wf).status_code == 503
         assert outside_calls(client, wf)["refused_count"] == 1
         with sqlite3.connect(resolve_v2_database_path(settings.media_data_dir)) as db:
             db.execute(
@@ -377,7 +378,7 @@ def test_resolution_and_audit_errors_deny_dispatch(settings, recorder):
             )
         accepted = message(client, wf)
         turn = client.get(f"/api/v2/workflows/{wf}/chat/turns/{accepted.json()['turn_id']}")
-        assert turn.json()["error_code"] == "codex_executor_active", turn.text
+        assert turn.json()["error_code"] == "agent_runtime_unavailable", turn.text
         assert recorder == [] and outside_calls(client, wf)["sent_count"] == 0
 
 
@@ -729,6 +730,55 @@ def test_prompt_worker_resumes_or_finishes_interrupted_attempt(settings, recorde
             else:
                 assert prepared.status == "ready" and cycle.completed == 1, prepared
                 assert report["sent_count"] == 1 and recorder == ["author_role_brief"]
+        finally:
+            runtime.database.dispose()
+
+
+def test_a_busy_database_only_delays_the_director(settings, recorder):
+    with TestClient(create_app(settings)) as client:
+        wf = new_project(client)
+        with busy_database(settings.media_data_dir):
+            refused = message(client, wf)
+        assert refused.status_code == 503, refused.text
+        assert refused.json()["detail"]["code"] == "outside_calls_unavailable"
+        with busy_database(settings.media_data_dir, free=1):
+            accepted = message(client, wf)
+        assert accepted.status_code == 202, accepted.text
+        url = f"/api/v2/workflows/{wf}/chat/turns/{accepted.json()['turn_id']}"
+        turn = client.get(url).json()
+        assert turn["status"] == "failed" and turn["retryable"], turn
+        assert turn["error_code"] == "agent_runtime_unavailable", turn
+        assert "Codex" not in turn["error_message"] and recorder == []
+        again = client.post(
+            f"{url}/retry",
+            json={"expected_session_revision": 0, "expected_workflow_revision": 1},
+            headers={"Idempotency-Key": "again"},
+        )
+        assert again.status_code == 202, again.text
+        assert recorder == ["decide_turn_intent", "workflow_conversation"]
+
+
+def test_a_busy_database_only_delays_a_prompt(settings, recorder):
+    with (
+        TestClient(create_app(settings)) as client,
+        patch.object(PiAgentRuntimeClient, "health"),
+    ):
+        wf = new_project(client)
+        runtime = create_agent_canvas_runtime(settings, bootstrap_model_policy=False)
+        try:
+            node = queue_prompt(runtime, wf)
+            worker = runtime.prompt_preparation_worker
+            with busy_database(settings.media_data_dir):
+                cycle = worker.run_once()
+            waiting = runtime.workflows.get_node(wf, node).prompt_preparation
+            assert cycle.retried == 1 and waiting.error is None, waiting
+            assert len(snapshot(settings)["agent_runs"]) == 1 and recorder == []
+            later = datetime.now(timezone.utc) + timedelta(minutes=1)
+            with patch.object(worker, "_clock", lambda: later):
+                cycle = worker.run_once()
+            prepared = runtime.workflows.get_node(wf, node).prompt_preparation
+            assert cycle.completed == 1 and prepared.status == "ready", prepared
+            assert recorder == ["author_role_brief"]
         finally:
             runtime.database.dispose()
 
