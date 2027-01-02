@@ -134,7 +134,7 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
       if (warning) {
         data.warnings = [warning];
         if (status === "ready" && web) {
-          summary = "AdCraft is running at " + web + ".";
+          summary = "AdCraft is running at " + web + "." + (data.project || mock ? "" : " Model providers need keys.");
           if (data.project) follow("adcraft_open", { page: "models" }, "API Space is where the user sets up provider models.");
           if (selected) {
             data.next.unshift({ tool: "adcraft_takeover", arguments: { project_id: data.project.id, use_codex: true },
@@ -148,8 +148,8 @@ async function report(ctx, { mock, sessionBound, stoppable, ...stack }, listMode
     }
   }
   if (status === "ready" && (data.project ? selected?.generation_executor === "codex" : data.codex_supported)) {
-    summary += zh ? "模型服务需要密钥。Codex 可使用本次会话的工具制作内容，无需模型服务密钥。"
-      : " Model providers need keys. Codex can create content without a provider key using this conversation's tools.";
+    summary += zh ? "Codex 可使用本次会话的工具制作内容，无需模型服务密钥。"
+      : " Codex can create content without a provider key using this conversation's tools.";
   }
   if (data.codex_supported === false) (data.warnings ??= []).push(updateRequired().message);
   if (sessionBound) {

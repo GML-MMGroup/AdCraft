@@ -127,7 +127,9 @@ for (const op of [status, start]) {
 
   test(op.name + " keeps the usual project link when real defaults are ready", async (t) => {
     const { ctx } = await catalog(t, { items: [...fake, ...real] });
-    const { data } = await op(ctx);
+    const { data, summary } = await op(ctx);
+    assert.match(summary, /Codex.*without a provider key/i);
+    assert.doesNotMatch(summary, /providers need/i, "the providers have their keys");
     assert.equal(data.warnings, undefined);
     assert.equal(data.providers_needing_keys, undefined);
     assert.deepEqual(data.next[0].arguments, { page: "projects" });
