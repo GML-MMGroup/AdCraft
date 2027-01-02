@@ -5,12 +5,12 @@ import { HealthContext } from "../app/HealthContext.ts";
 import { LocaleProvider, type AppLocale } from "../i18n/locale.tsx";
 import { useCodexProject } from "../features/agent-canvas/codex/useCodexProject.ts";
 import { agentCanvasApi } from "../api/agentCanvasApi.ts";
-import type { AgentCanvasWorkflowV2, GenerationExecutorV1 } from "../types-v2.ts";
+import type { AgentCanvasWorkflowV2, AgentExecutionSettingsV2, GenerationExecutorV1 } from "../types-v2.ts";
 import { Layout } from "./Layout.tsx";
 
 const workflow = { workflow_id: "one", nodes: [] } as unknown as AgentCanvasWorkflowV2;
 function Project({ executor }: { executor: GenerationExecutorV1 }) {
-  useCodexProject(workflow, executor, null);
+  useCodexProject(workflow, { generation_executor: executor } as AgentExecutionSettingsV2, null);
   return null;
 }
 

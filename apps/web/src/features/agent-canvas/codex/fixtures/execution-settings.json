@@ -5,6 +5,9 @@
   "provider_node_ids": [
     "node_clip_3"
   ],
+  "codex_node_ids": [
+    "node_clip_1"
+  ],
   "revision": 2,
   "created_at": "2026-12-30T10:05:42Z",
   "updated_at": "2026-12-30T10:05:42Z"

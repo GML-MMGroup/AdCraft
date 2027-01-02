@@ -58,7 +58,8 @@ def test_takeover_reports_retained_pins_and_requires_confirmation(media):
     assert client.put(target, json={"executor": "provider"}).status_code == 200
     takeover = set_executor(client, wf)
     assert takeover["provider_node_ids"] == [node_id]
-    assert client.get(f"{path}/agent-settings").json()["provider_node_ids"] == [node_id]
+    settings = client.get(f"{path}/agent-settings").json()
+    assert settings["provider_node_ids"] == [node_id] and settings["codex_node_ids"] == []
     state = client.get(f"{path}/codex").json()
     assert state["provider_node_ids"] == [node_id]
     assert [n["node_id"] for n in state["nodes"] if n["executor"] == "provider"] == [node_id]
@@ -73,6 +74,9 @@ def test_takeover_reports_retained_pins_and_requires_confirmation(media):
     )
     assert client.put(target, json={"executor": "inherit"}).status_code == 200
     assert client.get(f"{path}/codex").json()["provider_node_ids"] == []
+    assert client.put(target, json={"executor": "codex"}).status_code == 200
+    settings = client.get(f"{path}/agent-settings").json()
+    assert settings["provider_node_ids"] == [] and settings["codex_node_ids"] == [node_id]
 
 
 def test_project_consent_must_be_a_json_boolean(media):

@@ -1,8 +1,8 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { WorkflowExecutorContext } from "../../../app/WorkflowExecutorContext.ts";
 import type { CodexCanvas } from "./context.ts";
-import type { AgentCanvasWorkflowV2, CanvasRuntimeEventV2, GenerationExecutorV1 } from "../../../types-v2.ts";
-import { getCodexBrief, getCodexProject } from "./api.ts";
+import type { AgentCanvasWorkflowV2, AgentExecutionSettingsV2, CanvasRuntimeEventV2 } from "../../../types-v2.ts";
+import { getCodexProject } from "./api.ts";
 import type { CodexProjectStateV1, NodeExecutorV1 } from "./wire.ts";
 
 function needsUpdates(state: CodexProjectStateV1) {
@@ -13,11 +13,12 @@ function needsUpdates(state: CodexProjectStateV1) {
 
 export function useCodexProject(
   workflow: AgentCanvasWorkflowV2 | null,
-  executor: GenerationExecutorV1 | undefined,
+  settings: AgentExecutionSettingsV2 | null,
   event: CanvasRuntimeEventV2 | null,
   settingsRevision = 0,
 ) {
   const workflowId = workflow?.workflow_id ?? "";
+  const executor = settings?.generation_executor;
   const isCodex = executor === "codex";
   const setHeader = useContext(WorkflowExecutorContext);
   useLayoutEffect(() => {
@@ -34,15 +35,25 @@ export function useCodexProject(
   } | null>(null);
   const current = snapshot?.workflowId === workflowId ? snapshot : null;
   const state = current?.state ?? null;
-  const [discovered, setDiscovered] = useState<{ workflowId: string; ids: Set<string> } | null>(null);
-  const known = discovered?.workflowId === workflowId ? discovered.ids : null;
-  const mixed = known?.size ? known : null;
+  // A node switched on this page uses Codex even before the project has been read.
+  const [picked, setPicked] = useState<{ workflowId: string; nodeId: string } | null>(null);
+  const unread = executor === "provider" && !state && (!current || current.failed);
+  const mixed = useMemo(() => new Set([
+    ...(unread ? settings?.codex_node_ids ?? [] : []),
+    ...(picked?.workflowId === workflowId ? [picked.nodeId] : []),
+  ]), [unread, settings, picked, workflowId]);
+  // Codex can still hold work from before the project went back to the providers.
+  const [opened, setOpened] = useState<{ workflowId: string; busy: boolean } | null>(null);
+  if (workflow && executor && opened?.workflowId !== workflowId) {
+    setOpened({ workflowId, busy: workflow.nodes.some(node =>
+      ["queued", "waiting", "running"].includes(node.latest_attempt?.status ?? "")) });
+  }
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   const onExecutorChanged = useCallback((result: NodeExecutorV1) => {
     if (result.workflow_id !== workflowId) return;
     const { node_id, choice, executor } = result;
-    if (executor === "codex") setDiscovered({ workflowId, ids: new Set([node_id]) });
+    setPicked(executor === "codex" ? { workflowId, nodeId: node_id } : null);
     setSnapshot(previous => {
       if (previous?.workflowId !== workflowId || !previous.state) return previous;
       const { state } = previous;
@@ -59,7 +70,7 @@ export function useCodexProject(
   const nodeIds = JSON.stringify([...nodeTitles.keys()].sort());
   const executors = useMemo(() => new Map(state?.nodes.map(node => [node.node_id, node.executor])), [state]);
   const usesCodex = useCallback((nodeId: string) =>
-    executors.has(nodeId) ? executors.get(nodeId) === "codex" : Boolean(mixed?.has(nodeId)),
+    executors.has(nodeId) ? executors.get(nodeId) === "codex" : mixed.has(nodeId),
   [executors, mixed]);
   const update = event?.workflow_id === workflowId ? event : null;
   const changed = update && update !== current?.update;
@@ -71,27 +82,12 @@ export function useCodexProject(
       ? "unavailable" : "ready";
 
   // Ordinary edits and provider runs also send events. Those say nothing about Codex.
-  const news = changed && (update.event_type === "codex_task_updated" || update.payload?.executor === "codex" || state);
-  // The brief shows the next executor. For work in flight, read the actual
-  // assignments instead, still using a single request on provider cold start.
-  const discover = executor === "provider" && nodeTitles.size > 0 && !current && !mixed && !news;
-  const checkAssignments = discover && !known && workflow?.nodes.some(node =>
-    ["queued", "waiting", "running"].includes(node.latest_attempt?.status ?? ""));
-  useEffect(() => {
-    if (!discover || checkAssignments) return;
-    const controller = new AbortController();
-    async function readChoices() {
-      const brief = await getCodexBrief(workflowId, controller.signal);
-      if (controller.signal.aborted || brief.workflow_id !== workflowId) return;
-      const ids = new Set(brief.nodes.filter(node => node.executor === "codex").map(node => node.node_id));
-      setDiscovered({ workflowId, ids });
-    }
-    void readChoices().catch(() => { /* Older installations have no project brief. */ });
-    return () => controller.abort();
-  }, [discover, checkAssignments, workflowId, settingsRevision]);
-
+  const news = changed && (update.event_type === "codex_task_updated" || update.payload?.executor === "codex"
+    || update.payload?.node_executor === "provider" || state);
+  const firstRead = executor === "provider" && !current &&
+    (settings?.provider_node_ids?.length || opened?.busy);
   const enabled = Boolean(workflowId && (
-    checkAssignments || isCodex || (state && needsUpdates(state)) || mixed ||
+    firstRead || isCodex || (state && needsUpdates(state)) || mixed.size ||
     (state && state.generation_executor !== executor) || news
   ));
 
@@ -109,7 +105,7 @@ export function useCodexProject(
         const ordinary = executor === "provider" && !needsUpdates(next) &&
           next.nodes.every(node => node.executor_source === "project");
         setSnapshot({ workflowId, settingsRevision, update, state: ordinary ? null : next, failed: false });
-        setDiscovered(null);
+        setPicked(null);
       } catch {
         // Keep the last picture and task status, but do not authorize another run with stale choices.
         if (!controller.signal.aborted) setSnapshot(previous => ({

@@ -4,7 +4,6 @@ import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 import {
   assembleFilm,
   cancelCodexTask,
-  getCodexBrief,
   getCodexProject,
   getCodexTask,
   getFilm,
@@ -12,7 +11,6 @@ import {
   restoreNodeVersion,
   setNodeExecutor,
 } from "./api.ts";
-import brief from "./fixtures/brief.json";
 import claim from "./fixtures/claim.json";
 import film from "./fixtures/film.incomplete.json";
 import executor from "./fixtures/node-executor.json";
@@ -40,7 +38,7 @@ describe("Codex canvas API", () => {
   it("uses the settings revision and sends only the requested fields", async () => {
     const settings = {
       workflow_id: "w f", revision: 8, created_at: project.updated_at, updated_at: project.updated_at,
-      generation_executor: "codex", provider_node_ids: [], media_execution_mode: "manual",
+      generation_executor: "codex", provider_node_ids: [], codex_node_ids: [], media_execution_mode: "manual",
     };
     for (const request of [
       { generation_executor: "codex" },
@@ -53,18 +51,12 @@ describe("Codex canvas API", () => {
     }
   });
 
-  it("does a single abortable read of the project brief with effective executors", async () => {
-    const verify = captureRequest(brief);
-    const { signal } = new AbortController();
-    expect(await getCodexBrief("w f", signal)).toEqual(brief);
-    verify("/codex/brief", "GET");
-    expect(fetch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ signal, cache: "no-store" }));
-  });
-
   it("reads project status and task briefs and cancels only a single task, without a body", async () => {
     const read = captureRequest(project);
-    expect(await getCodexProject("w f")).toEqual(project);
+    const { signal } = new AbortController();
+    expect(await getCodexProject("w f", signal)).toEqual(project);
     read("/codex", "GET");
+    expect(fetch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ signal, cache: "no-store" }));
     const task = captureRequest(claim.task);
     expect(await getCodexTask("w f", "t/1")).toEqual(claim.task);
     task("/codex/tasks/t%2F1", "GET");

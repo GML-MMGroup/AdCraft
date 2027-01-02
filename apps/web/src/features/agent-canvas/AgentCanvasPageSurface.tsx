@@ -299,8 +299,7 @@ export function AgentCanvasPage() {
   const workflowId = workflow?.workflow_id ?? "";
   const execution = useAgentCanvasExecutionSettings(workflowId, live.state.settingsRevision);
   const settingsPending = !execution.settings;
-  const codex = useCodexProject(workflow, execution.settings?.generation_executor,
-    live.state.codexEvent, live.state.settingsRevision);
+  const codex = useCodexProject(workflow, execution.settings, live.state.codexEvent, live.state.settingsRevision);
   const { isCodex, usesCodex, executorStatus, refresh: refreshCodex } = codex;
   const executorsReady = !settingsPending && executorStatus === "ready";
   const films = useFilmChecks(workflow, isCodex);

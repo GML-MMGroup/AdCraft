@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { V2ContractValidationError } from "../../../api/v2ContractValidationError.ts";
 import { filmProblems } from "../editing/filmMessages.ts";
 import { normalizeAgentExecutionSettingsV2 } from "../model/normalizers.ts";
-import brief from "./fixtures/brief.json";
 import claim from "./fixtures/claim.json";
 import settings from "./fixtures/execution-settings.json";
 import finalFilm from "./fixtures/film.final.json";
@@ -16,7 +15,6 @@ import session from "./fixtures/session.json";
 import tasks from "./fixtures/tasks.json";
 import versions from "./fixtures/versions.json";
 import {
-  normalizeCodexProjectBriefV1,
   normalizeCodexProjectStateV1,
   normalizeCodexSessionV1,
   normalizeCodexTaskV1,
@@ -58,7 +56,7 @@ describe("Codex canvas response contracts", () => {
       created_at: project.updated_at, updated_at: project.updated_at,
     };
     expect(normalizeAgentExecutionSettingsV2(legacy)).toEqual({
-      ...legacy, generation_executor: "provider", provider_node_ids: [],
+      ...legacy, generation_executor: "provider", provider_node_ids: [], codex_node_ids: [],
     });
     for (const generation_executor of ["provider", "codex"]) {
       const current = { ...settings, generation_executor };
@@ -71,7 +69,6 @@ describe("Codex canvas response contracts", () => {
   });
 
   it("preserves all fields from the example responses consumed by the canvas", () => {
-    expect(normalizeCodexProjectBriefV1(brief)).toEqual(brief);
     expect(normalizeCodexProjectStateV1(project)).toEqual(project);
     expect(normalizeCodexProjectStateV1(waiting)).toEqual(waiting);
     expect(normalizeCodexSessionV1(session)).toEqual(session);
@@ -86,25 +83,6 @@ describe("Codex canvas response contracts", () => {
       expect(normalizeFilmCheckV1(film)).toEqual(film);
       const assembled = { changed: false, film };
       expect(normalizeFilmAssembleResultV1(assembled)).toEqual(assembled);
-    }
-  });
-
-  it("distinguishes the project executor from a node override in the brief", () => {
-    const mixed = normalizeCodexProjectBriefV1({
-      ...brief, generation_executor: "provider",
-      nodes: [{ ...brief.nodes[0], executor: "provider" }, brief.nodes[1]],
-    });
-    expect(mixed.generation_executor).toBe("provider");
-    expect(mixed.nodes.map(node => node.executor)).toEqual(["provider", "codex"]);
-    for (const patch of [
-      { nodes: [{ ...brief.nodes[0], executor: "inherit" }] },
-      { nodes: [{ ...brief.nodes[0], unexpected: true }] },
-      { open_question: { ...brief.open_question, options: [null] } },
-      { materials: [{ ...brief.materials[0], content_url: null }] },
-      { facts: [{ ...brief.facts[0], decided_by: "agent" }] },
-      { plan: { ...brief.plan, item_count: -1 } },
-    ]) {
-      expect(() => normalizeCodexProjectBriefV1({ ...brief, ...patch })).toThrow(V2ContractValidationError);
     }
   });
 

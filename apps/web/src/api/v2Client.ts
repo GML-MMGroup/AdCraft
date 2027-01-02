@@ -223,7 +223,6 @@ import {
 } from "../features/agent-canvas/model/normalizers.ts";
 import {
   type NodeExecutorChoiceV1,
-  normalizeCodexProjectBriefV1,
   normalizeCodexProjectStateV1,
   normalizeCodexTaskV1,
   normalizeFilmAssembleResultV1,
@@ -837,14 +836,6 @@ export const v2Api = {
       `/workflows/${encodeURIComponent(workflowId)}/codex`,
       { signal },
       normalizeCodexProjectStateV1,
-    );
-  },
-
-  getCodexBrief(workflowId: string, signal?: AbortSignal) {
-    return requestV2(
-      `/workflows/${encodeURIComponent(workflowId)}/codex/brief`,
-      { signal },
-      normalizeCodexProjectBriefV1,
     );
   },
 

@@ -1962,6 +1962,7 @@ export interface AgentExecutionSettingsV2 {
   media_execution_mode: AgentMediaExecutionModeV2;
   generation_executor: GenerationExecutorV1;
   provider_node_ids: string[];
+  codex_node_ids: string[];
   revision: number;
   created_at: string;
   updated_at: string;

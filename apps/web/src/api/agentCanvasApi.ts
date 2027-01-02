@@ -16,7 +16,6 @@ export const agentCanvasApi = {
   agentCanvasExecutionSettings: v2Api.agentCanvasExecutionSettings,
   patchAgentCanvasExecutionSettings: v2Api.patchAgentCanvasExecutionSettings,
   getCodexProject: v2Api.getCodexProject,
-  getCodexBrief: v2Api.getCodexBrief,
   getCodexTask: v2Api.getCodexTask,
   cancelCodexTask: v2Api.cancelCodexTask,
   setNodeExecutor: v2Api.setNodeExecutor,

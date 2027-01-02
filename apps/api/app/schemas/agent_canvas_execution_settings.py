@@ -26,6 +26,7 @@ class AgentExecutionSettingsV2(_ExecutionSettingsModel):
     media_execution_mode: MediaExecutionModeV2
     generation_executor: GenerationExecutorV1 = "provider"
     provider_node_ids: tuple[str, ...] = ()
+    codex_node_ids: tuple[str, ...] = ()
     revision: int = Field(ge=1)
     created_at: datetime
     updated_at: datetime

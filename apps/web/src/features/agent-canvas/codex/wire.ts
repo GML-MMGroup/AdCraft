@@ -16,7 +16,6 @@ import {
 } from "./taskWire.ts";
 
 export type { GenerationExecutorV1 } from "../../../types-v2.ts";
-export * from "./briefWire.ts";
 export type * from "./taskWire.ts";
 export { normalizeCodexTaskV1 } from "./taskWire.ts";
 

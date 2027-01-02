@@ -2,8 +2,6 @@ import { agentCanvasApi } from "../../../api/agentCanvasApi.ts";
 
 export const getCodexProject: typeof agentCanvasApi.getCodexProject =
   (...args) => agentCanvasApi.getCodexProject(...args);
-export const getCodexBrief: typeof agentCanvasApi.getCodexBrief =
-  (...args) => agentCanvasApi.getCodexBrief(...args);
 export const getCodexTask: typeof agentCanvasApi.getCodexTask =
   (...args) => agentCanvasApi.getCodexTask(...args);
 export const cancelCodexTask: typeof agentCanvasApi.cancelCodexTask =

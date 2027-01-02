@@ -200,8 +200,10 @@ class AgentCanvasExecutionSettingsRepository:
 
 def _settings(connection: Connection, row: RowMapping) -> AgentExecutionSettingsV2:
     choices = live_node_choices(connection, row["workflow_id"])
+    providers = provider_node_ids(choices)
+    codex = tuple(node_id for node_id in choices if node_id not in providers)
     return AgentExecutionSettingsV2.model_validate(
-        {**row, "provider_node_ids": provider_node_ids(choices)}
+        {**row, "provider_node_ids": providers, "codex_node_ids": codex}
     )
 
 
