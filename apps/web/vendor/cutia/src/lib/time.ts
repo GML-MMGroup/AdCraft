@@ -23,7 +23,6 @@ export function formatTimeCode({
 	const minutes = Math.floor((timeInSeconds % 3600) / 60);
 	const seconds = Math.floor(timeInSeconds % 60);
 	const centiseconds = Math.floor((timeInSeconds % 1) * 100);
-	const frames = fps ? Math.floor((timeInSeconds % 1) * fps) : 0;
 
 	switch (format) {
 		case "MM:SS":
@@ -32,9 +31,13 @@ export function formatTimeCode({
 			return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
 		case "HH:MM:SS:CS":
 			return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}:${centiseconds.toString().padStart(2, "0")}`;
-		case "HH:MM:SS:FF":
+		case "HH:MM:SS:FF": {
 			if (!fps) throw new Error("FPS is required for HH:MM:SS:FF format");
+			// The fractional second inherits the rounding error of the full timestamp.
+			const tolerance = Number.EPSILON * Math.max(1, timeInSeconds);
+			const frames = Math.min(Math.ceil(fps) - 1, Math.floor(((timeInSeconds % 1) + tolerance) * fps));
 			return `${hours.toString().padStart(2, "0")}:${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}:${frames.toString().padStart(2, "0")}`;
+		}
 	}
 }
 
