@@ -1,9 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import OpenAI from "openai";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
+import { ModelAdmission, modelClient } from "../src/model-client.js";
 import { PiModelAdapter } from "../src/pi-model-adapter.js";
 import { PiStructuredTransportRouter } from "../src/pi-structured-transport.js";
 import { PythonInternalClient } from "../src/python-internal-client.js";
@@ -111,12 +114,36 @@ it.each(["structured repair", "capability fallback", "transport retry", "streame
     await expect(provider.run()).resolves.toMatchObject(accepted);
     expect(provider.history).toEqual(["admit", "send", "admit", "send"]);
     for (const [, init] of provider.send.mock.calls) {
-      expect(init?.redirect).toBe("error");
       expect(typeof init?.body).toBe("string");
     }
   },
 );
 
+it("reaches a provider that redirects, as part of the permitted request", async () => {
+  const server = createServer((request, response) => {
+    if (request.url === "/old/chat/completions") {
+      response.writeHead(307, { location: "/new/chat/completions" }).end();
+    } else {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ choices: [{ message: { content: request.url } }] }));
+    }
+  });
+  await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
+  try {
+    const admitOutsideCall = vi.fn(async () => {});
+    const client = modelClient({
+      admission: new ModelAdmission({ admitOutsideCall }, "run"),
+      apiKey: "fixture",
+      baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/old`,
+    });
+    const answer = await client.chat.completions.create({ model: "fixture", messages: [] });
+    expect(answer.choices[0]?.message.content).toBe("/new/chat/completions");
+    expect(admitOutsideCall).toHaveBeenCalledOnce();
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});
 it.each([true, false])("admits each SDK retry when switching is %s", async switched => {
   const { run, history, send } = fixture("SDK retry", switched);
   vi.useFakeTimers();

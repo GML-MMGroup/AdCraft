@@ -24,7 +24,6 @@ export class ModelAdmission {
   }
 
   readonly fetch: typeof fetch = async (input, init) => {
-    const options = { ...init, redirect: "error" as const };
     try {
       this.throwIfRefused();
       await this.python.admitOutsideCall(this.runId);
@@ -38,7 +37,7 @@ export class ModelAdmission {
       return new Response(null, { status: 403, headers: { "x-should-retry": "false" } });
     }
     this.#submissions++;
-    return fetch(input, options);
+    return fetch(input, init);
   };
 
   // Pi can turn exceptions into stream events. Keep the trusted failure out of provider data.
