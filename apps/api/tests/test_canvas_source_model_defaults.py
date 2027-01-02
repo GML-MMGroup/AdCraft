@@ -1,12 +1,15 @@
 """Uploaded references must be usable without configuring their generation model."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+from threading import Barrier, Event
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
 from app.main import create_app
+from app.services.v2_final_composition_renderer import V2MediaProbe
 from codex_boundary_support import sample_video
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
@@ -54,6 +57,26 @@ def upload(client, path, media_type):
     )
     assert uploaded.status_code == 201, uploaded.json()
     return uploaded.json()["asset"]
+
+
+def test_checking_a_video_blocks_neither_other_requests_nor_a_repeated_upload(canvas, monkeypatch):
+    client, path, _ = canvas
+    checking, answered = Barrier(3), Event()
+    probe = V2MediaProbe.__call__
+
+    def slow_probe(*args):
+        checking.wait(10)
+        assert answered.wait(10)
+        return probe(*args)
+
+    monkeypatch.setattr(V2MediaProbe, "__call__", slow_probe)
+    with ThreadPoolExecutor(2) as pool:
+        uploads = [pool.submit(upload, client, path, "video") for _ in range(2)]
+        checking.wait(10)
+        assert client.get(path).status_code == 200
+        answered.set()
+        first, second = (item.result() for item in uploads)
+    assert first == second
 
 
 def test_remake_can_bind_uploaded_image_to_selected_video_model_without_defaults(canvas):

@@ -3122,7 +3122,7 @@ def create_remake_clip(
     response_model=ProjectAssetUploadResponseV2,
     status_code=status.HTTP_201_CREATED,
 )
-async def upload_asset(
+def upload_asset(
     workflow_id: str,
     runtime: Annotated[AgentCanvasRuntime, Depends(get_agent_canvas_runtime)],
     file: Annotated[UploadFile, File()],
@@ -3141,7 +3141,7 @@ async def upload_asset(
             workflow_id,
             filename=file.filename or "upload",
             mime_type=file.content_type or "",
-            content=await file.read(),
+            content=file.file.read(),
             title=parsed.title,
             media_type=parsed.media_type,
             idempotency_key=idempotency_key,

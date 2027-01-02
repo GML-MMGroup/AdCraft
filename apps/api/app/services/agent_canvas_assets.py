@@ -432,6 +432,18 @@ class AgentCanvasAssetService:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             require_asset_not_purged(connection, asset.asset_id)
             require_workflow_not_purged(connection, version.source_workflow_id)
+            registered = self._assets.find_version(
+                version_id=version.version_id, connection=connection
+            )
+            if (
+                registered is not None
+                and registered.sha256 == version.sha256
+                and registered.mime_type == version.mime_type
+                and registered.metadata.get("display_name") == version.metadata.get("display_name")
+            ):
+                # The same request was repeated while this one measured its file.
+                staging.unlink(missing_ok=True)
+                return registered
             self._storage.publish_verified_file(staging, version.sha256, extension)
             registered = self._assets.create_asset_version(asset, version, connection=connection)
             connection.commit()
