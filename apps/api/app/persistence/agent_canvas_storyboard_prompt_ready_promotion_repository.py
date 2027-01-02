@@ -252,7 +252,7 @@ class StoryboardPromptReadyPromotionRepository:
                             )
                         )
                     elif command.execution_mode == "automatic":
-                        active_node_ids = self._active_execution_node_ids(
+                        requested_node_ids = self._requested_node_ids(
                             connection, command.workflow_id
                         )
                         automatic_ids = tuple(
@@ -266,7 +266,8 @@ class StoryboardPromptReadyPromotionRepository:
                             for item, row in zip(
                                 command.execution_preparations, execution_node_rows, strict=True
                             )
-                            if str(row["status"]) == "draft" and item.node_id not in active_node_ids
+                            if str(row["status"]) == "draft"
+                            and item.node_id not in requested_node_ids
                         )
                     # The receipt owns replay identity even when user prompt
                     # authority prevents attaching checkpoint metadata to a Node.
@@ -557,8 +558,8 @@ class StoryboardPromptReadyPromotionRepository:
         return tuple(rows)
 
     @staticmethod
-    def _active_execution_node_ids(connection: Connection, workflow_id: str) -> frozenset[str]:
-        """Include queued members whose Canvas status has not changed yet."""
+    def _requested_node_ids(connection: Connection, workflow_id: str) -> frozenset[str]:
+        """Drafts that have a run or wait for one. Another request would be paid again."""
 
         return frozenset(
             connection.execute(
@@ -573,6 +574,12 @@ class StoryboardPromptReadyPromotionRepository:
                     AgentCanvasExecutionRow.workflow_id == workflow_id,
                     AgentCanvasExecutionRow.status.in_(("queued", "running", "waiting")),
                     AgentCanvasExecutionMemberRow.state.in_(("queued", "running", "waiting")),
+                )
+                .union(
+                    select(AgentCanvasAutomaticRunCommandRow.node_id).where(
+                        AgentCanvasAutomaticRunCommandRow.workflow_id == workflow_id,
+                        AgentCanvasAutomaticRunCommandRow.state.in_(("pending", "claimed")),
+                    )
                 )
             ).scalars()
         )

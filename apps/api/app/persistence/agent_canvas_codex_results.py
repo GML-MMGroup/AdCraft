@@ -14,7 +14,6 @@ from app.persistence.agent_canvas_result_origin import is_own_file
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
 from app.persistence.models import (
-    AgentCanvasAutomaticRunCommandRow as AutomaticRun,
     AgentCanvasExecutionMemberRow as Member,
     AgentCanvasExecutionResultCommitRow as Commit,
     AgentCanvasIdempotencyRow as Replay,
@@ -135,27 +134,6 @@ def codex_result(
         )
         result = result.model_copy(
             update={"asset_id": asset_id, "version_id": version_id, "version_no": version_no}
-        )
-        # A restart can leave a claim behind. Neither it nor an unclaimed
-        # request should buy this output on a switch back to providers.
-        connection.execute(
-            update(AutomaticRun)
-            .where(
-                AutomaticRun.workflow_id == command.workflow_id,
-                AutomaticRun.node_id == command.node_id,
-                AutomaticRun.state.in_(("pending", "claimed")),
-            )
-            .values(
-                state="submitted",
-                execution_id=command.execution_id,
-                lease_owner=None,
-                lease_expires_at=None,
-                next_attempt_at=None,
-                last_error_code=None,
-                last_error_message=None,
-                last_error_retryable=None,
-                updated_at=command.committed_at.isoformat(),
-            )
         )
     else:
         assert prepared.structured_content is not None

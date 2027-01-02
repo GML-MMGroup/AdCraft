@@ -19,6 +19,7 @@ from app.main import (
 from app.persistence.agent_canvas_executor_repository import AgentCanvasExecutorRepository
 from app.persistence.database import resolve_v2_database_path
 from app.persistence.errors import V2PersistenceError
+from app.schemas.agent_canvas import CanvasNodeErrorV2
 from app.schemas.agent_runtime import AgentRuntimeEvent
 from app.services.pi_agent_runtime_client import (
     PiAgentRunOutcome,
@@ -504,7 +505,8 @@ def test_automatic_run_waits_for_provider(settings, recorder):
             runtime.database.dispose()
 
 
-def test_refused_automatic_run_does_not_fail_someone_elses_work(settings, recorder):
+@pytest.mark.parametrize("status", ["working", "failed"])
+def test_refused_automatic_run_keeps_the_state_of_the_other_run(settings, recorder, status):
     from app.persistence.agent_canvas_auto_run_repository import AgentCanvasAutomaticRunRepository
 
     with TestClient(create_app(settings)) as client:
@@ -513,21 +515,28 @@ def test_refused_automatic_run_does_not_fail_someone_elses_work(settings, record
         runtime = create_agent_canvas_runtime(settings, bootstrap_model_policy=False)
         try:
             now = datetime.now(timezone.utc)
-            working = runtime.workflows.set_node_runtime_state(
+            other = runtime.workflows.set_node_runtime_state(
                 wf,
                 node,
-                status="working",
+                status=status,
                 updated_at=now,
-                event_type="node_started",
+                event_type="node_state_changed",
                 execution_id="another-run",
+                error=CanvasNodeErrorV2(
+                    code="provider_quota_exhausted", message="Top up the account.", retryable=False
+                )
+                if status == "failed"
+                else None,
             )
             commands = AgentCanvasAutomaticRunRepository(runtime.database, runtime.event_repository)
             command = commands.enqueue(
                 workflow_id=wf, node_id=node, source_action_id="late-command", now=now
             )
             assert runtime.auto_run_dispatcher.run_once().failed == 1
-            assert commands.get(command.command_id).last_error.code == "node_already_working"
-            assert runtime.workflows.get_node(wf, node) == working
+            assert commands.get(command.command_id).last_error.code == (
+                "node_already_working" if status == "working" else "failed_node_retry_required"
+            )
+            assert runtime.workflows.get_node(wf, node) == other
             assert recorder == []
         finally:
             runtime.database.dispose()

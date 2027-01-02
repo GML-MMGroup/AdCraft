@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from datetime import datetime
 from typing import cast
 
 from sqlalchemy import func, insert, select, update
@@ -18,6 +19,7 @@ from app.persistence.agent_canvas_codex_results import (
     redo_receipts,
     redo_row,
 )
+from app.persistence.agent_canvas_auto_run_repository import close_answered_requests
 from app.persistence.agent_canvas_codex_text import append_text_version, text_identity
 from app.persistence.agent_canvas_codex_tasks import transaction
 from app.persistence.agent_canvas_executor_repository import executor_in_transaction
@@ -49,6 +51,7 @@ from app.persistence.models import (
     AgentCanvasPostReadyEffectRow,
     AgentCanvasProviderTaskRow,
 )
+from app.schemas.agent_canvas_runtime import NodeRunIntentSnapshotV2
 from app.schemas.agent_canvas_runtime_authority import (
     CanvasExecutionResultCommitCommandV2,
     CanvasExecutionResultCommitReceiptV2,
@@ -330,6 +333,15 @@ class AgentCanvasResultCommitRepository:
                             "Canvas Node already has a terminal Ready result.",
                         )
                     if command.outcome == "succeeded" and not history_only:
+                        if asset_id:
+                            close_answered_requests(
+                                connection,
+                                workflow_id=command.workflow_id,
+                                node_id=command.node_id,
+                                execution_id=command.execution_id,
+                                asked_until=_answered_until(command, node, member),
+                                now=command.committed_at,
+                            )
                         invalidate_prompt_preparations_for_source_in_transaction(
                             connection,
                             events=self._events,
@@ -1240,6 +1252,19 @@ def _insert_effect(
             updated_at=timestamp,
         )
     )
+
+
+def _answered_until(
+    command: CanvasExecutionResultCommitCommandV2, node: RowMapping, member: RowMapping
+) -> datetime:
+    """Requests after this moment want another prompt than the one that has run."""
+
+    if snapshot := member["run_intent_snapshot_json"]:
+        admitted = NodeRunIntentSnapshotV2.model_validate_json(snapshot)
+        # Moving the node, or the run itself, also gives it a new revision.
+        if admitted.generation_prompt != node["generation_prompt"]:
+            return admitted.created_at
+    return command.committed_at
 
 
 def _receipt(row: RowMapping) -> CanvasExecutionResultCommitReceiptV2:

@@ -176,6 +176,9 @@ def test_pinned_media_resumes_guidance_and_proves_final_inputs(offline, mode):
     runtime, workflow_id = canvas.runtime, canvas.workflow_id
     roles = {n.creative_role: n for n in nodes}
     grid, video, music = (roles[key] for key in ("storyboard_sequence", "storyboard_video", "bgm"))
+    # Every request is a bill: the finished storyboard must not ask for waiting designs again.
+    requested = [row["node_id"] for row in canvas.rows(AutomaticRun)]
+    assert len(requested) == len(set(requested)) == (9 if mode == "automatic" else 0)
     for node in nodes:
         if node.node_type == "image" and node != grid:
             if node.creative_role == "prop":
@@ -272,6 +275,74 @@ def test_pinned_media_resumes_guidance_and_proves_final_inputs(offline, mode):
         assert session.status == "completed"
         assert session.completion.final_completion_receipt_id
         assert session.completion.final_asset_id
+
+
+def ask(canvas, node_id, source):
+    commands = AgentCanvasAutomaticRunRepository(
+        canvas.runtime.database, canvas.runtime.event_repository
+    )
+    commands.enqueue(
+        workflow_id=canvas.workflow_id,
+        node_id=node_id,
+        source_action_id=source,
+        now=datetime.now(timezone.utc),
+    )
+
+
+def edit(canvas, node_id, change):
+    response = canvas.client.patch(
+        f"{canvas.url}/nodes/{node_id}",
+        headers={"If-Match": canvas.client.get(canvas.url).headers["etag"]},
+        json=change,
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize(
+    "change,runs",
+    [
+        ({}, 1),
+        ({"position": {"x": 40, "y": 0}}, 1),
+        ({"generation_prompt": "A newer prompt"}, 2),
+    ],
+)
+def test_a_result_answers_every_request_for_its_prompt(offline, guided, monkeypatch, change, runs):
+    client, runtime, workflow_id = guided
+    canvas = GuidedCanvas(offline, workflow_id)
+    node_id = create_node(client, workflow_id, "image")
+    dispatcher = runtime.auto_run_dispatcher
+    resume = dispatcher._resume_execution
+    changes = [change] if change else []
+
+    def ask_again_during_the_run(execution_id):
+        if changes:
+            edit(canvas, node_id, changes.pop())
+        ask(canvas, node_id, "during the run")
+        resume(execution_id)
+
+    monkeypatch.setattr(dispatcher, "_resume_execution", ask_again_during_the_run)
+    ask(canvas, node_id, "design")
+    ask(canvas, node_id, "storyboard")
+    assert dispatcher.run_once().submitted == runs
+    assert len(canvas.rows(Commit)) == runs
+    assert {row["state"] for row in canvas.rows(AutomaticRun)} == {"submitted"}
+
+
+@pytest.mark.parametrize("edited_after_claim", [False, True])
+def test_a_codex_result_answers_the_requests_for_its_prompt(offline, guided, edited_after_claim):
+    client, _, workflow_id = guided
+    canvas = GuidedCanvas(offline, workflow_id)
+    node_id = create_node(client, workflow_id, "image")
+    canvas.pin(node_id)
+    canvas.run(node_id)
+    task = None
+    if edited_after_claim:
+        task = canvas.claim(canvas.tasks()[0])
+    edit(canvas, node_id, {"generation_prompt": "A newer prompt"})
+    ask(canvas, node_id, "newer prompt")
+    _submit(canvas, task or canvas.claim(canvas.tasks()[0]), _picture(canvas))
+    (request,) = canvas.rows(AutomaticRun)
+    assert request["state"] == ("pending" if edited_after_claim else "submitted")
 
 
 @pytest.mark.parametrize("interrupted", [False, True])

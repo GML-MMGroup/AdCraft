@@ -2102,7 +2102,7 @@ class AgentCanvasRuntimeRepository:
         # Work that was waiting must not start, and cost, in a project the user threw away.
         if workflow is None or workflow.status == "trashed":
             raise _error("workflow_not_found", "Workflow was not found.")
-        # A Codex publication can satisfy a claimed automatic command while
+        # A publication can satisfy a claimed automatic command while
         # its worker is preparing Run. Fence that worker under the admission lock.
         if command.idempotency_key.startswith("auto_run_") and connection.scalar(
             select(AgentCanvasAutomaticRunCommandRow.command_id).where(

@@ -608,6 +608,40 @@ def _select_identity(connection, *, workflow_id: str, source_action_id: str, nod
     )
 
 
+def close_answered_requests(
+    connection: Connection,
+    *,
+    workflow_id: str,
+    node_id: str,
+    execution_id: str,
+    asked_until: datetime,
+    now: datetime,
+) -> None:
+    """Close the requests that a published file has answered. Each could buy it again."""
+
+    command = AgentCanvasAutomaticRunCommandRow
+    connection.execute(
+        update(command)
+        .where(
+            command.workflow_id == workflow_id,
+            command.node_id == node_id,
+            command.state.in_(("pending", "claimed")),
+            command.created_at <= _iso(asked_until),
+        )
+        .values(
+            state="submitted",
+            execution_id=execution_id,
+            lease_owner=None,
+            lease_expires_at=None,
+            next_attempt_at=None,
+            last_error_code=None,
+            last_error_message=None,
+            last_error_retryable=None,
+            updated_at=_iso(now),
+        )
+    )
+
+
 def is_automatic_run_eligible_node_type(node_type: str) -> bool:
     """Return whether a newly published Draft requires a media provider Run."""
 

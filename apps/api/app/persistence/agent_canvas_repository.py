@@ -1783,8 +1783,8 @@ class AgentCanvasWorkflowRepository:
                     return _node_from_row(current)
                 if str(current["status"]) == "ready" and status not in {"ready", "working"}:
                     return _node_from_row(current)
-                if only_if_idle and current["status"] == "working":
-                    # The rejected command does not own the active run.
+                if only_if_idle and current["status"] in {"working", "failed"}:
+                    # A refused request owns neither the active run nor the reason of a failure.
                     return _node_from_row(current)
                 changed = connection.execute(
                     update(AgentCanvasNodeRow)
