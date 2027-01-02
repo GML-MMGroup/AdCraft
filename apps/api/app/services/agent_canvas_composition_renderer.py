@@ -27,6 +27,7 @@ from app.services.v2_final_composition_renderer import (
     local_media_input,
 )
 from app.services.v2_media_toolchain_capabilities import V2MediaToolchainCapabilityService
+from app.tools.ffmpeg import ffmpeg_failure_detail
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -198,7 +199,14 @@ class AgentCanvasCompositionRenderer:
         staging_path: Path,
     ) -> list[str]:
         # FFmpeg otherwise waits for a standard input that the parent process is reading.
-        command = [self._settings.ffmpeg_path, "-nostdin", "-y"]
+        command = [
+            self._settings.ffmpeg_path,
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+        ]
         for item in inputs.videos:
             command.extend(local_media_input(item.path))
         if inputs.bgm is not None:
@@ -535,8 +543,8 @@ def _output_geometry(
 
 
 def _safe_ffmpeg_error(value: str) -> str:
-    line = next((line.strip() for line in value.splitlines() if line.strip()), "")
-    return f"Editing FFmpeg failed: {line[:300]}" if line else "Editing FFmpeg failed."
+    detail = ffmpeg_failure_detail(value)
+    return f"Editing FFmpeg failed: {detail}" if detail else "Editing FFmpeg failed."
 
 
 def _error(code: str, message: str) -> V2PersistenceError:

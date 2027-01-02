@@ -1,10 +1,53 @@
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import subprocess
 
 from app.schemas.video_editing import ExportSettings, Watermark
 
 VIDEO_CODEC_FALLBACKS = ("libx264", "libopenh264", "h264", "mpeg4")
+
+
+def ffmpeg_failure_detail(output: str) -> str:
+    """Keep the first specific diagnostic, before cascading failures."""
+    fallback = ""
+    for raw in output.splitlines():
+        line = re.sub(r"^(?:\[[^]]+\]\s*)+", "", raw.strip())
+        if not line or line.lower().startswith(
+            (
+                "ffmpeg version",
+                "built with",
+                "configuration:",
+                "libav",
+                "libsw",
+                "libpostproc",
+                "input #",
+                "output #",
+                "stream #",
+                "stream mapping:",
+                "frame=",
+                "conversion failed",
+            )
+        ):
+            continue
+        # Paths may be unquoted, contain spaces, and use either separator.
+        if re.match(r"Error opening (input|output) file ", line, re.I):
+            if ": " not in line:
+                continue
+            _, _, line = line.rpartition(": ")
+        line = re.sub(r"""(['"])[^'"]*[\\/][^'"]*\1""", "…", line)
+        if re.search(r"[\\/]", line.replace("Input/output", "")):
+            _, _, line = line.rpartition(": ")
+        if not line or re.search(r"[\\/]", line.replace("Input/output", "")):
+            continue
+        if re.search(
+            r"error|fail|invalid|unknown|not found|no such|cannot|denied|unable|unsupported|no space|not divisible",
+            line,
+            re.I,
+        ):
+            return line[:300]
+        fallback = line[:300]
+    return fallback
 
 
 @dataclass(frozen=True)
@@ -275,6 +318,7 @@ class FfmpegTool:
         return self.run_command_with_timeout(command, timeout_seconds)
 
     def _execute(self, command: list[str]) -> FfmpegResult:
+        command = [command[0], "-hide_banner", "-loglevel", "error", *command[1:]]
         if self._dry_run:
             return FfmpegResult(command=command, returncode=0)
         return self.run_command(command)

@@ -21,9 +21,14 @@ from app.schemas.agent_canvas_editing import (
     EditingOutputSettingsV2,
     EditingVideoEntryV2,
 )
-from app.services.agent_canvas_composition_renderer import AgentCanvasCompositionRenderer
+from app.services.agent_canvas_composition_renderer import (
+    AgentCanvasCompositionRenderer,
+    _safe_ffmpeg_error,
+)
 from app.services.agent_canvas_editing import ResolvedEditingInputs, ResolvedEditingMedia
 from app.services.agent_canvas_editing_export import _fingerprint
+from app.services.video_editing import _ffmpeg_error
+from app.tools.ffmpeg import FfmpegTool
 
 
 pytestmark = [pytest.mark.integration, pytest.mark.media]
@@ -126,6 +131,56 @@ def resolved_inputs(source: Path, *, clip_count: int) -> ResolvedEditingInputs:
         skipped=(),
         timeline_duration_seconds=15,
     )
+
+
+@pytest.mark.parametrize(
+    ("log", "reason"),
+    [
+        (
+            "ffmpeg version 7.1\n  built with gcc\n  configuration: --enable-gpl\n"
+            "  libavcodec 61.1 / 61.1\nInput #0, mov, from 'secret film.mov':\n"
+            "[vost#0:0 @ 001122] Unknown encoder 'bad'\nConversion failed!",
+            "Unknown encoder 'bad'",
+        ),
+        (r"C:\Users\secret folder\file.mp4: Permission denied", "Permission denied"),
+        ("/tmp/secret shot: Invalid data found when processing input", "Invalid data"),
+        ("[mov @ 123] Cannot open '/secret/media clip.mp4' for writing", "Cannot open"),
+        ("[Errno 2] No such file or directory: 'C:/secret/ffmpeg.exe'", "No such file"),
+        (
+            "Error opening output file '/tmp/secret movie.mp4'.\nError opening output files: No space left on device",
+            "No space left on device",
+        ),
+        (
+            "[out#0 @ 0x123] Error writing trailer of file:/home/secret/movie.mp4: Input/output error",
+            "Input/output error",
+        ),
+        ("ffmpeg version 7.1\n  configuration: secret", "Editing FFmpeg failed."),
+        ("", "Editing FFmpeg failed."),
+    ],
+)
+def test_ffmpeg_reports_the_reason_without_local_paths(log: str, reason: str) -> None:
+    message = _safe_ffmpeg_error(log)
+    assert reason in message
+    assert "secret" not in message and "version" not in message
+
+
+def test_failed_exports_explain_the_error(tmp_path: Path, media_tools: tuple[str, str]) -> None:
+    ffmpeg, ffprobe = media_tools
+    source = tmp_path / "secret shot.mp4"
+    create_source(ffmpeg, source, fps=10, seconds=15)
+    with pytest.raises(V2PersistenceError, match="Unknown encoder.*nonexistent_encoder") as exc:
+        AgentCanvasCompositionRenderer(
+            Settings(ffmpeg_path=ffmpeg, ffprobe_path=ffprobe), encoder="nonexistent_encoder"
+        ).render(
+            resolved_inputs(source, clip_count=1),
+            EditingOutputSettingsV2(fps=30),
+            staging_path=tmp_path / "private output.mp4",
+        )
+    assert exc.value.code == "editing_ffmpeg_failed"
+    result = FfmpegTool(ffmpeg).trim_video(tmp_path / "secret missing.mp4", source, 0, 1)
+    assert "ffmpeg version" not in result.stderr
+    message = _ffmpeg_error(result)
+    assert "No such file" in message and "secret" not in message and "version" not in message
 
 
 def assert_cfr_media(destination: Path, ffprobe: str, *, fps: int, seconds: float) -> None:

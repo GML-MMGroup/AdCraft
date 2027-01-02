@@ -18,7 +18,7 @@ from app.schemas.video_editing import (
     VideoTrack,
     Watermark,
 )
-from app.tools.ffmpeg import FfmpegResult, FfmpegTool
+from app.tools.ffmpeg import FfmpegResult, FfmpegTool, ffmpeg_failure_detail
 
 
 class VideoEditingError(RuntimeError):
@@ -370,7 +370,7 @@ def _attach_export_public_url(export_result: VideoEditingExportResult) -> None:
 
 
 def _ffmpeg_error(result: FfmpegResult) -> str:
-    return result.stderr or result.stdout or "ffmpeg failed"
+    return ffmpeg_failure_detail(result.stderr or result.stdout) or "ffmpeg failed"
 
 
 def _copy_existing_video_to_final(source_path: Path | None, output_path: Path) -> FfmpegResult:
