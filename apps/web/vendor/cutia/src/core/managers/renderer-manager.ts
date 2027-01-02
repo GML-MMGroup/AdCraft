@@ -102,6 +102,7 @@ export class RendererManager {
 				onProgress?.({ progress: 0.05 });
 				audioBuffer = await createTimelineAudioBuffer({
 					tracks,
+					gains: this.editor.audio.clipGains?.(tracks),
 					mediaAssets,
 					duration,
 				});

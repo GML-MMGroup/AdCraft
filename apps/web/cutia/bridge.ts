@@ -1,7 +1,8 @@
 import { EditorCore } from "../vendor/cutia/src/core";
 import { storageService } from "../vendor/cutia/src/services/storage/service";
 import type { MediaAsset } from "../vendor/cutia/src/types/assets";
-import { CUTIA_CHANNEL, isCutiaMessage } from "../src/features/agent-canvas/editing/cutia/protocol";
+import { CUTIA_CHANNEL, isCutiaMessage, type CutiaInit } from "../src/features/agent-canvas/editing/cutia/protocol";
+import { musicGains } from "../src/features/agent-canvas/editing/cutia/music";
 import { isCutiaSnapshot, snapshotKey, type CutiaMedia, type CutiaSnapshot } from "../src/features/agent-canvas/editing/cutia/project";
 import { setLanguage } from "./adapters/i18n";
 import { _setGlobalTranslation } from "../vendor/cutia/src/lib/i18n";
@@ -104,10 +105,11 @@ async function importMedia(source: CutiaMedia) {
   finally { onStatus({ busy: false }); }
 }
 
-async function initialize(snapshot: CutiaSnapshot, language: string) {
+async function initialize(snapshot: CutiaSnapshot, language: string, fades: CutiaInit["fades"]) {
   if (editor || !isCutiaSnapshot(snapshot)) return;
   setLanguage(language); _setGlobalTranslation({ t });
   editor = EditorCore.getInstance();
+  if (fades) editor.audio.clipGains = tracks => musicGains(tracks, fades);
   editor.save.stop();
   editor.save.pause();
   // All writes are owned by AdCraft. Native Cutia features (upload, paste and
@@ -193,7 +195,7 @@ export function startBridge(status: typeof onStatus) {
       clearTimeout(pending.timer); requests.delete(data.requestId);
       if (data.error) pending.reject(new Error(String(data.error))); else pending.resolve(data.value);
     } else if (data.type === "init" && !editor) {
-      void initialize(data.snapshot as CutiaSnapshot, String(data.language)).catch((error) => {
+      void initialize(data.snapshot as CutiaSnapshot, String(data.language), data.fades as CutiaInit["fades"]).catch((error) => {
         onStatus({ error: error.message, loading: "" }); send("error", { error: error.message });
       });
     } else if (data.type === "lock") {

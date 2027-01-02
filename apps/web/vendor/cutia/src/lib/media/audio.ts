@@ -9,9 +9,11 @@ import { canElementHaveAudio } from "@/lib/timeline/element-utils";
 import { canTracktHaveAudio } from "@/lib/timeline";
 import { mediaSupportsAudio } from "@/lib/media/media-utils";
 
+export type ClipGains = Map<string, (elapsed: number) => number>;
+
 export type CollectedAudioElement = Omit<
 	AudioElement,
-	"type" | "mediaId" | "id" | "name" | "sourceType" | "sourceUrl"
+	"type" | "mediaId" | "name" | "sourceType" | "sourceUrl"
 > & { buffer: AudioBuffer; reversed?: boolean };
 
 export function createAudioContext(): AudioContext {
@@ -104,6 +106,7 @@ export async function collectAudioElements({
 				}).then((audioBuffer) => {
 					if (!audioBuffer) return null;
 					return {
+						id: element.id,
 						buffer: audioBuffer,
 						startTime: element.startTime,
 						duration: element.duration,
@@ -129,6 +132,7 @@ export async function collectAudioElements({
 				}).then((audioBuffer) => {
 					if (!audioBuffer) return null;
 					return {
+						id: element.id,
 						buffer: audioBuffer,
 						startTime: element.startTime,
 						duration: element.duration,
@@ -212,6 +216,7 @@ interface AudioMixSource {
 }
 
 export interface AudioClipSource {
+	gainAt?: (elapsed: number) => number;
 	id: string;
 	sourceKey: string;
 	file: File;
@@ -478,6 +483,7 @@ export async function collectAudioClips({
 
 export async function createTimelineAudioBuffer({
 	tracks,
+	gains,
 	mediaAssets,
 	duration,
 	sampleRate = 44100,
@@ -487,6 +493,7 @@ export async function createTimelineAudioBuffer({
 	mediaAssets: MediaAsset[];
 	duration: number;
 	sampleRate?: number;
+	gains?: ClipGains;
 	audioContext?: AudioContext;
 }): Promise<AudioBuffer | null> {
 	const context = audioContext ?? createAudioContext();
@@ -513,6 +520,7 @@ export async function createTimelineAudioBuffer({
 
 		mixAudioChannels({
 			element,
+			gainAt: gains?.get(element.id),
 			outputBuffer,
 			outputLength,
 			sampleRate,
@@ -527,11 +535,13 @@ export async function createTimelineAudioBuffer({
 
 function mixAudioChannels({
 	element,
+	gainAt,
 	outputBuffer,
 	outputLength,
 	sampleRate,
 }: {
 	element: CollectedAudioElement;
+	gainAt?: (elapsed: number) => number;
 	outputBuffer: AudioBuffer;
 	outputLength: number;
 	sampleRate: number;
@@ -580,7 +590,7 @@ function mixAudioChannels({
 					: sample0;
 			const interpolated = sample0 + fraction * (sample1 - sample0);
 
-			outputData[outputIndex] += interpolated * volume;
+			outputData[outputIndex] += interpolated * volume * (gainAt ? gainAt(i / sampleRate) : 1);
 		}
 	}
 }

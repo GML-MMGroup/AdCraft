@@ -107,6 +107,37 @@ for (const status of [404, 409]) test(`keeps a missing shot (${status}) through 
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+test("applies the saved music fades at the outside edges after a split and reopen", async ({ page }) => {
+  const { frame } = await setup(page, "fades");
+  const render = page.getByRole("button", { name: "Export", exact: true });
+  await expect(render).toBeEnabled();
+  const music = frame.getByRole("button", { name: "Input BGM", exact: true });
+  const width = (await music.boundingBox())!.width;
+  await frame.getByRole("slider", { name: "Timeline ruler" }).click({ position: { x: width / 2, y: 8 } });
+  await music.click({ position: { x: 20, y: 10 } });
+  await frame.getByRole("button", { name: "Split element", exact: true }).click();
+  await expect(frame.getByRole("button", { name: /^Input BGM \(/ })).toHaveCount(2);
+  await page.getByRole("button", { name: "Close editor" }).click();
+  await page.getByRole("button", { name: "Reopen editor" }).click();
+  await page.getByRole("combobox", { name: "Format" }).selectOption("webm");
+  await render.click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download exported video" }).click();
+  const samples = execFileSync("ffmpeg", ["-v", "error", "-i", await (await download).path(), "-f", "f32le", "-ac", "1", "-ar", "48000", "pipe:1"]);
+  const rms = (start: number) => {
+    let sum = 0;
+    const offset = Math.min(Math.round(start * 48000), samples.length / 4 - 4800);
+    for (let i = 0; i < 4800; ++i) sum += samples.readFloatLE(4 * (offset + i)) ** 2;
+    return Math.sqrt(sum / 4800);
+  };
+  const peak = rms(0.95);
+  expect(peak).toBeGreaterThan(0.02);
+  expect(rms(0)).toBeLessThan(peak * 0.12);
+  expect(rms(1.9)).toBeLessThan(peak * 0.12);
+  expect(rms(0.45) / peak).toBeCloseTo(0.5, 1);
+  expect(rms(1.45) / peak).toBeCloseTo(0.5, 1);
+});
+
 test("loads nullable legacy edits without writes and rejects malformed data", async ({ page }) => {
   const { frame, writes } = await setup(page, "nullable");
   await expect(frame.getByRole("region", { name: "Timeline", exact: true }).first()).toBeVisible();

@@ -13,6 +13,7 @@ import { ExecutionDialog } from "../../settings/ExecutionDialog.tsx";
 import { CUTIA_PROJECT_KEY, automaticCutiaSnapshot, availableCutiaMedia, cutiaMediaFromAsset, initialCutiaSnapshot, legacyMigrationNotes, isCutiaSnapshot, savedCutKey, savedCutiaState, savedSnapshotKey, snapshotKey, type CutiaSavedState, type CutiaSnapshot } from "./project.ts";
 import { CUTIA_CHANNEL, isCutiaMessage } from "./protocol.ts";
 import { oldReferences } from "./mergeTimeline.ts";
+import { musicFades } from "./music.ts";
 import { CutiaSaveQueue } from "./saveQueue.ts";
 import "./cutia-editor.css";
 
@@ -148,7 +149,7 @@ function CutiaSession(props: SessionProps) {
         && rendered?.snapshotKey === snapshotKey(saved.snapshot)) {
         rendered = { ...rendered, snapshotKey: snapshotKey(snapshot) };
       }
-      return { snapshot, rendered, automatic, autoKey: fresh && snapshotKey(fresh),
+      return { snapshot, rendered, automatic, autoKey: fresh && snapshotKey(fresh), fades: musicFades(props.workflow, props.node),
         shortened: !automatic && losesFootage(baseline, snapshot, refs),
         added, notes: legacyMigrationNotes(props.workflow, props.node), error: null };
     } catch (error) {
@@ -313,7 +314,7 @@ function CutiaSession(props: SessionProps) {
       }
       const respond = (value?: unknown, failure?: string) => { if (mounted.current) post("response", { requestId: data.requestId, value, error: failure }); };
       try {
-        if (data.type === "ready") post("init", { snapshot: initial.snapshot, language: locale.startsWith("zh") ? "zh" : "en" });
+        if (data.type === "ready") post("init", { snapshot: initial.snapshot, fades: initial.fades, language: locale.startsWith("zh") ? "zh" : "en" });
         else if (data.type === "loaded") { clearTimeout(timer); setLoaded(true); if (iframe.current) iframe.current.dataset.loaded = "true"; }
         else if (data.type === "loading-media" && typeof data.loading === "string") { resetLoadingTimeout(); setLoadingMedia(data.loading); }
         else if (data.type === "snapshot" || data.type === "flush") {

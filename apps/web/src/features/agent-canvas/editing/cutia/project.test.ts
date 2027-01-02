@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { editingFixture } from "./fixtures.test-support.ts";
+import { musicFades, musicGains } from "./music.ts";
 import { CUTIA_PROJECT_KEY, initialCutiaSnapshot, isCutiaSnapshot, legacyMigrationNotes, snapshotKey } from "./project.ts";
 
 describe("Cutia project migration", () => {
@@ -97,7 +98,7 @@ describe("Cutia project migration", () => {
     expect(tracks.find(track => track.id === "timeline-duration")?.elements[0]).toMatchObject({ startTime: 3, duration: 5 });
   });
 
-  it("ignores retired legacy fades without migration warnings", () => {
+  it("uses the manifest fades without changing stored Cutia data or importing clip transitions", () => {
     const { workflow, node, snapshot } = editingFixture();
     const manifest = node.structured_content.manifest as { bgm: Record<string, unknown>; video_entries: Record<string, unknown>[] };
     manifest.bgm.fade_in_seconds = 1;
@@ -106,6 +107,52 @@ describe("Cutia project migration", () => {
     manifest.video_entries[0].transition_duration_seconds = 0.5;
     expect(initialCutiaSnapshot(workflow, node)).toEqual(snapshot);
     expect(legacyMigrationNotes(workflow, node)).toEqual([]);
+    const tracks = snapshot.project.scenes[0].tracks;
+    const gains = musicGains(tracks, musicFades(workflow, node)!);
+    expect(gains.get("bgm:0")!(0.25)).toBeCloseTo(0.25);
+    expect(gains.get("bgm:0")!(2)).toBe(1);
+    expect(gains.get("bgm:1")!(0)).toBe(1);
+    const last = tracks[1].elements.at(-1)!;
+    expect(gains.get(last.id)!(last.duration - 0.25)).toBeCloseTo(0.25);
+    expect(gains.size).toBe(tracks[1].elements.length);
+  });
+
+  it("keeps the fade-out on the last split of a saved pre-reference soundtrack", () => {
+    const { workflow, node, snapshot } = editingFixture();
+    const manifest = node.structured_content.manifest as { bgm: Record<string, unknown> };
+    Object.assign(manifest.bgm, { fade_in_seconds: 1, fade_out_seconds: 1 });
+    const tracks = snapshot.project.scenes[0].tracks;
+    const music = tracks[1];
+    if (music.type !== "audio") throw new Error("Missing music");
+    const left = { ...music.elements[0], referenceId: undefined };
+    music.elements = [left, { ...left, id: "right", startTime: 2 }];
+    const gains = musicGains(tracks, musicFades(workflow, node)!);
+    expect(gains.get(left.id)!(1.9)).toBe(1);
+    expect(gains.get("right")!(1.75)).toBeCloseTo(0.25);
+  });
+
+  it("follows trimmed and moved soundtrack pieces across tracks after saving", () => {
+    const { workflow, node, snapshot } = editingFixture();
+    const manifest = node.structured_content.manifest as { bgm: Record<string, unknown> };
+    Object.assign(manifest.bgm, { fade_in_seconds: 0.5, fade_out_seconds: 0.25 });
+    const tracks = snapshot.project.scenes[0].tracks;
+    const music = tracks[1];
+    if (music.type !== "audio") throw new Error("Missing music");
+    const first = music.elements[0];
+    Object.assign(first, { startTime: 2, duration: 1, trimStart: 0.5, trimEnd: 0.5 });
+    music.elements = [first];
+    tracks.push({ ...music, id: "other", elements: [
+      { ...first, id: "right", startTime: 4 },
+      { ...first, id: "independent", referenceId: undefined, startTime: 6 },
+    ] });
+    node.parameters[CUTIA_PROJECT_KEY] = JSON.parse(JSON.stringify({ snapshot }));
+    const restored = initialCutiaSnapshot(workflow, node);
+    const gains = musicGains(restored.project.scenes[0].tracks, musicFades(workflow, node)!);
+    expect(gains.get(first.id)!(0.25)).toBeCloseTo(0.5);
+    expect(gains.get(first.id)!(1)).toBe(1);
+    expect(gains.get("right")!(0)).toBe(1);
+    expect(gains.get("right")!(0.875)).toBeCloseTo(0.5);
+    expect(gains.has("independent")).toBe(false);
   });
 
   it("restores native multi-track edits instead of regenerating the legacy timeline", () => {

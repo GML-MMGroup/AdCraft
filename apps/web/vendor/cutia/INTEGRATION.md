@@ -26,7 +26,7 @@ Save failures retain the last local edit and block normal close/export until ret
 
 Preserves input order, timing, trims, native audio/mute/volume, BGM looping/volume and output dimensions/FPS. Fill becomes the equivalent native scale. A legacy empty tail becomes an editable transparent `Timeline duration` track because native Cutia derives duration from elements. Missing source videos are reported. Existing native snapshots always take precedence over the old manifest.
 
-Legacy clip-end fades and BGM fade envelopes are intentionally retired: importing a legacy plan ignores these effects and shows no fade-migration warning. Users author new transitions directly in Cutia. Arbitrary multi-track/text/transition edits stay in the native snapshot; they must not be projected back into the backend's single-track manifest.
+The bridge reads music fades from the saved AdCraft manifest and applies one envelope across the soundtrack's split and looped pieces. Cutia's stored format is unchanged. Legacy clip-end transitions are ignored. Users author new transitions directly in Cutia. Arbitrary multi-track/text/transition edits stay in the native snapshot; they must not be projected back into the backend's single-track manifest.
 
 ## Adaptations to upstream files
 
@@ -34,7 +34,8 @@ Legacy clip-end fades and BGM fade envelopes are intentionally retired: importin
 - `timeline-toolbar.tsx`, `timeline-element.tsx`, `assets/draggable-item.tsx`: accessible names for icon controls and clips.
 - `timeline-element.tsx`, `properties/text-properties.tsx`: removed remote text-to-speech controls. AdCraft's workflow owns AI generation; local Text editing remains native.
 - `core/managers/media-manager.ts`: rethrow upload failures after rollback so callers cannot insert dangling references.
-- `lib/media/audio.ts`: close the temporary export AudioContext.
+- `core/managers/renderer-manager.ts`: reject project and selected-clip exports that reference unavailable media.
+- `core/managers/audio-manager.ts`, `lib/media/audio.ts` and `core/managers/renderer-manager.ts`: share clip gain curves for preview and export and close the temporary export AudioContext.
 - `services/renderer/scene-exporter.ts`: lazy official AAC fallback.
 
 Vite adapters replace Next Image, localization and unused AI agent/caption/TTS service dependencies. Full upstream auth, AI chat, remote speech generation and speech transcription are not part of the editing surface. English/Chinese labels reuse the pinned upstream catalog with small integration translations.

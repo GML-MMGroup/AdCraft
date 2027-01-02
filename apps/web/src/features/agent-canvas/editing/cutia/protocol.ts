@@ -1,8 +1,9 @@
 import type { CutiaMedia, CutiaSnapshot } from "./project.ts";
+import type { musicFades } from "./music.ts";
 
 export const CUTIA_CHANNEL = "adcraft-cutia-v1";
 export interface CutiaEnvelope { channel: typeof CUTIA_CHANNEL; session: string; type: string; requestId?: string; [key: string]: unknown }
-export type CutiaInit = { snapshot: CutiaSnapshot; language: "en" | "zh" };
+export type CutiaInit = { snapshot: CutiaSnapshot; language: "en" | "zh"; fades?: ReturnType<typeof musicFades> };
 export type CutiaUpload = { file: File; mediaId: string };
 export type CutiaUploadResult = { media: CutiaMedia };
 

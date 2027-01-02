@@ -1,8 +1,10 @@
 import type { EditorCore } from "@/core";
-import type { AudioClipSource } from "@/lib/media/audio";
+import type { AudioClipSource, ClipGains } from "@/lib/media/audio";
+import type { TimelineTrack } from "@/types/timeline";
 import { createAudioContext, collectAudioClips } from "@/lib/media/audio";
 
 export class AudioManager {
+	clipGains?: (tracks: TimelineTrack[]) => ClipGains;
 	private audioContext: AudioContext | null = null;
 	private masterGain: GainNode | null = null;
 	private playbackStartTime = 0;
@@ -140,6 +142,8 @@ export class AudioManager {
 		}
 
 		this.clips = await collectAudioClips({ tracks, mediaAssets });
+		const gains = this.clipGains?.(tracks);
+		if (gains) for (const clip of this.clips) clip.gainAt = gains.get(clip.id);
 		if (!this.editor.playback.getIsPlaying()) return;
 		if (sessionId !== this.playbackSessionId) return;
 
@@ -209,6 +213,17 @@ export class AudioManager {
 
 		const clipGain = audioContext.createGain();
 		clipGain.gain.value = clip.volume;
+		if (clip.gainAt) {
+			const begin = Math.max(scheduleTime, audioContext.currentTime);
+			const length = remainingDuration - (begin - scheduleTime);
+			if (length <= 0) return;
+			const curve = new Float32Array(Math.min(60001, Math.ceil(length * 200) + 1));
+			for (let i = 0; i < curve.length; i++) {
+				const offset = clip.duration - length + i * length / (curve.length - 1);
+				curve[i] = clip.volume * clip.gainAt(offset);
+			}
+			clipGain.gain.setValueCurveAtTime(curve, begin, length);
+		}
 		node.connect(clipGain);
 		clipGain.connect(this.masterGain);
 

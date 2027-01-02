@@ -216,6 +216,10 @@ function workflowForScenario(): AgentCanvasWorkflowV2 {
     manifest.timeline_duration_seconds = 2;
     manifest.video_entries[0].trim_end_seconds = 2;
     manifest.bgm.trim_end_seconds = 2;
+    if (scenario === "fades") {
+      manifest.video_entries[0].preserve_native_audio = false;
+      manifest.bgm.fade_in_seconds = manifest.bgm.fade_out_seconds = 1;
+    }
     manifest.output.resolution = "320x180";
     manifest.output.fps = 10;
     result.assets.push(asset("asset-extra-shot", "video", "Extra shot"));
