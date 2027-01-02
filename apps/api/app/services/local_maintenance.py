@@ -14,6 +14,9 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.agent_canvas_post_ready_repository import provider_effect
+from app.persistence.agent_canvas_prompt_preparation_dispatch_repository import (
+    prompt_needs_repair,
+)
 from app.persistence.database import resolve_v2_database_path
 from app.persistence.models import (
     AgentCanvasCodexTaskRow as CodexTask,
@@ -78,24 +81,25 @@ def inspect_local_installation(data_dir: Path) -> dict[str, object]:
             table = Base.metadata.tables[name]
             state = table.c["state" if name in _ACTIVE_STATE_COLUMNS else "status"]
             condition = state.in_(states)
-            # A database from before Codex support has nothing that could wait for it.
+            # A database from before Codex support has nothing that could wait like this.
             if CodexTask.__tablename__ in tables:
-                condition = and_(condition, ~_waits_for_codex(table, state))
+                condition = and_(condition, ~_nobody_works_on(table, state))
             statement = select(func.count()).select_from(table).where(condition)
             sql = statement.compile(
-                dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
+                dialect=sqlite.dialect(), compile_kwargs={"render_postcompile": True}
             )
-            active[name] = int(connection.execute(str(sql)).fetchone()[0])
+            values = [sql.params[key] for key in sql.positiontup]
+            active[name] = int(connection.execute(str(sql), values).fetchone()[0])
         report["active_records"] = active
         report["idle"] = not any(active.values())
     return report
 
 
-def _waits_for_codex(table: Table, state: ColumnElement[str]) -> ColumnElement[bool]:
-    """Nobody works on it. It may stay like this for weeks, and an update does not disturb it."""
+def _nobody_works_on(table: Table, state: ColumnElement[str]) -> ColumnElement[bool]:
+    """It waits for Codex or a person, perhaps for weeks. An update does not disturb it."""
 
+    now = datetime.now(timezone.utc).isoformat()
     if table.name == "agent_canvas_executions":
-        now = datetime.now(timezone.utc).isoformat()
         unattended = or_(
             CodexTask.status == "waiting",
             and_(CodexTask.status == "claimed", CodexTask.claim_expires_at <= now),
@@ -112,4 +116,12 @@ def _waits_for_codex(table: Table, state: ColumnElement[str]) -> ColumnElement[b
     states, owners = _HELD_FOR_PROVIDERS.get(table.name, ((), ()))
     columns = {"project": ("workflow_id",), "node": ("workflow_id", "node_id")}
     allowed = (provider_workflow(*(table.c[name] for name in columns[owner])) for owner in owners)
-    return and_(state.in_(states), ~and_(True, *allowed))
+    held = and_(state.in_(states), ~and_(True, *allowed))
+    if table.name == "agent_canvas_prompt_preparation_outbox":
+        unclaimed = or_(state == "queued", table.c.lease_expires_at <= now)
+        return or_(held, and_(unclaimed, prompt_needs_repair()))
+    if table.name == "agent_canvas_continuation_outbox":
+        # It resumes with its prompt, and a prompt in progress has its own record.
+        pending = table.c.last_error_code.is_not_distinct_from("prompt_preparation_pending")
+        return or_(held, pending)
+    return held
