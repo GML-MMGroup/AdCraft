@@ -675,6 +675,21 @@ def _semantic_projections(
         return projection, None, None
     if isinstance(brief, SceneBoardRoleBriefV2):
         projection = context.scene_environment_projection
+        # The World Setting describes the environment, not a subject placed in it.
+        worlds = {
+            item.source_node_id
+            for item in context.bindings
+            if item.source_role == "world_setting" and item.source_node_id
+        }
+        if (
+            brief.action_references
+            or any(ref not in worlds for ref in brief.entity_references)
+            or (projection and (projection.entity_references or projection.action_references))
+        ):
+            raise _error(
+                "scene_environment_projection_invalid",
+                "Scene preparation requires an environment-only projection.",
+            )
         if projection is None:
             from app.schemas.agent_canvas_role_prompt_preparation import SceneEnvironmentViewV1
 
@@ -694,14 +709,9 @@ def _semantic_projections(
                     )
                     for view in brief.views
                 ),
-                entity_references=brief.entity_references,
+                entity_references=(),
                 action_references=brief.action_references,
                 environment_only=brief.environment_only,
-            )
-        if projection.entity_references or projection.action_references:
-            raise _error(
-                "scene_environment_projection_invalid",
-                "Scene preparation requires an environment-only projection.",
             )
         if context.node_parameters.get("scene_asset_kind") == "multi_view":
             parent_bindings = tuple(
