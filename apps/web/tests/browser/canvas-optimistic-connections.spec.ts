@@ -15,7 +15,7 @@ function makeWorkflow(id: string) {
     })),
   };
 }
-async function setup(page: Page, extraNode = false) {
+async function setup(page: Page, extraNode = false, fit = true) {
   const workflows = { a: makeWorkflow("a"), b: makeWorkflow("b") };
   if (extraNode) workflows.a.nodes.push({ ...workflows.a.nodes[0], node_id: "other", position: { x: 120, y: 550 } });
   const writes: string[] = [];
@@ -72,8 +72,10 @@ async function setup(page: Page, extraNode = false) {
   });
   await page.goto("/workflow/project-a");
   await expect(page.locator(".react-flow__node")).toHaveCount(extraNode ? 3 : 2);
-  await page.getByRole("button", { name: "Fit View", exact: true }).click();
-  await page.waitForTimeout(600);
+  if (fit) {
+    await page.getByRole("button", { name: "Fit View", exact: true }).click();
+    await page.waitForTimeout(600);
+  }
   const resolve = async (success: boolean, failureStatus = 409) => {
     expect(pending).toHaveLength(1);
     const route = pending[0];
@@ -105,6 +107,16 @@ async function setup(page: Page, extraNode = false) {
   };
   return { writes, pending, resolve, pendingConnected, resolveConnected };
 }
+
+test("canvas controls follow language changes", async ({ page }) => {
+  await setup(page, false, false);
+  await page.getByRole("button", { name: "切换到中文" }).click();
+  for (const name of ["放大", "缩小", "适应视图"]) {
+    await expect(page.getByRole("button", { name, exact: true })).toHaveAttribute("title", name);
+  }
+  await page.getByRole("button", { name: "Switch to English" }).click();
+  await expect(page.getByRole("button", { name: "Fit View" })).toHaveAttribute("title", "Fit View");
+});
 
 const temporary = '.react-flow__edge[data-id^="pending-connection-"]';
 const paths = ".react-flow__edge-path";

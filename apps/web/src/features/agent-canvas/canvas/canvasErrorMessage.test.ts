@@ -5,6 +5,15 @@ import { translateUi } from "../../../i18n/uiMessages.ts";
 import { canvasAuthoringErrorMessage, localizeCanvasError } from "./canvasErrorMessage.ts";
 
 describe("canvasAuthoringErrorMessage", () => {
+  it.each([
+    "Deterministic Mock media could not be created.",
+    "Generation failed.",
+    "Generation failed. Check the provider settings before running this node again.",
+  ])("translates generation failure %s", message => {
+    expect(localizeCanvasError(message, key => translateUi("zh-CN", key))).toContain("生成失败");
+    expect(localizeCanvasError(message, key => translateUi("en-US", key))).toBe(message);
+  });
+
   it.each(["editing_audio_role_invalid", "editing_duplicate_bgm"])("explains %s in both locales", code => {
     const message = canvasAuthoringErrorMessage(new V2ApiError({
       status: 422, code, details: {}, message: "Invalid role", violations: [], suggestedActions: [], payload: null,

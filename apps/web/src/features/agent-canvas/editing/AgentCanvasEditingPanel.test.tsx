@@ -37,6 +37,15 @@ function editorFrame(zh = false) {
 }
 
 describe("Cutia editing host", () => {
+  it("translates the default editing title but keeps a custom title", () => {
+    const fixture = editingFixture();
+    fixture.node.title = "Editing";
+    const { update } = setup(fixture, false, true);
+    expect(screen.getByText("剪辑").tagName).toBe("STRONG");
+    update({ ...fixture.node, title: "Ad 1" });
+    expect(screen.getByText("Ad 1").tagName).toBe("STRONG");
+  });
+
   it("identifies missing media in Chinese and allows export once it is unused", async () => {
     const { send, snapshot, patchNode } = setup(editingFixture(), false, true);
     await send("loaded", { missing: ["镜头一"], blocked: true });

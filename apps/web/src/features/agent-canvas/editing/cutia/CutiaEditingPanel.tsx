@@ -6,7 +6,7 @@ import { useTranslation } from "../../../../i18n/useTranslation.ts";
 import type { AgentCanvasWorkflowV2, CanvasNodePatchRequestV2, CanvasNodeV2, ProjectAssetSummaryV2 } from "../../../../types-v2.ts";
 import { useEditingText } from "../editingMessages.ts";
 import { FilmExportLabel } from "../FilmStatus.tsx";
-import { canvasNodeDisplayName } from "../../canvas/canvasNodeDisplayName.ts";
+import { canvasNodeDisplayName, canvasNodeTitle } from "../../canvas/canvasNodeDisplayName.ts";
 import { useCodexCanvas } from "../../codex/context.ts";
 import { AGENT_CANVAS_NODE_LABELS } from "../../model/nodeDefaults.ts";
 import { ExecutionDialog } from "../../settings/ExecutionDialog.tsx";
@@ -403,9 +403,10 @@ function CutiaSession(props: SessionProps) {
   }
 
   const availableMedia = availableCutiaMedia(props.workflow, snapshot.current?.media ?? [], nodeName);
+  const title = canvasNodeTitle(props.node, translate);
   return <section className="cutia-editor-panel" role="dialog" aria-modal="true" aria-label={t("Editing studio")} ref={panel} tabIndex={-1}>
     <header className="cutia-editor-header">
-      <div className="cutia-editor-title"><strong>{props.node.title || t("Editing studio")}</strong><span role="status">{error ? t("Action needed") : saving ? t("Saving changes") : loaded ? t("Saved") : loadingMedia || t("Loading editor")}</span></div>
+      <div className="cutia-editor-title"><strong>{title || t("Editing studio")}</strong><span role="status">{error ? t("Action needed") : saving ? t("Saving changes") : loaded ? t("Saved") : loadingMedia || t("Loading editor")}</span></div>
       <div className="cutia-editor-actions">
         {availableMedia.length ? <select aria-label={t("Add project media")} value="" disabled={!loaded || busy || importingMedia || closing} onChange={event => {
           const media = availableMedia.find(media => media.id === event.currentTarget.value);

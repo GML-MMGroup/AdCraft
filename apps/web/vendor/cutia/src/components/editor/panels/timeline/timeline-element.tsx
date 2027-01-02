@@ -395,13 +395,14 @@ function ResizeHandle({
 		side: "left" | "right";
 	}) => void;
 }) {
+	const { t } = useTranslation();
 	const isLeft = side === "left";
 	return (
 		<button
 			type="button"
 			className={`bg-primary absolute top-0 bottom-0 z-50 flex w-[0.6rem] items-center justify-center ${isLeft ? "left-0 cursor-w-resize" : "right-0 cursor-e-resize"}`}
 			onMouseDown={(e) => handleResizeStart({ e, elementId, side })}
-			aria-label={`${isLeft ? "Left" : "Right"} resize handle`}
+			aria-label={isLeft ? t("Left resize handle") : t("Right resize handle")}
 		>
 			<div className="bg-foreground h-[1.5rem] w-[0.2rem] rounded-full" />
 		</button>

@@ -375,6 +375,19 @@ describe("Codex node details", () => {
     vi.mocked(getNodeVersions).mockResolvedValue(history);
   });
 
+  it("translates a default title in the Chinese version dialog", async () => {
+    const node: CanvasNodeV2 = { ...nodeFor(completed), node_type: "image", title: "Image" };
+    const workflow = { nodes: [node], assets: [], bindings: [] } as unknown as AgentCanvasWorkflowV2;
+    render(<LocaleProvider initialLocale="zh-CN">
+      <CodexCanvasContext.Provider value={contextFor(completed)}>
+        <CodexNodeDetails node={node} workflow={workflow} />
+      </CodexCanvasContext.Provider>
+    </LocaleProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "执行与版本" }));
+    await screen.findByText("当前版本");
+    expect(screen.getByRole("dialog").textContent).toContain("执行与版本 · 图片");
+  });
+
   it("credits a redo to the current worker and keeps the previous tool in version history", async () => {
     const previous = history.versions[0];
     const task = { ...claimed.task!, claim: { ...claimed.task!.claim!,

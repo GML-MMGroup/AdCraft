@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatTimeCode, parseTimeCode } from "@/lib/time";
 import type { TTimeCode } from "@/types/time";
 import { cn } from "@/utils/ui";
+import { useTranslation } from "@i18next-toolkit/nextjs-approuter";
 
 interface EditableTimecodeProps {
 	time: number;
@@ -24,6 +25,7 @@ export function EditableTimecode({
 	className,
 	disabled = false,
 }: EditableTimecodeProps) {
+	const { t } = useTranslation();
 	const [isEditing, setIsEditing] = useState(false);
 	const [inputValue, setInputValue] = useState("");
 	const [hasError, setHasError] = useState(false);
@@ -146,7 +148,7 @@ export function EditableTimecode({
 				disabled && "cursor-default hover:bg-transparent",
 				className,
 			)}
-			title={disabled ? undefined : "Click to edit time"}
+			title={disabled ? undefined : t("Click to edit time")}
 		>
 			{formattedTime}
 		</button>

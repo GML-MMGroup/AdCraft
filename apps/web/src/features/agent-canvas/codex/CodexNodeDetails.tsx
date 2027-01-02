@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { History } from "lucide-react";
 
 import type { AgentCanvasWorkflowV2, CanvasNodeV2 } from "../../../types-v2.ts";
+import { useTranslation } from "../../../i18n/useTranslation.ts";
+import { canvasNodeTitle } from "../canvas/canvasNodeDisplayName.ts";
 import { FilmExportLabel } from "../editing/FilmStatus.tsx";
 import { ExecutionDialog } from "../settings/ExecutionDialog.tsx";
 import { ProviderBillingDialog } from "../settings/ProviderBillingDialog.tsx";
@@ -46,6 +48,7 @@ export function CodexNodeDetails(props: DetailsProps) {
 
 function NodeDialog({ node, workflow, onRun, onUpload, disabled, onClose }: DetailsProps & { onClose: () => void }) {
   const language = useNodeLanguage();
+  const t = useTranslation();
   const copy = nodeCopy[language];
   const { isCodex, onExecutorChanged, refresh, reloadWorkflow, settingsPending, executorStatus } = useCodexCanvas();
   const { entry, task, usesCodex, active } = useCodexNode(node);
@@ -103,7 +106,7 @@ function NodeDialog({ node, workflow, onRun, onUpload, disabled, onClose }: Deta
   }
 
   return (
-    <ExecutionDialog title={`${copy.details} · ${node.title}`} onDismiss={onClose}>
+    <ExecutionDialog title={`${copy.details} · ${canvasNodeTitle(node, t)}`} onDismiss={onClose}>
       <div className="codex-node-details">
         {editingExport ? <p>{copy.origin.editing_export} <FilmExportLabel node={node} editingExport /></p>
           : <CodexNodeBadge node={node} asset={asset} currentVersion={history.current} expanded />}

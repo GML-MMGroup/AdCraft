@@ -1,11 +1,17 @@
 import { translateUi, uiMessages, type MessageValues, type UiMessageKey } from "../../../i18n/uiMessages.ts";
 import type { CanvasNodeV2 } from "../../../types-v2.ts";
+import { AGENT_CANVAS_NODE_LABELS } from "../model/nodeDefaults.ts";
 import { canvasNodeIdentity } from "./canvasNodeIdentity.ts";
 import { projectCharacterNodePresentation } from "./characterNodePresentation.ts";
 import { creativeRoleDisplayName } from "./creativeRoleDisplayName.ts";
 
 type Translate = (key: UiMessageKey, values?: MessageValues) => string;
 const english: Translate = (key, values) => translateUi("en-US", key, values);
+
+export function canvasNodeTitle(node: CanvasNodeV2, t: Translate) {
+  const label = AGENT_CANVAS_NODE_LABELS[node.node_type];
+  return node.title === label ? t(label) : node.title;
+}
 
 /** Labels use persisted creative identity, never canvas position, array order, or run state. */
 export function canvasNodeDisplayName(node: CanvasNodeV2, t: Translate = english): string {

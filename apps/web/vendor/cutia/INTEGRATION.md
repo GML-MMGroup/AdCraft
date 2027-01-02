@@ -32,6 +32,7 @@ The bridge reads music fades from the saved AdCraft manifest and applies one env
 
 - `globals.css`: explicit Tailwind source scanning so editor CSS remains inside its iframe.
 - `lib/time.ts`: account for floating-point rounding at exact frame boundaries in the displayed timecode.
+- `editable-timecode.tsx`, preview and timeline panels: translate preview headings, tooltips and accessible control names through the editor locale.
 - `timeline-toolbar.tsx`, `timeline-element.tsx`, `assets/draggable-item.tsx`: accessible names for icon controls and clips.
 - `timeline-element.tsx`, `properties/text-properties.tsx`: removed remote text-to-speech controls. AdCraft's workflow owns AI generation; local Text editing remains native.
 - `core/managers/media-manager.ts`: rethrow upload failures after rollback so callers cannot insert dangling references.

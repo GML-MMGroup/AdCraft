@@ -3,6 +3,7 @@ import { TIMELINE_CONSTANTS } from "@/constants/timeline-constants";
 import { getSnappedSeekTime } from "@/lib/time";
 import { Bookmark02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { useTranslation } from "@i18next-toolkit/nextjs-approuter";
 
 interface TimelineBookmarksRowProps {
 	zoomLevel: number;
@@ -21,6 +22,7 @@ export function TimelineBookmarksRow({
 	handleRulerTrackingMouseDown,
 	handleRulerMouseDown,
 }: TimelineBookmarksRowProps) {
+	const { t } = useTranslation();
 	const editor = useEditor();
 	const activeScene = editor.scenes.getActiveScene();
 
@@ -31,7 +33,7 @@ export function TimelineBookmarksRow({
 				style={{
 					width: `${dynamicTimelineWidth}px`,
 				}}
-				aria-label="Timeline ruler"
+				aria-label={t("Timeline ruler")}
 				type="button"
 				onWheel={handleWheel}
 				onClick={handleTimelineContentClick}
@@ -59,6 +61,7 @@ export function TimelineBookmark({
 	time: number;
 	zoomLevel: number;
 }) {
+	const { t } = useTranslation();
 	const editor = useEditor();
 	const activeProject = editor.project.getActive();
 	const duration = editor.timeline.getTotalDuration();
@@ -86,7 +89,7 @@ export function TimelineBookmark({
 			style={{
 				left: `${time * TIMELINE_CONSTANTS.PIXELS_PER_SECOND * zoomLevel}px`,
 			}}
-			aria-label={`Seek to bookmark at ${time}s`}
+			aria-label={t("Seek to bookmark at {{time}}s", { time })}
 			type="button"
 			onMouseDown={(event) => {
 				event.preventDefault();

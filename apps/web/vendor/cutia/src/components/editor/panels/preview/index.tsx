@@ -150,10 +150,11 @@ function PreviewHeader({
 	assetName: string;
 	onClose: () => void;
 }) {
+	const { t } = useTranslation();
 	return (
 		<div className="flex h-9 items-center justify-between border-b px-3">
 			<span className="text-muted-foreground truncate text-xs">
-				正在预览: {assetName}
+				{t("Previewing {{name}}", { name: assetName })}
 			</span>
 			<Button
 				variant="ghost"
@@ -161,7 +162,7 @@ function PreviewHeader({
 				type="button"
 				className="size-6"
 				onClick={onClose}
-				title="Close preview"
+				title={t("Close preview")}
 			>
 				<X className="size-3.5" />
 			</Button>
@@ -311,7 +312,7 @@ function PreviewToolbar({
 					type="button"
 					onMouseDown={(event) => event.preventDefault()}
 					onClick={onToggleFullscreen}
-					title={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+					title={isFullscreen ? t("Exit fullscreen") : t("Enter fullscreen")}
 				>
 					<HugeiconsIcon icon={FullScreenIcon} />
 				</Button>

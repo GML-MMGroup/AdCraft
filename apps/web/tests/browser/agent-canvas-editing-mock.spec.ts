@@ -256,6 +256,18 @@ test("imports existing project assets and local files, then restores their media
   await expect(frame.getByText("source.mp4", { exact: true })).toBeVisible();
 });
 
+for (const zh of [false, true]) test(`localizes the preview and timeline in ${zh ? "Chinese" : "English"}`, async ({ page }) => {
+  await page.addInitScript(value => localStorage.setItem("adcraft.locale", value), zh ? "zh-CN" : "en-US");
+  const { frame } = await setup(page);
+  await expect(frame.locator(".cutia-media-pane [draggable=true]").first()).toBeVisible();
+  await expect(frame.getByTitle(zh ? "点击编辑时间" : "Click to edit time")).toBeVisible();
+  await expect(frame.getByTitle(zh ? "进入全屏" : "Enter fullscreen")).toBeVisible();
+  await expect(frame.getByRole("slider", { name: zh ? "时间轴标尺" : "Timeline ruler" })).toBeVisible();
+  await frame.locator(".cutia-media-pane [draggable=true]").first().click();
+  await expect(frame.getByText(zh ? /^正在预览/ : /^Previewing/)).toBeVisible();
+  await frame.getByTitle(zh ? "关闭预览" : "Close preview").click();
+});
+
 test("uses the workspace Chinese locale inside the embedded editor", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("adcraft.locale", "zh-CN"));
   const { frame } = await setup(page);

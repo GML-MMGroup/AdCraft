@@ -4,6 +4,7 @@ import { useRef, useEffect } from "react";
 import { TIMELINE_CONSTANTS } from "@/constants/timeline-constants";
 import { useTimelinePlayhead } from "@/hooks/timeline/use-timeline-playhead";
 import { useEditor } from "@/hooks/use-editor";
+import { useTranslation } from "@i18next-toolkit/nextjs-approuter";
 
 interface TimelinePlayheadProps {
 	zoomLevel: number;
@@ -24,6 +25,7 @@ export function TimelinePlayhead({
 	playheadRef: externalPlayheadRef,
 	isSnappingToPlayhead = false,
 }: TimelinePlayheadProps) {
+	const { t } = useTranslation();
 	const editor = useEditor();
 	const duration = editor.timeline.getTotalDuration();
 	const internalPlayheadRef = useRef<HTMLDivElement>(null);
@@ -79,7 +81,7 @@ export function TimelinePlayhead({
 		<div
 			ref={playheadRef}
 			role="slider"
-			aria-label="Timeline playhead"
+			aria-label={t("Timeline playhead")}
 			aria-valuemin={0}
 			aria-valuemax={duration}
 			aria-valuenow={playheadPosition}

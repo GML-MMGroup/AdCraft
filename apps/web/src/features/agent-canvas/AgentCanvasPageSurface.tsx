@@ -15,6 +15,7 @@ import {
   applyNodeChanges,
   Controls,
   ReactFlow,
+  type AriaLabelConfig,
   type Connection,
   type Edge,
   type NodeChange,
@@ -310,6 +311,15 @@ export function AgentCanvasPage() {
   const hasRunnableDraft = executorsReady && workflow && hasPromptReadyDraft(
     workflow.nodes.filter(node => usesCodex(node.node_id) === isCodex), usesCodex);
   const language = locale.startsWith("zh") ? "zh" : "en";
+  const flowLabels = useMemo<Partial<AriaLabelConfig>>(() => language === "zh" ? {
+    "controls.ariaLabel": "画布控制",
+    "controls.zoomIn.ariaLabel": "放大",
+    "controls.zoomOut.ariaLabel": "缩小",
+    "controls.fitView.ariaLabel": "适应视图",
+    "node.a11yDescription.default": "按回车键或空格键选择节点，按方向键移动，按 Delete 删除，按 Esc 取消。",
+    "node.a11yDescription.ariaLiveMessage": ({ x, y }) => `已移动选中的节点，当前位置为（${x}，${y}）。`,
+    "edge.a11yDescription.default": "按回车键或空格键选择连线，按 Delete 删除，按 Esc 取消。",
+  } : {}, [language]);
   const {
     cancelRun,
     clearAutoRunNotice,
@@ -1767,6 +1777,7 @@ export function AgentCanvasPage() {
         }}
       >
         <ReactFlow<AgentCanvasFlowNode, Edge>
+          ariaLabelConfig={flowLabels}
           nodes={renderedNodes}
           edges={renderedEdges}
           nodeTypes={nodeTypes}
