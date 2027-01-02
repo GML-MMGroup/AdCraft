@@ -284,10 +284,27 @@ native_agent_health_url() {
   printf 'http://127.0.0.1:%s/internal/v1/health\n' "$NATIVE_AGENT_PORT"
 }
 
+# Prints why a service can no longer become ready, or fails. uvicorn's reloader outlives the API, so its log has to tell.
+native_start_failure() {
+  local pid_file="$1"
+  local log_file="$2"
+  if [[ -n "$pid_file" ]] && ! native_pid_is_running "$pid_file"; then
+    printf '进程在就绪前已退出'
+  elif [[ -f "$log_file" ]] \
+    && grep -Eq 'V2 persistence bootstrap failed|Application startup failed|^Process SpawnProcess-[0-9]+:' "$log_file"; then
+    printf '启动失败'
+  else
+    return 1
+  fi
+}
+
 native_wait_for_url() {
   local label="$1"
   local url="$2"
   local token="${3:-}"
+  local pid_file="${4:-}"
+  local log_file="${5:-}"
+  local failure
   local timeout_seconds="${ADCRAFT_NATIVE_WAIT_SECONDS:-1800}"
   [[ "$timeout_seconds" =~ ^[0-9]+$ ]] && (( 10#$timeout_seconds >= 90 )) \
     || native_die "ADCRAFT_NATIVE_WAIT_SECONDS 必须是至少 90 的整数。"
@@ -303,6 +320,10 @@ native_wait_for_url() {
     if curl "${curl_arguments[@]}" "$url" >/dev/null 2>&1; then
       printf '\r[AdCraft] [%s] 服务已就绪。                    \n' "$label"
       return 0
+    fi
+    if failure="$(native_start_failure "$pid_file" "$log_file")"; then
+      printf '\n' >&2
+      native_die "$label $failure。请运行 scripts/logs-native-linux.sh 查看日志。"
     fi
     elapsed=$((SECONDS - (deadline - 10#$timeout_seconds)))
     printf '\r[AdCraft] [%s] 等待服务启动 %s %04ds/%ds' \

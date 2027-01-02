@@ -79,7 +79,7 @@ try {
         AGENT_RUNTIME_INTERNAL_TOKEN = $state.AgentRuntimeToken
     }
     [System.IO.File]::WriteAllText($script:NativeAgentPidFile, "$($agentProcess.Id)`n", [System.Text.UTF8Encoding]::new($false))
-    Wait-AdCraftNativeUrl 'Agent' (Get-AdCraftNativeAgentUrl $agentPort) @{ Authorization = "Bearer $($state.AgentRuntimeToken)" }
+    Wait-AdCraftNativeUrl 'Agent' (Get-AdCraftNativeAgentUrl $agentPort) @{ Authorization = "Bearer $($state.AgentRuntimeToken)" } $script:NativeAgentPidFile
 
     Write-AdCraftNativeStage 7 8 "启动 API：127.0.0.1:$apiPort……"
     $apiProcess = Start-AdCraftNativeProcess -FilePath $uvPath -ArgumentList @('run', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', "$apiPort", '--reload', '--reload-dir', 'app') -WorkingDirectory $script:NativeApiDirectory -OutputLog $script:NativeApiOutputLog -ErrorLog $script:NativeApiErrorLog -Environment @{
@@ -92,7 +92,7 @@ try {
         AGENT_RUNTIME_INTERNAL_TOKEN = $state.AgentRuntimeToken
     }
     [System.IO.File]::WriteAllText($script:NativeApiPidFile, "$($apiProcess.Id)`n", [System.Text.UTF8Encoding]::new($false))
-    Wait-AdCraftNativeUrl 'API' (Get-AdCraftNativeApiUrl $apiPort)
+    Wait-AdCraftNativeUrl 'API' (Get-AdCraftNativeApiUrl $apiPort) @{} $script:NativeApiPidFile $script:NativeApiErrorLog
 
     Write-AdCraftNativeStage 8 8 "启动网页：127.0.0.1:$webPort……"
     $webProcess = Start-AdCraftNativeProcess -FilePath $npmPath -ArgumentList @('run', 'dev', '--', '--host', '127.0.0.1', '--port', "$webPort") -WorkingDirectory $script:NativeWebDirectory -OutputLog $script:NativeWebOutputLog -ErrorLog $script:NativeWebErrorLog -Environment @{
@@ -100,12 +100,13 @@ try {
     }
     [System.IO.File]::WriteAllText($script:NativeWebPidFile, "$($webProcess.Id)`n", [System.Text.UTF8Encoding]::new($false))
     $url = Get-AdCraftNativeUrl $webPort
-    Wait-AdCraftNativeUrl 'Web' $url
+    Wait-AdCraftNativeUrl 'Web' $url @{} $script:NativeWebPidFile
     Write-AdCraftNativeInfo "原生部署成功：$url"
     Write-AdCraftNativeInfo '日志：scripts\logs-native-windows.ps1；停止：scripts\stop-native-windows.ps1'
     Start-Process -FilePath $url
 } catch {
-    Write-Error $_.Exception.Message
+    # An error record would end the script here and hide the logs.
+    Write-Error $_.Exception.Message -ErrorAction Continue
     try { Show-AdCraftNativeLogs } catch {}
     exit 1
 }

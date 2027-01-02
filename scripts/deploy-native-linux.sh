@@ -75,7 +75,7 @@ native_stage 6 8 "启动 Agent 运行时：127.0.0.1:$NATIVE_AGENT_PORT……"
 ) > "$NATIVE_AGENT_LOG_FILE" 2>&1 &
 printf '%s\n' "$!" > "$NATIVE_AGENT_PID_FILE"
 
-native_wait_for_url Agent "$(native_agent_health_url)" "$NATIVE_AGENT_RUNTIME_TOKEN"
+native_wait_for_url Agent "$(native_agent_health_url)" "$NATIVE_AGENT_RUNTIME_TOKEN" "$NATIVE_AGENT_PID_FILE"
 native_stage 7 8 "启动 API：127.0.0.1:$NATIVE_API_PORT……"
 (
   cd "$NATIVE_API_DIR"
@@ -91,7 +91,7 @@ native_stage 7 8 "启动 API：127.0.0.1:$NATIVE_API_PORT……"
 ) > "$NATIVE_API_LOG_FILE" 2>&1 &
 printf '%s\n' "$!" > "$NATIVE_API_PID_FILE"
 
-native_wait_for_url API "$(native_api_health_url)"
+native_wait_for_url API "$(native_api_health_url)" "" "$NATIVE_API_PID_FILE" "$NATIVE_API_LOG_FILE"
 native_stage 8 8 "启动网页：127.0.0.1:$NATIVE_WEB_PORT……"
 (
   cd "$NATIVE_WEB_DIR"
@@ -100,7 +100,7 @@ native_stage 8 8 "启动网页：127.0.0.1:$NATIVE_WEB_PORT……"
 ) > "$NATIVE_WEB_LOG_FILE" 2>&1 &
 printf '%s\n' "$!" > "$NATIVE_WEB_PID_FILE"
 
-native_wait_for_url Web "$(native_url)"
+native_wait_for_url Web "$(native_url)" "" "$NATIVE_WEB_PID_FILE"
 native_info "原生部署成功：$(native_url)"
 native_info "日志：scripts/logs-native-linux.sh；停止：scripts/stop-native-linux.sh"
 native_open_browser "$(native_url)"

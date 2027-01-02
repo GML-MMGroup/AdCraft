@@ -55,6 +55,10 @@ ADCRAFT_SKIP_HOST_CHECK=1 node plugins/adcraft-dev/check.mjs
   It never supplies product results. API verification bypasses the proxy.
   The tests count generation starts and publications, including after a lost
   response.
+- The launcher tests run the shared functions of the launchers in `scripts/` against
+  stand-ins for Docker and the services. On Windows, the test for the Linux launcher
+  needs the path of a bash in `ADCRAFT_TEST_BASH`, such as `usr\bin\bash.exe` of Git
+  for Windows, and is skipped without it.
 - Offline validation scans both plugin manifests, the local marketplaces, MCP
   launchers, path targets, tool names, documentation, imports, encoding and
   recognizable private data. Its YAML checks cover the front matter forms used

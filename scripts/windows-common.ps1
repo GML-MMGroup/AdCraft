@@ -42,7 +42,7 @@ function Read-AdCraftState {
         if ($values.ContainsKey($key)) { Stop-AdCraft "deployment.env 包含重复字段：$key。" }
         $values[$key] = $value
     }
-    $missingKeys = @('ADCRAFT_PORT','ADCRAFT_UID','ADCRAFT_GID') | Where-Object { -not $values.ContainsKey($_) }
+    $missingKeys = @('ADCRAFT_PORT','ADCRAFT_UID','ADCRAFT_GID' | Where-Object { -not $values.ContainsKey($_) })
     if ($values.Count -notin @(3, 4) -or $missingKeys.Count -gt 0) {
         Stop-AdCraft 'deployment.env 缺少字段。'
     }
@@ -209,7 +209,7 @@ function Wait-AdCraftServices {
             Write-Host ''
             Stop-AdCraft "服务启动失败：agent=$agentStatus，api=$apiStatus，web=$webStatus。"
         }
-        $elapsed = [math]::Floor($stopwatch.Elapsed.TotalSeconds)
+        $elapsed = [int][math]::Floor($stopwatch.Elapsed.TotalSeconds)
         Write-Host -NoNewline ("`r[AdCraft] 等待服务 {0} {1:D4}s/{2}s（agent={3} api={4} web={5}）" -f $frames[$frameIndex], $elapsed, $timeoutSeconds, $agentStatus, $apiStatus, $webStatus)
         $frameIndex = ($frameIndex + 1) % $frames.Count
         Start-Sleep -Seconds 2

@@ -107,7 +107,8 @@ try {
     Write-AdCraftInfo "部署成功：$url"
     Start-AdCraftBrowser
 } catch {
-    Write-Error $_.Exception.Message
+    # An error record would end the script here and hide the logs.
+    Write-Error $_.Exception.Message -ErrorAction Continue
     if (Test-AdCraftDockerReady) { try { Show-AdCraftLogs } catch {} }
     exit 1
 }

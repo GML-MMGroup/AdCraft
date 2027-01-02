@@ -66,7 +66,8 @@ function Initialize-AdCraftNativeEnvFile([string]$RelativePath) {
 }
 
 function Get-AdCraftNativeCommandPath([string]$Name, [string]$Hint) {
-    $command = Get-Command -Name $Name -CommandType Application -ErrorAction SilentlyContinue
+    # Several can match, such as npm.cmd and npm in one folder or a second Node.js. A terminal runs the first.
+    $command = Get-Command -Name $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $command) {
         Stop-AdCraftNative "未找到 $Name。$Hint"
     }
@@ -281,7 +282,16 @@ function Test-AdCraftNativeUrl([string]$Url, [hashtable]$Headers = @{}) {
     }
 }
 
-function Wait-AdCraftNativeUrl([string]$Label, [string]$Url, [hashtable]$Headers = @{}) {
+# Why a service can no longer become ready, or nothing. uvicorn's reloader outlives the API, so its log has to tell.
+function Get-AdCraftNativeStartFailure([string]$PidFile, [string]$ErrorLog) {
+    if ($PidFile -and $null -eq (Get-AdCraftNativePid $PidFile)) { return '进程在就绪前已退出' }
+    $failures = 'V2 persistence bootstrap failed|Application startup failed|^Process SpawnProcess-\d+:'
+    if ($ErrorLog -and (Test-Path -LiteralPath $ErrorLog -PathType Leaf) -and (Select-String -LiteralPath $ErrorLog -Pattern $failures -Quiet)) {
+        return '启动失败'
+    }
+}
+
+function Wait-AdCraftNativeUrl([string]$Label, [string]$Url, [hashtable]$Headers = @{}, [string]$PidFile = '', [string]$ErrorLog = '') {
     $timeoutSeconds = 1800
     if (-not [string]::IsNullOrWhiteSpace($env:ADCRAFT_NATIVE_WAIT_SECONDS)) {
         if (-not [int]::TryParse($env:ADCRAFT_NATIVE_WAIT_SECONDS, [ref]$timeoutSeconds) -or $timeoutSeconds -lt 90) {
@@ -289,14 +299,19 @@ function Wait-AdCraftNativeUrl([string]$Label, [string]$Url, [hashtable]$Headers
         }
     }
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-    $frames = @('|', '/', '-', '\\')
+    $frames = @('|', '/', '-', '\')
     $frameIndex = 0
     while ($stopwatch.Elapsed.TotalSeconds -lt $timeoutSeconds) {
         if (Test-AdCraftNativeUrl $Url $Headers) {
             Write-Host "`r[AdCraft] [$Label] 服务已就绪。                    "
             return
         }
-        $elapsed = [math]::Floor($stopwatch.Elapsed.TotalSeconds)
+        $failure = Get-AdCraftNativeStartFailure $PidFile $ErrorLog
+        if ($failure) {
+            Write-Host ''
+            Stop-AdCraftNative "$Label $failure。请查看日志：scripts\logs-native-windows.ps1。"
+        }
+        $elapsed = [int][math]::Floor($stopwatch.Elapsed.TotalSeconds)
         Write-Host -NoNewline ("`r[AdCraft] [{0}] 等待服务启动 {1} {2:D4}s/{3}s" -f $Label, $frames[$frameIndex], $elapsed, $timeoutSeconds)
         $frameIndex = ($frameIndex + 1) % $frames.Count
         Start-Sleep -Seconds 1
@@ -342,8 +357,10 @@ function Start-AdCraftNativeProcess {
 }
 
 function Show-AdCraftNativeLogs {
-    $logFiles = @($script:NativeApiOutputLog, $script:NativeApiErrorLog, $script:NativeAgentOutputLog, $script:NativeAgentErrorLog, $script:NativeWebOutputLog, $script:NativeWebErrorLog) |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    $logFiles = @(
+        $script:NativeApiOutputLog, $script:NativeApiErrorLog, $script:NativeAgentOutputLog, $script:NativeAgentErrorLog, $script:NativeWebOutputLog, $script:NativeWebErrorLog |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    )
     if ($logFiles.Count -eq 0) {
         Stop-AdCraftNative '尚无原生日志，请先运行 scripts\deploy-native-windows.cmd。'
     }
