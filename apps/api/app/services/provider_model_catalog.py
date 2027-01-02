@@ -1799,6 +1799,8 @@ def _trusted_projection_changed(
         return True
     if existing.source != "built_in":
         return False
+    # The stored record has been through JSON, where a tuple of the code becomes a list.
+    projected = json.loads(json.dumps(projected))
     return any(
         current != projected[key]
         for key, current in (

@@ -87,6 +87,14 @@ def bootstrap(repository, settings):
     return ProviderModelBootstrapService(settings, repository).bootstrap(now=NOW)
 
 
+def test_starting_again_leaves_unchanged_models_alone(repository, settings):
+    bootstrap(repository, settings)
+    stored = repository.list_models()
+    bootstrap(repository, settings)
+    # A new revision makes prepared prompts and started runs of the model outdated.
+    assert repository.list_models() == stored
+
+
 def defaults_client(repository):
     app = FastAPI()
     app.include_router(providers.router, prefix="/api/v1")
