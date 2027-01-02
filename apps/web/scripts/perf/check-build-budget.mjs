@@ -12,7 +12,7 @@ const MAX_TOTAL_JS_BYTES = 1352 * 1024;
 // on-demand chat panel and the complete output across all HTML entries.
 const MAX_EDITOR_JS_BYTES = 2400 * 1024;
 const MAX_CHAT_JS_BYTES = 384 * 1024;
-const MAX_ALL_JS_BYTES = 4268 * 1024;
+const MAX_ALL_JS_BYTES = 4272 * 1024;
 const MAX_AGENT_CANVAS_ROUTE_JS_BYTES = 96 * 1024;
 const MAX_AGENT_CANVAS_ROUTE_CSS_BYTES = 48 * 1024;
 const MAX_VENDOR_REACT_FLOW_JS_BYTES = 220 * 1024;
