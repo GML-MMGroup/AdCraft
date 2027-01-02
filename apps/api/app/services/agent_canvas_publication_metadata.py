@@ -12,6 +12,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationErr
 from app.persistence.errors import V2PersistenceError
 from app.schemas.agent_canvas import OmittedOptionalInputV2
 from app.schemas.agent_canvas_errors import ActionableFailureV1
+from app.schemas.agent_canvas_runtime_authority import _reject_unsafe_publication_values
 from app.schemas.agent_canvas_video_parameters import VideoParameterNormalizationV2
 from app.schemas.seedance_inputs import StoryboardGridGroundingAuditV1
 from app.services.agent_canvas_node_execution import (
@@ -294,6 +295,7 @@ def _publishable_omissions(omissions: list[dict[str, Any]]) -> list[dict[str, An
     for omission in omissions:
         try:
             _validate_summary_bounds(omission)
+            _reject_unsafe_publication_values(omission)
         except ValueError:
             continue
         result.append(omission)

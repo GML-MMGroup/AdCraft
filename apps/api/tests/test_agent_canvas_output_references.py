@@ -1,5 +1,9 @@
 """The displayed asset version owns its omitted references, even after a rerun."""
 
+from time import monotonic, sleep
+
+import pytest
+
 from chat_media_helpers import add_output
 from chat_media_helpers import canvas as canvas
 from test_agent_canvas_guided_product_probe_api import png_bytes
@@ -145,3 +149,45 @@ def test_generated_assets_keep_their_own_reference_omissions(canvas):
     )
     assert saved.status_code == 201
     assert saved.json()["members"][0]["version_id"] == first.version_id
+
+
+@pytest.mark.media
+def test_a_note_about_a_missing_reference_never_costs_the_result(canvas):
+    client, runtime, workflow_id, _ = canvas
+    path = f"/api/v2/workflows/{workflow_id}"
+
+    def send(url, body):
+        etag = client.get(path).headers["etag"]
+        response = client.post(
+            f"{path}/{url}", headers={"If-Match": etag, "Idempotency-Key": url}, json=body
+        )
+        assert response.is_success, response.text
+        return response.json()
+
+    def image(title):
+        node = {
+            "node_type": "image",
+            "creative_role": "general_image",
+            "title": title,
+            "generation_prompt": "A quiet beach",
+            "position": {"x": 0, "y": 0},
+        }
+        return send("nodes", node)["node"]["node_id"]
+
+    source, target = image("Beach"), image("Poster")
+    reference = {
+        "binding_id": "file:beach",
+        "source": {"kind": "node_output", "source_node_id": source},
+        "target_node_id": target,
+        "input_role": "image_reference",
+        "enabled": True,
+        "order": 0,
+        "metadata": {},
+    }
+    send("bindings/restore", reference)
+    send("runs", {"scope": "selected_nodes", "node_ids": [target], "source_action": "node_run"})
+    deadline = monotonic() + 40
+    while (node := runtime.workflows.get_node(workflow_id, target)).status in {"queued", "working"}:
+        assert monotonic() < deadline
+        sleep(0.1)
+    assert node.status == "ready", node.error
