@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.dialects.sqlite import insert
 
@@ -140,9 +140,8 @@ class EditingDefaultExportRepository:
         output_node_id: str | None = None,
         error_code: str | None = None,
     ) -> None:
-        values = dict(
-            status=status, error_code=error_code, updated_at=datetime.now(timezone.utc).isoformat()
-        )
+        now = datetime.now(timezone.utc)
+        values = dict(status=status, error_code=error_code, updated_at=now.isoformat())
         if export_id is not None:
             values["export_id"] = export_id
         if output_node_id is not None:
@@ -155,6 +154,18 @@ class EditingDefaultExportRepository:
         with self.database.engine.begin() as connection:
             connection.execute(
                 update(Job)
-                .where(Job.node_id == job.node_id, Job.status.in_(allowed))
+                .where(
+                    Job.node_id == job.node_id,
+                    Job.status.in_(allowed),
+                    # A cut may wait for weeks. One write a minute keeps the queue fair.
+                    or_(
+                        Job.updated_at <= (now - timedelta(minutes=1)).isoformat(),
+                        *(
+                            getattr(Job, name).is_distinct_from(value)
+                            for name, value in values.items()
+                            if name != "updated_at"
+                        ),
+                    ),
+                )
                 .values(**values)
             )
