@@ -5,6 +5,14 @@ import { translateUi } from "../../../i18n/uiMessages.ts";
 import { canvasAuthoringErrorMessage, localizeCanvasError } from "./canvasErrorMessage.ts";
 
 describe("canvasAuthoringErrorMessage", () => {
+  it.each(["editing_audio_role_invalid", "editing_duplicate_bgm"])("explains %s in both locales", code => {
+    const message = canvasAuthoringErrorMessage(new V2ApiError({
+      status: 422, code, details: {}, message: "Invalid role", violations: [], suggestedActions: [], payload: null,
+    }));
+    expect(message).toContain("background music");
+    expect(localizeCanvasError(message, key => translateUi("zh-CN", key))).toContain("背景音乐");
+  });
+
   it.each([
     ["model_default_not_configured", { default_key: "image" }, "尚未设置默认图片模型"],
     ["model_default_not_configured", { default_key: "audio" }, "尚未设置默认音频模型"],

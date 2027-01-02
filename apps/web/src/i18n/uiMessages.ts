@@ -1008,6 +1008,8 @@ export const uiMessages = {
   "Prop": "道具",
   "Scene": "场景",
   "BGM": "背景音乐",
+  "Editing needs a background music node. Add audio up to one hour long from Project assets.": "剪辑需要背景音乐节点。请从项目素材中添加时长不超过一小时的音频。",
+  "Disconnect the current background music before connecting another track.": "请先断开当前背景音乐，再连接其他音轨。",
   "General Text": "通用文本",
   "General Image": "通用图片",
   "General Video": "通用视频",

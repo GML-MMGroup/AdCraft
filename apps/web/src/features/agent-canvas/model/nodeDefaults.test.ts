@@ -38,7 +38,9 @@ describe("Agent Canvas node defaults", () => {
   it("uses uploaded roles for source media nodes", () => {
     expect(sourceAssetSemanticRole("image")).toBe("general_image");
     expect(sourceAssetSemanticRole("video")).toBe("general_video");
-    expect(sourceAssetSemanticRole("audio")).toBe("general_audio");
+    expect(sourceAssetSemanticRole("audio")).toBe("bgm");
+    expect(sourceAssetSemanticRole("audio", 3600)).toBe("bgm");
+    expect(sourceAssetSemanticRole("audio", 3601)).toBe("general_audio");
   });
 
   it("provides a valid BGM contract for blank and imported audio nodes", () => {

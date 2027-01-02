@@ -90,9 +90,11 @@ export function createDefaultCanvasNodeRequest(
 
 export function sourceAssetSemanticRole(
   mediaType: AgentCanvasAssetMediaTypeV2,
+  durationSeconds?: number | null,
 ): CanvasCreativeRoleV2 {
-  if (mediaType === "image") return "general_image";
-  return mediaType === "video" ? "general_video" : "general_audio";
+  // BgmContentV2 limits a score to one hour. Longer recordings can still be added as general audio.
+  if (mediaType === "audio" && (durationSeconds ?? 0) > 3600) return "general_audio";
+  return DEFAULT_CREATIVE_ROLES[mediaType];
 }
 
 export function sourceAssetStructuredContent(

@@ -155,6 +155,7 @@ import { useAgentCanvasLayoutPreview } from "./canvas/useAgentCanvasLayoutPrevie
 import {
   AGENT_CANVAS_ROLE_CONTRACT_VERSION,
   createDefaultCanvasNodeRequest,
+  sourceAssetSemanticRole,
   sourceAssetStructuredContent,
   type AgentCanvasVisibleNodeTypeV2,
 } from "./model/nodeDefaults.ts";
@@ -1336,11 +1337,7 @@ export function AgentCanvasPage() {
         });
     await createCanvasNode({
       node_type: selection.mediaType,
-      creative_role: selection.mediaType === "image"
-        ? "general_image"
-        : selection.mediaType === "video"
-          ? "general_video"
-          : "general_audio",
+      creative_role: sourceAssetSemanticRole(selection.mediaType, selection.durationSeconds),
       role_contract_version: AGENT_CANVAS_ROLE_CONTRACT_VERSION,
       title: selection.displayName,
       structured_content: sourceAssetStructuredContent(

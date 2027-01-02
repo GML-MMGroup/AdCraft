@@ -16,6 +16,8 @@ export function localizeCanvasError(message: string, t: ReturnType<typeof useTra
 }
 
 const FRIENDLY_ERRORS: Record<string, string> = {
+  editing_audio_role_invalid: "Editing needs a background music node. Add audio up to one hour long from Project assets.",
+  editing_duplicate_bgm: "Disconnect the current background music before connecting another track.",
   canvas_binding_cycle: "This connection would create a dependency cycle.",
   canvas_cycle_detected: "This connection would create a dependency cycle.",
   canvas_connection_cycle: "This connection would create a dependency cycle.",
