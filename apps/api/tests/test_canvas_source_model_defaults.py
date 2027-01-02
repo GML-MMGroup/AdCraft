@@ -79,6 +79,26 @@ def test_checking_a_video_blocks_neither_other_requests_nor_a_repeated_upload(ca
     assert first == second
 
 
+@pytest.mark.parametrize(
+    "file",
+    [
+        ("notes.txt", b"text", "text/plain"),
+        ("empty.png", b"", "image/png"),
+        ("clip", b"clip", "video/unknown"),
+    ],
+)
+def test_an_unusable_file_is_not_reported_as_an_outage(canvas, file):
+    client, path, _ = canvas
+    kind = "image" if file[2].startswith("image") else "video"
+    refused = client.post(
+        f"{path}/assets/upload",
+        headers={"Idempotency-Key": "upload"},
+        files={"file": file},
+        data={"metadata": json.dumps({"media_type": kind, "title": "File"})},
+    )
+    assert refused.status_code == 422, refused.json()
+
+
 def test_remake_can_bind_uploaded_image_to_selected_video_model_without_defaults(canvas):
     client, path, etag = canvas
     image = upload(client, path, "image")
