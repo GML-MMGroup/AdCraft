@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 import shutil
 import sqlite3
 
+from sqlalchemy import Table, and_, exists, func, or_, select
+from sqlalchemy.dialects import sqlite
+from sqlalchemy.sql.elements import ColumnElement
+
+from app.persistence.agent_canvas_outside_call_repository import provider_workflow
 from app.persistence.database import resolve_v2_database_path
+from app.persistence.models import (
+    AgentCanvasCodexTaskRow as CodexTask,
+    AgentCanvasExecutionMemberRow as Member,
+    Base,
+)
 from app.persistence.schema import v2_schema_head_revision
 
 
@@ -25,6 +36,14 @@ _ACTIVE_STATES = {
 _ACTIVE_STATE_COLUMNS = {
     "agent_canvas_automatic_run_commands": ("pending", "claimed"),
     "agent_canvas_result_publication_intents": ("preparing", "prepared"),
+}
+# Jobs in these states start only while the providers own their project and, for some, their node.
+_HELD_FOR_PROVIDERS = {
+    "agent_canvas_continuation_outbox": (("queued", "retry_wait"), ("project",)),
+    "agent_canvas_prompt_preparation_outbox": (("queued",), ("node",)),
+    "agent_canvas_automatic_run_commands": (("pending",), ("node",)),
+    "agent_canvas_post_ready_effects": (("queued",), ("project", "node")),
+    "brand_continuations": (("queued",), ("project",)),
 }
 
 
@@ -53,17 +72,42 @@ def inspect_local_installation(data_dir: Path) -> dict[str, object]:
             revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
             report["schema_revision"] = str(revision[0]) if revision else None
         active = {}
-        for table, states in {**_ACTIVE_STATES, **_ACTIVE_STATE_COLUMNS}.items():
-            if table not in tables:
+        for name, states in {**_ACTIVE_STATES, **_ACTIVE_STATE_COLUMNS}.items():
+            if name not in tables:
                 continue
-            placeholders = ",".join("?" for _ in states)
-            column = "state" if table in _ACTIVE_STATE_COLUMNS else "status"
-            # Table names come exclusively from the fixed local registry above.
-            active[table] = int(
-                connection.execute(
-                    f"SELECT COUNT(*) FROM {table} WHERE {column} IN ({placeholders})", states
-                ).fetchone()[0]
+            table = Base.metadata.tables[name]
+            state = table.c["state" if name in _ACTIVE_STATE_COLUMNS else "status"]
+            condition = state.in_(states)
+            # A database from before Codex support has nothing that could wait for it.
+            if CodexTask.__tablename__ in tables:
+                condition = and_(condition, ~_waits_for_codex(table, state))
+            statement = select(func.count()).select_from(table).where(condition)
+            sql = statement.compile(
+                dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}
             )
+            active[name] = int(connection.execute(str(sql)).fetchone()[0])
         report["active_records"] = active
         report["idle"] = not any(active.values())
     return report
+
+
+def _waits_for_codex(table: Table, state: ColumnElement[str]) -> ColumnElement[bool]:
+    """Nobody works on it. It may stay like this for weeks, and an update does not disturb it."""
+
+    if table.name == "agent_canvas_executions":
+        now = datetime.now(timezone.utc).isoformat()
+        unattended = or_(
+            CodexTask.status == "waiting",
+            and_(CodexTask.status == "claimed", CodexTask.claim_expires_at <= now),
+        )
+        running = Member.state == "running"
+        its_task = and_(CodexTask.task_id == Member.provider_task_id, unattended)
+        same_run = Member.execution_id == table.c.execution_id
+        return and_(
+            exists().where(same_run, running, exists().where(its_task)),
+            ~exists().where(same_run, running, ~exists().where(its_task)),
+        )
+    states, owners = _HELD_FOR_PROVIDERS.get(table.name, ((), ()))
+    columns = {"project": ("workflow_id",), "node": ("workflow_id", "node_id")}
+    allowed = (provider_workflow(*(table.c[name] for name in columns[owner])) for owner in owners)
+    return and_(state.in_(states), ~and_(True, *allowed))

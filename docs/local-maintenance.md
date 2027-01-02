@@ -16,6 +16,7 @@ The command checks database integrity, schema revision, pending work and local t
 availability without starting workers or contacting providers. A nonzero exit code
 with active work means the update should wait. The reported record counts can refer
 to different stages of the same task and must not be added as independent job counts.
+Work that waits for Codex is not active. It is still waiting after the update.
 
 After work finishes, stop API, Agent and Web with the existing deployment stop
 command. Keep the services stopped while creating the maintenance backup:
