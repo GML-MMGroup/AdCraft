@@ -322,8 +322,9 @@ function AcceptanceHarness() {
         <AgentCanvasEditingPanel
           workflow={workflow}
           node={editingNode}
-          patchNode={async (nodeId, patch) => {
+          patchNode={async (nodeId, patch, options) => {
             const response = await agentCanvasApi.patchAgentCanvasNode(workflow.workflow_id, nodeId, patch);
+            if (response.value.node) options?.onSaved(response.value.node);
             setWorkflow(current => mergeAgentCanvasWorkflow(current, response.value.workflow));
           }}
           onClose={() => setEditingPanelOpen(false)}
