@@ -9,13 +9,14 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
+from sqlalchemy.engine import Engine
 
 from app.api.v2.endpoints.agent_canvas import get_agent_canvas_runtime
 from app.api.v2.etag import workflow_etag
 from app.main import _recover_agent_canvas_provider_tasks, create_app
 from app.persistence.agent_canvas_executor_repository import AgentCanvasExecutorRepository
-from app.persistence.models import Base
+from app.persistence.models import AgentCanvasNodeExecutorRow, Base
 from app.schemas.agent_canvas_runtime import (
     CanvasProviderModelCapabilityV2,
     ResolvedModelExecutionV1,
@@ -326,6 +327,37 @@ def test_only_a_change_of_the_text_replaces_a_failed_redo(canvas):
     assert now() == ({"waiting": 1}, {note: ("waiting", False)})
     _fail(canvas)
     assert now() == failed
+
+
+def test_the_choices_of_a_large_project_are_read_at_once(canvas):
+    def reads():
+        statements = []
+
+        def record(_connection, _cursor, statement, *_):
+            statements.append(statement)
+
+        event.listen(Engine, "before_cursor_execute", record)
+        try:
+            response = canvas.client.post(
+                f"{canvas.url}/runs",
+                headers={
+                    "Idempotency-Key": uuid4().hex,
+                    "If-Match": canvas.client.get(canvas.url).headers["etag"],
+                },
+                json={"scope": "all_drafts", "source_action": "run_all"},
+            )
+        finally:
+            event.remove(Engine, "before_cursor_execute", record)
+        table = AgentCanvasNodeExecutorRow.__tablename__
+        return response.json(), sum(table in text for text in statements)
+
+    canvas.add("text", prompt="")
+    _, few = reads()
+    for _ in range(9):
+        canvas.add("text", prompt="")
+    report, many = reads()
+    assert len(report.get("skipped", ())) == 10, report
+    assert 0 < many == few
 
 
 def test_node_remains_queued_for_enabled_reference_outside_initial_selection(canvas):

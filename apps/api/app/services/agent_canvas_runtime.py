@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import replace
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -252,8 +252,9 @@ class AgentCanvasRunService:
         # Report a stale selection before model validation, including on installations
         # without defaults. Admission checks the actual members again under its lock.
         candidates = []
+        project_executor, choices = self._runtime.executor_choices(workflow_id)
         for node in requested:
-            codex = self._runtime.uses_codex(workflow_id, node.node_id)
+            codex = choices.get(node.node_id, project_executor) == "codex"
             reason = _skip_reason(node, request, codex=codex)
             candidates.append((node, codex, reason))
         check_required_executor(
@@ -266,7 +267,7 @@ class AgentCanvasRunService:
                 or (not codex and reason == "node_prompt_empty")
                 or request.source_action == "agent_auto_generate"
             },
-            project_uses_codex=self._runtime.uses_codex(workflow_id),
+            project_uses_codex=project_executor == "codex",
             confirm_provider_billing=request.confirm_provider_billing,
         )
         text_errors = codex_text_errors(
@@ -465,6 +466,21 @@ class DynamicCanvasScheduler:
             or self._runtime.uses_codex(member.workflow_id, member.node_id)
         )
 
+    def _codex_nodes(
+        self, workflow_id: str, members: Iterable[CanvasExecutionMembershipV2]
+    ) -> set[str]:
+        project, choices = self._runtime.executor_choices(workflow_id)
+        return {
+            member.node_id
+            for member in members
+            if "codex"
+            in (
+                member.prompt_metadata.get("generation_executor"),
+                member.prompt_metadata.get("dispatch_executor"),
+                choices.get(member.node_id, project),
+            )
+        }
+
     def resume(self, execution_id: str, *, codex_only: bool = False) -> None:
         execution = self._runtime.get_execution(execution_id)
         if execution.status not in {"queued", "running", "waiting"}:
@@ -505,9 +521,10 @@ class DynamicCanvasScheduler:
             ready_wave = self.compute_ready_wave(execution_id, codex_only=codex_only)
             if ready_wave:
                 members = {m.node_id: m for m in self._runtime.list_members(execution_id)}
-                codex = tuple(
-                    node_id for node_id in ready_wave if self._uses_codex(members[node_id])
+                owned = self._codex_nodes(
+                    current.workflow_id, (members[node_id] for node_id in ready_wave)
                 )
+                codex = tuple(node_id for node_id in ready_wave if node_id in owned)
                 if codex:
                     progressed = self._park_codex_wave(current.workflow_id, execution_id, codex)
                     ready_wave = tuple(node_id for node_id in ready_wave if node_id not in codex)
@@ -686,11 +703,9 @@ class DynamicCanvasScheduler:
         nodes = {node.node_id: node for node in workflow.nodes}
         members = self._runtime.list_members(execution_id)
         members_by_node = {member.node_id: member for member in members}
-        codex_ids = {
-            item.node_id
-            for item in members
-            if item.state in {"queued", "waiting"} and self._uses_codex(item)
-        }
+        codex_ids = self._codex_nodes(
+            execution.workflow_id, (m for m in members if m.state in {"queued", "waiting"})
+        )
         codex_waiting, unavailable, errors = codex_dependencies(
             workflow, members_by_node, codex_ids
         )

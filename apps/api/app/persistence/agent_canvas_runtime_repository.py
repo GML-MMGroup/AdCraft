@@ -20,6 +20,7 @@ from app.persistence.event_repository import EventRepository
 from app.persistence.agent_canvas_executor_repository import (
     check_required_executor,
     executor_in_transaction,
+    live_node_choices,
 )
 from app.persistence.agent_canvas_codex_tasks import cancel_tasks, open_task
 from app.persistence.agent_canvas_codex_text import text_identity
@@ -90,6 +91,15 @@ class AgentCanvasRuntimeRepository:
     def uses_codex(self, workflow_id: str, node_id: str | None = None) -> bool:
         with self._database.engine.connect() as connection:
             return executor_in_transaction(connection, workflow_id, node_id) == "codex"
+
+    def executor_choices(
+        self, workflow_id: str
+    ) -> tuple[GenerationExecutorV1, dict[str, GenerationExecutorV1]]:
+        """The project's executor and the nodes that differ, read at once for many nodes."""
+        with self._database.engine.connect() as connection:
+            return executor_in_transaction(connection, workflow_id), live_node_choices(
+                connection, workflow_id
+            )
 
     def record_provider_task_event(
         self,
