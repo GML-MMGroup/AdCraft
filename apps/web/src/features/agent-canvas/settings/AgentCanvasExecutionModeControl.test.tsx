@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -79,6 +79,28 @@ describe("AgentCanvasExecutionModeControl", () => {
     expect(patch).toHaveBeenLastCalledWith("workflow-1", {
       generation_executor: "provider", confirm_provider_billing: true,
     }, 2);
+  });
+
+  it("keeps reading settings that failed to load and stops once they arrive", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.spyOn(agentCanvasApi, "agentCanvasExecutionSettings")
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue({ value: manualSettings, etag: '"1"' });
+      const { result } = renderHook(() => useAgentCanvasExecutionSettings("workflow-1", 0));
+      const wait = (milliseconds: number) => act(() => vi.advanceTimersByTimeAsync(milliseconds));
+      await wait(0);
+      expect(result.current).toMatchObject({ settings: null, loading: false, error: expect.any(String) });
+      await wait(10_000);
+      expect(read).toHaveBeenCalledTimes(2);
+      await wait(10_000);
+      expect(result.current).toMatchObject({ settings: manualSettings, loading: false, error: null });
+      await wait(60_000);
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders one Collaboration control without guidance or authority modes", async () => {

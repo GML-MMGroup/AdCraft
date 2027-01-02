@@ -335,6 +335,20 @@ describe("AgentCanvasInlineWorkbench", () => {
     expect(screen.queryByText("Execution and versions")).toBeNull();
   });
 
+  it("offers only a retry while it is unknown who works on the project", () => {
+    const node = makeNode("video");
+    const refresh = vi.fn();
+    render(<CodexCanvasContext.Provider value={{ ...emptyCodexCanvas, executorStatus: "unavailable", refresh }}>
+      <AgentCanvasInlineWorkbench workflow={makeWorkflow(node)} node={node} patchNode={vi.fn()}
+        onRun={vi.fn()} onClose={vi.fn()} />
+    </CodexCanvasContext.Provider>);
+    expect(screen.getByText("Could not verify who will run each node.")).toBeTruthy();
+    const [retry, ...others] = screen.getAllByRole("button");
+    expect(others).toEqual([]);
+    fireEvent.click(retry);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
   it.each(["draft", "failed"] as const)("passes fresh consent for each paid %s run inside a Codex project", async status => {
     const node = makeNode("image", status);
     if (status === "failed") node.error = {

@@ -95,6 +95,15 @@ export function useAgentCanvasExecutionSettings(
     void load(eventRevision > 0);
   }, [eventRevision, load]);
 
+  const reload = useCallback(() => load(), [load]);
+
+  // Nothing can run before the settings are known, so keep asking for them.
+  useEffect(() => {
+    if (settings || !error) return;
+    const timer = window.setInterval(() => void load(false), 10_000);
+    return () => window.clearInterval(timer);
+  }, [settings, error, load]);
+
   const update = async (patch: AgentExecutionSettingsPatchV2) => {
     if (!settings || loading || saving) return;
     setSaving(true);
@@ -133,8 +142,7 @@ export function useAgentCanvasExecutionSettings(
   };
 
   return {
-    settings, loading, saving, error, conflict, update,
-    reload: () => load(),
+    settings, loading, saving, error, conflict, update, reload,
     dismissConflict: () => setConflict(null),
   };
 }

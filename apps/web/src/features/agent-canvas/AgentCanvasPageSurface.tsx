@@ -300,8 +300,14 @@ export function AgentCanvasPage() {
   const live = useAgentCanvasRuntime(workflow, runtimeCallbacks, patchNode);
   const workflowId = workflow?.workflow_id ?? "";
   const execution = useAgentCanvasExecutionSettings(workflowId, live.state.settingsRevision);
-  const settingsPending = !execution.settings;
-  const codex = useCodexProject(workflow, execution.settings, live.state.codexEvent, live.state.settingsRevision);
+  const { reload: reloadSettings } = execution;
+  const settingsFailed = !execution.settings && execution.error !== null;
+  const settingsPending = !execution.settings && !settingsFailed;
+  const project = useCodexProject(workflow, execution.settings, live.state.codexEvent, live.state.settingsRevision);
+  // Without the settings nothing runs from this page. The chat stays open, the server checks its messages.
+  const codex = useMemo(() => settingsFailed
+    ? { ...project, executorStatus: "unavailable" as const, refresh: reloadSettings } : project,
+  [project, settingsFailed, reloadSettings]);
   const { isCodex, usesCodex, executorStatus, refresh: refreshCodex } = codex;
   const executorsReady = !settingsPending && executorStatus === "ready";
   const films = useFilmChecks(workflow, isCodex);
@@ -1582,7 +1588,7 @@ export function AgentCanvasPage() {
     <div className={`agent-canvas-page${chatCollapsed ? " is-chat-collapsed" : ""}${brandDecisions ? " is-brand-mode" : ""}`}>
       <CodexStatusStrip />
       {(submittingRemake || searchParams.get("tool") === "video-remake") && (
-        !isCodex && !settingsPending &&
+        !isCodex && execution.settings &&
         <Suspense fallback={null}>
           <VideoRemakeDialog key={workflow.workflow_id} workflow={workflow} actions={session.actions}
             origin={() => canvasCenter() ?? { x: 180, y: 160 }}
@@ -1651,7 +1657,7 @@ export function AgentCanvasPage() {
             aria-label={t("Remake")}
             title={t("Remake a video")}
             aria-haspopup="dialog"
-            disabled={submittingRemake || isCodex || settingsPending}
+            disabled={submittingRemake || isCodex || !execution.settings}
             onClick={() => {
               setAddMenu(null);
               openRemake(true);
@@ -1705,7 +1711,7 @@ export function AgentCanvasPage() {
               type="button"
               className={hasRunnableDraft ? "agent-canvas-toolbar__run" : undefined}
               aria-label={t(isCodex ? "Hand to Codex" : "Run all draft nodes")}
-              aria-describedby={isCodex && !executorsReady ? "codex-executor-status" : undefined}
+              aria-describedby={executorStatus === "ready" ? undefined : "codex-executor-status"}
               title={t(executorStatus === "checking" ? "Checking who will run each node."
                 : executorStatus === "unavailable" ? "Could not verify who will run each node."
                 : hasRunnableDraft ? isCodex ? "Hand to Codex" : "Run all" : "No prompt-ready drafts")}

@@ -63,7 +63,7 @@ function VisibleAgentCanvasInlineWorkbench(props: AgentCanvasInlineWorkbenchProp
       <NodeWorkbenchShell nodeType={node.node_type}>
         <div className="agent-node-workbench__body codex-workbench">
           <ExecutorReadNotice />
-          {draft.canHandOver && <footer className="agent-node-workbench__footer codex-workbench__actions">
+          {canvas.isCodex && draft.canHandOver && <footer className="agent-node-workbench__footer codex-workbench__actions">
             <button type="button" disabled>{t("Hand to Codex")}</button>
           </footer>}
         </div>

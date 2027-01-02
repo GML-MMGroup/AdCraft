@@ -43,7 +43,7 @@ function makeWorkflow(staleVersion: string | null = "version-missing") {
     revision: 1, layout_revision: 1, active_style_skill: null, bindings: [], nodes, assets };
 }
 
-async function setup(page: Page, options: { failFirst?: boolean; staleVersion?: string | null; numberedShots?: boolean; withUpload?: boolean } = {}) {
+async function setup(page: Page, options: { failFirst?: boolean; staleVersion?: string | null; numberedShots?: boolean; withUpload?: boolean; settingsFail?: boolean } = {}) {
   const workflow = makeWorkflow(options.staleVersion);
   if (options.numberedShots) {
     workflow.nodes[1].metadata.sequence_index = 9;
@@ -99,6 +99,10 @@ async function setup(page: Page, options: { failFirst?: boolean; staleVersion?: 
     });
     if (path.endsWith("/projects")) return json(route, { items: [], next_cursor: null });
     if (path.endsWith("/workflows/a")) return json(route, workflow);
+    if (path.endsWith("/agent-settings") && !options.settingsFail) return json(route, {
+      workflow_id: "a", media_execution_mode: "manual", generation_executor: "provider",
+      provider_node_ids: [], codex_node_ids: [], revision: 1, created_at: stamp, updated_at: stamp,
+    });
     if (path.endsWith("/connection-policy")) {
       const types = ["text", "script", "image", "video", "audio", "editing"];
       return json(route, { policy_version: "agent_canvas_connection_policy_v1",
@@ -130,6 +134,26 @@ async function setup(page: Page, options: { failFirst?: boolean; staleVersion?: 
   await expect(page.locator(input)).toBeVisible();
   return { writes, messages, layouts, workflow, contentRequests };
 }
+
+test("the chat stays usable while the execution settings cannot be read", async ({ page }) => {
+  const options = { settingsFail: true };
+  const { messages } = await setup(page, options);
+  const notice = page.getByRole("region", { name: "Execution", exact: true });
+  await expect(notice).toContainText("Could not verify who will run each node.");
+  await page.locator(input).fill("描述画面");
+  await page.locator(input).press("Enter");
+  await expect.poll(() => messages.length).toBe(1);
+
+  await page.locator(card("first")).click();
+  const workbench = page.locator(".agent-node-workbench");
+  await expect(workbench).toContainText("Could not verify who will run each node.");
+  await expect(page.getByRole("button", { name: "Remake", exact: true })).toBeDisabled();
+  options.settingsFail = false;
+  await notice.getByRole("button", { name: "Retry" }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(workbench.getByRole("textbox")).not.toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Remake", exact: true })).toBeEnabled();
+});
 
 test("digits typed next to a confirmed shot stay outside its tag and quoted prompt", async ({ page }) => {
   const { messages } = await setup(page, { numberedShots: true });

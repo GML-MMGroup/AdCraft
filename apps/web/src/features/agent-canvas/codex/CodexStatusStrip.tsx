@@ -160,14 +160,13 @@ export function CodexStatusStrip() {
   const { status } = nodeCopy[useNodeLanguage()];
   const t = useTranslation();
   const [open, setOpen] = useState(false);
-  if (!isCodex) return null;
   if (executorStatus !== "ready") return (
-    <section className="codex-status-strip" aria-label={t("Codex status")}>
+    <section className="codex-status-strip" aria-label={t(isCodex ? "Codex status" : "Execution")}>
       <ExecutorReadNotice id="codex-executor-status" />
-      <CodexInstruction compact />
+      {isCodex && <CodexInstruction compact />}
     </section>
   );
-  if (!state) return null;
+  if (!isCodex || !state) return null;
 
   const { connection, counts, queued_count } = state;
   const providers = [...new Set([
