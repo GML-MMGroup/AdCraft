@@ -1167,6 +1167,51 @@ describe("useAgentCanvasRuntime", () => {
     expect(result.current.state.runtime?.ready_node_ids).toEqual([]);
   });
 
+  it.each([
+    ["node_prompt_preparation_incomplete", null],
+    ["node_already_working", null],
+    ["provider_not_configured", expect.stringContaining("use the node Run action")],
+  ])("offers the Run action after %s only when it can help", async (code, notice) => {
+    api.agentCanvasEvents.mockReset();
+    api.agentCanvasEvents.mockResolvedValue({ workflow_id: "workflow-1", events: [], next_cursor: 42 });
+    const eventSource = new EventSourceStub();
+    api.openAgentCanvasEventStream.mockReturnValue(eventSource);
+    const callbacks = {
+      applyWorkflow: vi.fn(),
+      mergePublishedAsset: vi.fn(),
+      mergeNode: vi.fn(),
+    };
+    const { result } = renderHook(() => useAgentCanvasRuntime(workflow, callbacks));
+    await waitFor(() => expect(api.openAgentCanvasEventStream).toHaveBeenCalledOnce());
+
+    const event = (sequence_no: number, event_type: string, payload: object) => ({
+      workflow_id: "workflow-1",
+      project_id: "project-1",
+      execution_id: null,
+      node_id: null,
+      asset_id: null,
+      binding_id: null,
+      conversation_id: null,
+      turn_id: null,
+      action_id: null,
+      trace_id: null,
+      span_id: null,
+      created_at: "2026-08-06T08:00:00Z",
+      sequence_no,
+      event_type,
+      payload,
+    });
+
+    eventSource.emit("agent_auto_run_failed", event(43, "agent_auto_run_failed", {
+      node_id: "node-1",
+      error: { code, message: "Refused.", retryable: false },
+    }));
+    eventSource.emit("agent_settings_updated", event(44, "agent_settings_updated", { revision: 2 }));
+
+    await waitFor(() => expect(result.current.state.settingsRevision).toBe(1));
+    expect(result.current.state.autoRunNotice).toEqual(notice);
+  });
+
   it("deduplicates repeated runtime events and retains the runtime reference for timestamp-only snapshots", async () => {
     api.agentCanvasEvents.mockReset();
     api.agentCanvasEvents.mockResolvedValue({

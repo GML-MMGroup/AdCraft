@@ -1,12 +1,15 @@
 """Guided drafts can be repaired without repeating an accepted decision."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
+from sqlalchemy import update
 
 from app.api.v2.endpoints.agent_canvas import create_agent_canvas_runtime
 from app.core.config import get_settings
+from app.persistence.agent_canvas_auto_run_repository import reopen_requests_refused_for_prompt
+from app.persistence.models import AgentCanvasAutomaticRunCommandRow
 from app.services.agent_canvas_materialization_prompt_barrier import (
     AgentCanvasMaterializationPromptPreparationBarrier,
 )
@@ -41,13 +44,25 @@ def reach_draft(api, role):
     pytest.fail(f"Did not reach {role}")
 
 
-def fail_prompt(runtime, code):
+def fail_prompt(runtime, code, outcome="failed"):
     with patch.object(
         GuidedGateway,
         "author_role_brief",
         side_effect=PiAgentRuntimeError(code, "Scripted failure", retryable=False),
     ):
-        assert runtime.prompt_preparation_worker.run_once().failed == 1
+        cycle = runtime.prompt_preparation_worker.run_once()
+    assert getattr(cycle, outcome) == 1
+
+
+def media_mode(api, mode):
+    client, _, base, _ = api
+    path = f"{base}/agent-settings"
+    response = client.patch(
+        path,
+        headers={"If-Match": client.get(path).headers["etag"]},
+        json={"media_execution_mode": mode},
+    )
+    assert response.status_code == 200, response.text
 
 
 def message(api, text, key):
@@ -194,6 +209,85 @@ def test_repaired_parent_resumes_once_after_restart(preparing_world, repair):
         assert not restarted.continuation_worker.run_once().claimed
     finally:
         restarted.database.dispose()
+
+
+@pytest.mark.parametrize(
+    "repair,code",
+    [
+        ("continue", "agent_provider_transport_failed"),
+        ("by itself", "agent_provider_timeout"),
+        ("manual mode", "agent_provider_transport_failed"),
+        ("by hand", "role_brief_contract_invalid"),
+    ],
+)
+def test_automatic_mode_runs_a_draft_once_the_director_repaired_it(preparing_world, repair, code):
+    client, runtime, base, wf = preparing_world
+    media_mode(preparing_world, "automatic")
+    node_id = reach_draft(preparing_world, "product").node_id
+    fail_prompt(runtime, code, "retried" if repair == "by itself" else "failed")
+    dispatcher, prompts = runtime.auto_run_dispatcher, runtime.prompt_preparation_worker
+    assert dispatcher.run_once().failed == 1
+    assert runtime.workflows.get_node(wf, node_id).status == "draft"
+    if repair == "manual mode":
+        media_mode(preparing_world, "manual")
+    if repair == "by hand":
+        # The page saves the prompt while the person is still writing it.
+        for text in ("A bright", "A bright coffee cup on a table."):
+            _mutate(client, base, f"/nodes/{node_id}", {"generation_prompt": text}, "patch")
+    elif repair != "by itself":
+        reply = message(preparing_world, "continue", "repair")
+        assert reply.startswith("Retrying"), reply
+    later = datetime.now(timezone.utc) + timedelta(minutes=1)
+    with patch.object(prompts, "_clock", return_value=later):
+        assert prompts.run_once().completed == (repair != "by hand")
+    with patch.object(dispatcher, "_clock", return_value=later):
+        assert dispatcher.run_once().submitted == (repair in {"continue", "by itself"})
+        assert dispatcher.run_once().claimed == 0
+    node = runtime.workflows.get_node(wf, node_id)
+    assert node.prompt_preparation.status == "ready"
+    assert node.status == ("ready" if repair in {"continue", "by itself"} else "draft")
+
+
+def test_automatic_mode_runs_a_draft_that_is_prepared_anew(preparing_world):
+    _, runtime, _, wf = preparing_world
+    media_mode(preparing_world, "automatic")
+    main = reach_draft(preparing_world, "product").node_id
+    dispatcher, prompts = runtime.auto_run_dispatcher, runtime.prompt_preparation_worker
+    assert prompts.run_once().completed == 1
+    view = reach_draft(preparing_world, "product").node_id
+    fail_prompt(runtime, "agent_provider_transport_failed")
+    later = datetime.now(timezone.utc) + timedelta(minutes=1)
+    with runtime.database.engine.begin() as connection:
+        # The view is looked at first, and only then its Main is drawn.
+        command = update(AgentCanvasAutomaticRunCommandRow)
+        command = command.where(AgentCanvasAutomaticRunCommandRow.node_id == main)
+        connection.execute(command.values(next_attempt_at=later.isoformat()))
+    assert dispatcher.run_once().failed == 1
+    with patch.object(dispatcher, "_clock", return_value=later):
+        assert dispatcher.run_once().submitted == 1
+        node = runtime.workflows.get_node(wf, view)
+        assert node.status == "draft" and node.prompt_preparation.status == "queued"
+        assert prompts.run_once().completed == 1
+        assert dispatcher.run_once().submitted == 1
+        assert dispatcher.run_once().claimed == 0
+    assert runtime.workflows.get_node(wf, view).status == "ready"
+
+
+def test_a_refused_run_does_not_follow_once_the_draft_has_a_result(preparing_world):
+    client, runtime, base, wf = preparing_world
+    media_mode(preparing_world, "automatic")
+    node_id = reach_draft(preparing_world, "product").node_id
+    fail_prompt(runtime, "role_brief_contract_invalid")
+    dispatcher = runtime.auto_run_dispatcher
+    assert dispatcher.run_once().failed == 1
+    prompt = {"generation_prompt": "A bright coffee cup on a table."}
+    _mutate(client, base, f"/nodes/{node_id}", prompt, "patch")
+    _mutate(client, base, "/runs", _run(node_id), key=f"run-{wf}")
+    assert runtime.workflows.get_node(wf, node_id).status == "ready"
+    with runtime.database.engine.begin() as connection:
+        now = datetime.now(timezone.utc)
+        reopen_requests_refused_for_prompt(connection, workflow_id=wf, node_id=node_id, now=now)
+    assert dispatcher.run_once().claimed == 0
 
 
 def test_a_draft_that_stays_failed_is_checked_ever_less_often(preparing_world):

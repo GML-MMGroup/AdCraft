@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 from app.persistence.agent_canvas_auto_run_repository import (
+    PROMPT_INCOMPLETE,
     AgentCanvasAutomaticRunRepository,
     ClaimedAutomaticRun,
 )
@@ -24,11 +25,11 @@ StartOrExtend = Callable[..., _AcceptedRun]
 TerminalFailurePublisher = Callable[[str, str, CanvasNodeErrorV2, str], object]
 
 # These refusals end by themselves and never use up an attempt.
-_WAITING = {
+WAITING_CODES = (
     "upstream_inputs_not_ready",
     "prompt_preparation_in_progress",
     "execution_cancelling",
-}
+)
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,9 @@ class AgentCanvasAutoRunDispatcher:
                 self._maximum_backoff,
             )
             persist_failure = (
-                self._commands.defer if error.code in _WAITING else self._commands.record_failure
+                self._commands.defer
+                if error.code in WAITING_CODES
+                else self._commands.record_failure
             )
             updated = persist_failure(
                 command.command_id,
@@ -126,7 +129,12 @@ class AgentCanvasAutoRunDispatcher:
                 retry_at=self._clock() + delay,
                 now=self._clock(),
             )
-            if updated.state == "failed" and self._terminal_failure_publisher is not None:
+            # A failed prompt speaks for itself, and only a draft can have it repaired.
+            if (
+                updated.state == "failed"
+                and error.code != PROMPT_INCOMPLETE
+                and self._terminal_failure_publisher is not None
+            ):
                 self._terminal_failure_publisher(
                     command.workflow_id,
                     command.node_id,

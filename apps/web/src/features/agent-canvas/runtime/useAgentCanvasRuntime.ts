@@ -2,6 +2,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 
 import { agentCanvasApi, isV2ApiError } from "../../../api/agentCanvasApi.ts";
 import { createOperationKey } from "../../../api/operationKey.ts";
+import type { UiMessageKey } from "../../../i18n/uiMessages.ts";
 import { useTranslation } from "../../../i18n/useTranslation.ts";
 import { codexErrorMessage } from "../codex/errors.ts";
 import { useNodeLanguage } from "../codex/nodeCopy.ts";
@@ -45,6 +46,8 @@ import {
 
 const NON_TERMINAL_RUNTIME_REFRESH_WINDOW_MS = 120;
 const ACTIVE_RUN_CHECK_INTERVAL_MS = 5_000;
+// The chat explains how to repair a failed prompt, and a working node needs nothing.
+const RUN_CANNOT_HELP = new Set<unknown>(["node_prompt_preparation_incomplete", "node_already_working"]);
 
 function runtimeHasActiveWork(snapshot: CanvasRuntimeSnapshotV2) {
   return Boolean(snapshot.active_execution_id || snapshot.working_node_ids.length
@@ -87,7 +90,7 @@ export function useAgentCanvasRuntime(
     string,
     { omittedNodeIds: string[]; manifestRevision: number | null }
   >>({});
-  const [autoRunNotice, setAutoRunNotice] = useState<string | null>(null);
+  const [autoRunNotice, setAutoRunNotice] = useState<UiMessageKey | null>(null);
   const [runAdmissionNotice, setRunAdmissionNotice] = useState<string | null>(null);
   const [inputManifestsByNodeId, setInputManifestsByNodeId] = useState<Record<string, ProviderInputManifestAuditV2>>({});
   const [modelResolutionsByNodeId, setModelResolutionsByNodeId] = useState<Record<string, CanvasRuntimeModelResolutionV2>>({});
@@ -408,9 +411,12 @@ export function useAgentCanvasRuntime(
       }
     }
     if (event.event_type === "agent_auto_run_failed") {
-      setAutoRunNotice(
-        "Automatic generation could not start. The Draft is still available; use the node Run action to retry.",
-      );
+      const error = event.payload?.error as { code?: unknown } | null | undefined;
+      if (!RUN_CANNOT_HELP.has(error?.code)) {
+        setAutoRunNotice(
+          "Automatic generation could not start. The Draft is still available; use the node Run action to retry.",
+        );
+      }
     } else if (event.event_type === "agent_auto_run_submitted") {
       setAutoRunNotice(null);
     }

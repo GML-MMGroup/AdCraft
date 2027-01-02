@@ -24,6 +24,7 @@ from app.persistence.models import (
     Base,
 )
 from app.persistence.schema import v2_schema_head_revision
+from app.services.agent_canvas_auto_run import WAITING_CODES
 
 
 _ACTIVE_STATES = {
@@ -120,6 +121,10 @@ def _nobody_works_on(table: Table, state: ColumnElement[str]) -> ColumnElement[b
     if table.name == "agent_canvas_prompt_preparation_outbox":
         unclaimed = or_(state == "queued", table.c.lease_expires_at <= now)
         return or_(held, and_(unclaimed, prompt_needs_repair()))
+    if table.name == "agent_canvas_automatic_run_commands":
+        # What it waits for has its own record while somebody works on that.
+        refusal = func.coalesce(table.c.last_error_code, "")
+        return or_(held, and_(state == "pending", refusal.in_(WAITING_CODES)))
     if table.name == "agent_canvas_continuation_outbox":
         # It resumes with its prompt, and a prompt in progress has its own record.
         pending = table.c.last_error_code.is_not_distinct_from("prompt_preparation_pending")

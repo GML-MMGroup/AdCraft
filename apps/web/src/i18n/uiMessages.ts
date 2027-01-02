@@ -471,6 +471,7 @@ export const uiMessages = {
   "Start with a node or talk to AdCraft Video Agent.": "添加节点，或与 AdCraft 视频助手开始对话。",
   "Uploading media and adding it to the canvas…": "正在上传媒体并添加到画布…",
   "Dismiss automatic run notice": "关闭自动运行提示",
+  "Automatic generation could not start. The Draft is still available; use the node Run action to retry.": "自动生成未能开始。草稿仍然保留，可点击节点上的“运行”重试。",
   "Project assets": "项目素材",
   "Agent Canvas assets": "Agent 画布素材",
   "Attach references or place ready media on the canvas.": "附加参考素材，或将就绪媒体放置到画布。",

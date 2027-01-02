@@ -20,6 +20,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.persistence.agent_canvas_auto_run_repository import reopen_requests_refused_for_prompt
 from app.persistence.agent_canvas_continuation_repository import (
     AgentCanvasContinuationOutboxRepository,
 )
@@ -1626,6 +1627,10 @@ class AgentCanvasPromptPreparationDispatchRepository:
             ),
             created_at=timestamp,
         )
+        if status == "completed":
+            reopen_requests_refused_for_prompt(
+                connection, workflow_id=node.workflow_id, node_id=node.node_id, now=timestamp
+            )
         return result
 
     def complete(

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import insert, update
 
 from app.core.config import get_settings
@@ -19,7 +20,7 @@ from test_agent_canvas_guided_interaction_recovery import (
     preparing_world as preparing_world,
 )
 from test_codex_tasks_helpers import canvas as canvas
-from test_guided_draft_recovery import fail_prompt, message, reach_draft
+from test_guided_draft_recovery import fail_prompt, media_mode, message, reach_draft
 
 
 def active(canvas):
@@ -116,13 +117,19 @@ def test_a_prompt_that_needs_repair_does_not_block_maintenance(canvas):
         assert active(canvas) == expected
 
 
-def test_a_failed_draft_does_not_hold_up_an_update(preparing_world):
+@pytest.mark.parametrize("automatic", [False, True])
+def test_a_failed_draft_does_not_hold_up_an_update(preparing_world, automatic):
     client, runtime, _, _ = preparing_world
     installation = SimpleNamespace(settings=client.app.dependency_overrides[get_settings]())
     assert active(installation) == {"agent_canvas_continuation_outbox": 1}
+    if automatic:
+        media_mode(preparing_world, "automatic")
     reach_draft(preparing_world, "product")
     prompt = {"agent_canvas_prompt_preparation_outbox": 1}
-    assert active(installation) == prompt, "the director only waits for it"
+    if automatic:
+        assert active(installation) == {**prompt, "agent_canvas_automatic_run_commands": 1}
+        assert runtime.auto_run_dispatcher.run_once().retried == 1
+    assert active(installation) == prompt, "the director and the run only wait for it"
     fail_prompt(runtime, "agent_provider_transport_failed")
     runtime.continuation_worker.run_once()
     assert active(installation) == {}

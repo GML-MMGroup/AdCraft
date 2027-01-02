@@ -8,7 +8,7 @@ from datetime import timedelta
 from datetime import datetime, timezone
 
 from pydantic import ValidationError
-from sqlalchemy import and_, insert, or_, select, update
+from sqlalchemy import and_, exists, insert, or_, select, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -16,13 +16,20 @@ from app.persistence.agent_canvas_outside_call_repository import provider_workfl
 from app.persistence.database import V2Database
 from app.persistence.errors import V2PersistenceError
 from app.persistence.event_repository import EventRepository
-from app.persistence.models import AgentCanvasAutomaticRunCommandRow
+from app.persistence.models import (
+    AgentCanvasAutomaticRunCommandRow,
+    AgentCanvasExecutionResultCommitRow,
+    AgentCanvasExecutionSettingsRow,
+)
 from app.schemas.agent_canvas import CanvasNodeErrorV2
 from app.schemas.agent_canvas_execution_settings import (
     AutomaticRunCommandV2,
     AutomaticRunRetryPolicyV1,
 )
 from app.schemas.v2_persistence import V2EventInsert
+
+
+PROMPT_INCOMPLETE = "node_prompt_preparation_incomplete"
 
 
 @dataclass(frozen=True)
@@ -605,6 +612,45 @@ def _select_identity(connection, *, workflow_id: str, source_action_id: str, nod
         )
         .mappings()
         .one_or_none()
+    )
+
+
+def reopen_requests_refused_for_prompt(
+    connection: Connection, *, workflow_id: str, node_id: str, now: datetime
+) -> None:
+    """The director has finished the prompt after all, so the run that was refused follows.
+
+    A prompt written by hand reopens nothing. It is saved while the person still types.
+    """
+
+    command, settings = AgentCanvasAutomaticRunCommandRow, AgentCanvasExecutionSettingsRow
+    mode = select(settings.media_execution_mode).where(settings.workflow_id == workflow_id)
+    result = AgentCanvasExecutionResultCommitRow
+    answered_since = exists().where(
+        result.node_id == node_id,
+        result.outcome == "succeeded",
+        result.committed_at >= command.updated_at,
+    )
+    connection.execute(
+        update(command)
+        .where(
+            command.workflow_id == workflow_id,
+            command.node_id == node_id,
+            command.state == "failed",
+            command.last_error_code == PROMPT_INCOMPLETE,
+            mode.scalar_subquery() == "automatic",
+            ~answered_since,
+        )
+        .values(
+            state="pending",
+            attempt_count=0,
+            retry_ordinal=0,
+            next_attempt_at=_iso(now),
+            last_error_code=None,
+            last_error_message=None,
+            last_error_retryable=None,
+            updated_at=_iso(now),
+        )
     )
 
 

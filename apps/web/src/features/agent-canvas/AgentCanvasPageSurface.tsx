@@ -2003,7 +2003,7 @@ export function AgentCanvasPage() {
             aria-label={t("Dismiss automatic run notice")}
             onClick={clearAutoRunNotice}
           >
-            {live.state.autoRunNotice}
+            {t(live.state.autoRunNotice)}
           </button>
         ) : null}
 
