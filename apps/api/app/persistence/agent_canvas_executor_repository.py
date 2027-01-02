@@ -170,6 +170,32 @@ class AgentCanvasExecutorRepository:
         except SQLAlchemyError as error:
             raise _unavailable() from error
 
+    def bgm_uses_codex(self, workflow_id: str) -> bool:
+        """A music node can opt into Codex independently of the project."""
+        node = AgentCanvasNodeRow
+        choice = AgentCanvasNodeExecutorRow
+        with self._database.engine.connect() as connection:
+            if executor_in_transaction(connection, workflow_id) == "codex":
+                return True
+            return (
+                connection.scalar(
+                    select(node.node_id)
+                    .join(
+                        choice,
+                        (node.node_id == choice.node_id) & (node.workflow_id == choice.workflow_id),
+                    )
+                    .where(
+                        node.workflow_id == workflow_id,
+                        node.node_type == "audio",
+                        node.creative_role == "bgm",
+                        live_node(),
+                        choice.executor == "codex",
+                    )
+                    .limit(1)
+                )
+                is not None
+            )
+
     def set_node_choice(
         self,
         workflow_id: str,

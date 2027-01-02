@@ -111,10 +111,12 @@ class CapabilityReferencePlanner:
         *,
         connection_policy: AgentCanvasConnectionPolicyService | None = None,
         model_selection: _ModelSelection | None = None,
+        bgm_uses_codex: Callable[[str], bool] | None = None,
     ) -> None:
         self._connections = connection_policy or AgentCanvasConnectionPolicyService()
         self._capabilities = CapabilityPolicyService()
         self._model_selection = model_selection
+        self._bgm_uses_codex = bgm_uses_codex
         self._role_references = AgentCanvasRoleReferencePolicyService()
 
     def plan(
@@ -274,6 +276,13 @@ class CapabilityReferencePlanner:
                 if reference is not None:
                     candidates.append(reference)
 
+        if (
+            capability_id == "bgm_direction"
+            and max_reference_images is None
+            and self._bgm_uses_codex is not None
+            and self._bgm_uses_codex(workflow.workflow_id)
+        ):
+            max_reference_images = len(candidates)
         references, warnings = self._bounded(
             candidates,
             (

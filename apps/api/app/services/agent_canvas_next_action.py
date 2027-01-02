@@ -84,6 +84,7 @@ from app.services.agent_canvas_editing_action_outcomes import (
     GuidedEditingActionOutcomeResolver,
 )
 from app.services.model_selection import ModelSelectionService
+from app.services.agent_canvas_guided_bgm import music_fallback
 from app.services.agent_canvas_decision_bundles import DecisionBundleAuthoringService
 
 
@@ -158,8 +159,12 @@ class DurableNextActionExecutionService:
         self._envelopes = AgentCanvasOperationEnvelopeRepository(workflows.database)
         self._next_action = NextActionExecutionService(gateway)
         self._policy = CapabilityPolicyService()
+        self._journey = GuidedProductionJourneyService(
+            conversations, model_selection=model_selection
+        )
         self._reference_planner = CapabilityReferencePlanner(
             model_selection=model_selection,
+            bgm_uses_codex=self._journey.bgm_uses_codex,
         )
         self._asset_resolver = asset_resolver
         self._requirements = AgentCanvasRequirementRepository(workflows.database)
@@ -169,7 +174,6 @@ class DurableNextActionExecutionService:
             else None
         )
         self._gateway = gateway
-        self._journey = GuidedProductionJourneyService(conversations)
         self._editing_preparer = editing_preparer
         self._editing_receipts = AgentCanvasProductionClosureRepository(workflows.database)
         self._editing_reconciliation = AgentCanvasEditingActionReconciliationRepository(
@@ -449,6 +453,20 @@ class DurableNextActionExecutionService:
                 and session.interaction.content.input_kind == "main"
             ):
                 message = "Choose a main product image to continue: upload one or generate one with the Agent."
+                command = NextActionCommandV1(action="reply", message=message)
+            elif editing_outcome == "prepared" and (choice := music_fallback(session)):
+                if choice == "own_track":
+                    message = (
+                        "剪辑节点已就绪。打开剪辑节点，上传自己的音乐并添加到音轨。"
+                        if session.response_locale.lower().startswith("zh")
+                        else "Open the Editing node, upload your music and add it to the audio track."
+                    )
+                else:
+                    message = (
+                        "剪辑节点已就绪。"
+                        if session.response_locale.lower().startswith("zh")
+                        else "The Editing node is ready."
+                    )
                 command = NextActionCommandV1(action="reply", message=message)
             else:
                 command = NextActionCommandV1(

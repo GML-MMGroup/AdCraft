@@ -47,6 +47,7 @@ from app.persistence.agent_canvas_expert_activity_terminal_publication import (
     publish_expert_activity_terminal_in_transaction,
 )
 from app.persistence.agent_canvas_guided_interaction_repository import (
+    _is_bgm_questionnaire,
     _is_duration_questionnaire,
     _awaiting_for_workflow,
     current_guided_interaction_row,
@@ -940,6 +941,7 @@ class AgentCanvasConversationRepository:
         idempotency_key: str,
         event_type: str,
         event_payload: dict[str, object],
+        notice: tuple[str, str] | None = None,
     ) -> GuidedSessionStateV2:
         if not idempotency_key or len(idempotency_key) > 256:
             raise _error("journey_evidence_invalid", "Journey idempotency key is invalid.")
@@ -990,6 +992,20 @@ class AgentCanvasConversationRepository:
                         and journey.suspended_action is None
                     ):
                         self.reconcile_guidance_in_transaction(connection, row, next_revision, now)
+                    if notice is not None:
+                        turn_id, message = notice
+                        turn = _require_turn(connection, turn_id)
+                        if turn["workflow_id"] != row["workflow_id"]:
+                            raise _error(
+                                "journey_evidence_invalid", "Notice belongs to another workflow."
+                            )
+                        _publish_assistant_message_in_transaction(
+                            connection,
+                            events=self._events,
+                            turn=turn,
+                            assistant_message=message,
+                            now=now,
+                        )
                     self._events.append_in_transaction(
                         connection,
                         V2EventInsert(
@@ -1062,17 +1078,20 @@ class AgentCanvasConversationRepository:
                 "journey_evidence_invalid",
                 "Clarification transition identity is invalid.",
             )
-        duration_clarification = (
-            questionnaire is not None
-            and _is_duration_questionnaire(questionnaire)
-            and checkpoint_id == f"duration:{turn_id}"
+        stage_clarification = questionnaire is not None and (
+            (_is_duration_questionnaire(questionnaire) and checkpoint_id == f"duration:{turn_id}")
+            or (
+                journey.stage == "bgm"
+                and _is_bgm_questionnaire(questionnaire)
+                and checkpoint_id == f"bgm:{turn_id}"
+            )
         )
         if (
-            journey.stage not in {"intake", "character"} and not duration_clarification
+            journey.stage not in {"intake", "character"} and not stage_clarification
         ) or journey.stage_status != "waiting_user":
             raise _error(
                 "journey_transition_invalid",
-                "Clarification requires intake, Character, or a typed duration wait.",
+                "Clarification requires intake, Character, or a typed stage question.",
             )
         now = _now()
         journey_payload = journey.model_dump(mode="json")
@@ -1146,7 +1165,7 @@ class AgentCanvasConversationRepository:
                         current=current_journey,
                         target=journey,
                         turn_id=turn_id,
-                        duration_clarification=duration_clarification,
+                        stage_clarification=stage_clarification,
                     )
                     next_revision = expected_session_revision + 1
                     updated = connection.execute(
@@ -6274,19 +6293,17 @@ def _validate_clarification_target(
     current: GuidedProductionJourneyV2,
     target: GuidedProductionJourneyV2,
     turn_id: str,
-    duration_clarification: bool = False,
+    stage_clarification: bool = False,
 ) -> None:
-    if duration_clarification and (
+    if stage_clarification and (
         target.stage != current.stage
         or current.active_action is not None
         or current.suspended_action is not None
         or target.active_action is not None
         or target.suspended_action is not None
     ):
-        raise _error(
-            "journey_transition_invalid", "Duration clarification must retain an idle stage."
-        )
-    eligible = current.stage in {"intake", "character"} or duration_clarification
+        raise _error("journey_transition_invalid", "Stage clarification must retain an idle stage.")
+    eligible = current.stage in {"intake", "character"} or stage_clarification
     if eligible and current.stage_status == "waiting_user":
         expected = current.model_copy(update={"stage_status": "waiting_user"})
         if target != expected:
@@ -6428,7 +6445,11 @@ def _upsert_clarification_authority(
         ),
         content=content,
         allowed_actions=(
-            ("answer", "custom") if questionnaire is not None else ("answer", "custom", "skip")
+            ("answer",)
+            if questionnaire is not None and _is_bgm_questionnaire(questionnaire)
+            else ("answer", "custom")
+            if questionnaire is not None
+            else ("answer", "custom", "skip")
         ),
         submit_path=(f"/api/v2/workflows/{workflow_id}/chat/interactions/{interaction_id}/submit"),
         created_at=now,

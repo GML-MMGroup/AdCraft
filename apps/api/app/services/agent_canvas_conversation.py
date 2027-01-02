@@ -212,6 +212,7 @@ from app.services.agent_canvas_requirements import (
     character_occurrences_for_authoring,
 )
 from app.services.agent_canvas_guided_duration import GuidedDurationAuthorityPolicy
+from app.services.agent_canvas_guided_bgm import music_fallback
 from app.services.advertising_production_readiness import advertising_production_is_ready
 from app.services.agent_canvas_node_ownership import agent_journey_nodes
 from app.services.authoritative_workflow_context import (
@@ -1551,7 +1552,9 @@ class AgentConversationService:
         )
         self._duration_authority = GuidedDurationAuthorityPolicy()
         self._next_actions = NextActionExecutionService(gateway)
-        self._journey = production_journey or GuidedProductionJourneyService(conversations)
+        self._journey = production_journey or GuidedProductionJourneyService(
+            conversations, model_selection=model_selection
+        )
         self._decision_bundles = DecisionBundleAuthoringService(
             AgentCanvasDecisionBundleRepository(
                 workflows.database,
@@ -1562,6 +1565,7 @@ class AgentConversationService:
         self._reference_planner = CapabilityReferencePlanner(
             connection_policy=connection_policy,
             model_selection=model_selection,
+            bgm_uses_codex=self._journey.bgm_uses_codex,
         )
         self._capability_dispatch = CapabilityDispatchService(
             database=workflows.database,
@@ -2409,6 +2413,12 @@ class AgentConversationService:
                         expected_session_revision=session.revision,
                         objective=session.goal.summary,
                     )
+                    if music_fallback(session):
+                        return complete_message(
+                            "正在用视频准备剪辑节点。"
+                            if session.response_locale.lower().startswith("zh")
+                            else "Preparing the Editing node from the videos."
+                        )
                     return complete_message(
                         "Preparing the Editing node from the Ready Videos and BGM."
                     )

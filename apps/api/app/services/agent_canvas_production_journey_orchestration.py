@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from app.persistence.agent_canvas_conversation_repository import (
     AgentCanvasConversationRepository,
 )
@@ -24,8 +26,15 @@ from app.schemas.agent_canvas_production_journey import (
 )
 from app.schemas.agent_canvas_conversation import ChatTurnV2
 from app.persistence.errors import V2PersistenceError
+from app.persistence.agent_canvas_executor_repository import AgentCanvasExecutorRepository
+from app.services.agent_canvas_guided_bgm import bgm_questionnaire
+from app.services.model_selection import ModelSelectionService
 from app.services.agent_canvas_guidance_awaiting import GuidanceAwaitingService
-from app.schemas.agent_canvas_guided_interactions import awaiting_blocks_authoring
+from app.schemas.agent_canvas_guided_interactions import (
+    GuidedQuestionnaireV1,
+    awaiting_blocks_authoring,
+)
+from app.schemas.agent_canvas_requirements import RequirementLedgerRevisionV1
 from app.services.agent_canvas_guided_duration import GuidedDurationAuthorityPolicy
 from app.services.agent_canvas_guided_character import GuidedCharacterAuthorityPolicy
 from app.services.agent_canvas_production_journey import (
@@ -52,10 +61,15 @@ class GuidedProductionJourneyService:
         conversations: AgentCanvasConversationRepository,
         policy: GuidedProductionJourneyPolicyService | None = None,
         awaiting: GuidanceAwaitingService | None = None,
+        model_selection: ModelSelectionService | None = None,
     ) -> None:
         self._conversations = conversations
         self._policy = policy or GuidedProductionJourneyPolicyService()
         self._awaiting = awaiting
+        self._model_selection = model_selection
+        self._executors = AgentCanvasExecutorRepository(
+            conversations.database, conversations.events
+        )
         self._requirements = AgentCanvasRequirementRepository(conversations.database)
         self._continuations = AgentCanvasContinuationOutboxRepository(
             conversations.database,
@@ -252,15 +266,50 @@ class GuidedProductionJourneyService:
                     expected_stage_revision=entered.journey.stage_revision,
                     requires_model_call=False,
                 )
-        result = self._policy.evaluate(self._context(session))
+        context = self._context(session)
+        result = self._policy.evaluate(context)
+        notice = None
+        if result.capability_id == "bgm_direction" and not self._can_generate_music(workflow_id):
+            requirements = self._requirements.get_current(workflow_id)
+            zh = session.response_locale.lower().startswith("zh")
+            if context.bgm_presence == "include" or any(
+                item.control == "audio_mode" and item.value in {"bgm_only", "full"}
+                for item in requirements.ledger.hard_controls
+            ):
+                return self._ask_stage_question(
+                    session,
+                    requirements,
+                    turn_id=turn_id,
+                    expected_session_revision=expected_session_revision,
+                    kind="bgm",
+                    message=(
+                        "没有可用的默认音频模型。请设置音频模型后重试，或在剪辑时连接自己的音乐，也可以不加配乐继续。"
+                        if zh
+                        else "No default audio model is available. Set up an audio model and retry, "
+                        "connect your own track in Editing, or continue without music."
+                    ),
+                    questionnaire=bgm_questionnaire(session.response_locale),
+                    title="选择配乐来源" if zh else "Choose a music source",
+                    description="请选择下一步。" if zh else "Choose how to continue.",
+                )
+            context = context.model_copy(update={"bgm_presence": "exclude"})
+            result = self._policy.evaluate(context)
+            notice = (
+                turn_id,
+                "没有可用的默认音频模型，本次将不加配乐，直接进入剪辑。"
+                if zh
+                else "No default audio model is available. Continuing to Editing without music.",
+            )
         if result.action == "advance_stage":
             evidence_kind = f"{session.journey.stage}_excluded"
             next_journey = self._policy.apply_evidence(
-                self._context(session),
+                context,
                 JourneyEvidenceV2.model_validate(
                     {
                         "evidence_id": (
-                            f"auto-skip:{session.journey.stage}:{session.journey.stage_revision}"
+                            f"missing_audio:{session.journey.stage_revision}"
+                            if notice
+                            else f"auto-skip:{session.journey.stage}:{session.journey.stage_revision}"
                         ),
                         "evidence_kind": evidence_kind,
                         "source_id": action_id,
@@ -278,6 +327,7 @@ class GuidedProductionJourneyService:
                     f"{session.journey.stage_revision}"
                 ),
                 event_type="journey_stage_changed",
+                notice=notice,
                 event_payload={
                     "previous_stage": session.journey.stage,
                     "next_stage": next_journey.stage,
@@ -349,6 +399,26 @@ class GuidedProductionJourneyService:
             },
         )
         return updated, result
+
+    def bgm_uses_codex(self, workflow_id: str) -> bool:
+        return self._executors.bgm_uses_codex(workflow_id)
+
+    def _can_generate_music(self, workflow_id: str) -> bool:
+        if self._model_selection is None or self.bgm_uses_codex(workflow_id):
+            return True
+        try:
+            self._model_selection.validate_selection(
+                node_type="audio", model_selection_mode="default", model_ref=None
+            )
+        except V2PersistenceError as error:
+            if error.code not in {
+                "model_default_not_configured",
+                "model_unavailable",
+                "model_not_found",
+            }:
+                raise
+            return False
+        return True
 
     def _ensure_product_source_stage_entry(
         self,
@@ -471,9 +541,40 @@ class GuidedProductionJourneyService:
                 or session.journey.suspended_action is not None
             ):
                 raise
-        if session.awaiting is None and session.interaction is None:
+        return self._ask_stage_question(
+            session,
+            requirements,
+            turn_id=turn_id,
+            expected_session_revision=expected_session_revision,
+            kind="duration",
+            message="Choose the total advertisement duration to continue.",
+            questionnaire=self._duration_authority.questionnaire(
+                requirements, response_locale=session.response_locale
+            ),
+            title="Choose production duration",
+            description="Confirm the screenplay duration to resume this creative step.",
+        )
+
+    def _ask_stage_question(
+        self,
+        session: GuidedSessionStateV2,
+        requirements: RequirementLedgerRevisionV1,
+        *,
+        turn_id: str,
+        expected_session_revision: int,
+        kind: Literal["duration", "bgm"],
+        message: str,
+        questionnaire: GuidedQuestionnaireV1 | None,
+        title: str,
+        description: str,
+    ) -> tuple[GuidedSessionStateV2, JourneyPolicyResultV2]:
+        if (session.awaiting is None and session.interaction is None) or (
+            kind == "bgm"
+            and session.awaiting is not None
+            and session.awaiting.kind in {"media_review", "manual_node_run"}
+        ):
             evidence = JourneyEvidenceV2(
-                evidence_id=f"duration-required:{turn_id}",
+                evidence_id=f"{kind}-required:{turn_id}",
                 evidence_kind="clarification_completed",
                 source_id=turn_id,
                 source_revision=requirements.revision_no,
@@ -495,14 +596,12 @@ class GuidedProductionJourneyService:
                 turn_id,
                 expected_session_revision=expected_session_revision,
                 journey=journey,
-                assistant_message="Choose the total advertisement duration to continue.",
-                transition_key=f"stage-duration:{turn_id}:requirements:{requirements.revision_id}",
-                questionnaire=self._duration_authority.questionnaire(
-                    requirements, response_locale=session.response_locale
-                ),
-                checkpoint_id=f"duration:{turn_id}",
-                interaction_title="Choose production duration",
-                interaction_context="Confirm the screenplay duration to resume this creative step.",
+                assistant_message=message,
+                transition_key=f"stage-{kind}:{turn_id}:requirements:{requirements.revision_id}",
+                questionnaire=questionnaire,
+                checkpoint_id=f"{kind}:{turn_id}",
+                interaction_title=title,
+                interaction_context=description,
                 expected_requirement_revision=requirements.revision_no,
             )
             session = self._conversations.get_guidance_session(session.workflow_id)

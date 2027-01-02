@@ -115,6 +115,7 @@ from app.services.agent_canvas_guided_character import (
     CHARACTER_COUNT_QUESTION_ID,
     GuidedCharacterAuthorityPolicy,
 )
+from app.services.agent_canvas_guided_bgm import BGM_QUESTION_ID
 from app.services.agent_canvas_character_occurrence_authority import (
     CharacterOccurrenceAuthoritySource,
 )
@@ -1160,6 +1161,17 @@ class AgentCanvasGuidedInteractionRepository:
                 submission_id=submission_id,
             )
         )
+        bgm_choice = None
+        if _is_bgm_questionnaire(interaction.content):
+            # This is an execution choice, not a creative directive for later prompts.
+            if len(directives) != 1 or directives[0].source_option_id not in {
+                "own_track",
+                "skip_music",
+                "retry_audio",
+            }:
+                raise _error("guided_interaction_option_invalid", "Choose a current music option.")
+            bgm_choice = directives[0].source_option_id
+            directives = ()
         request_json = request.model_dump_json()
         request_digest = sha256(request_json.encode("utf-8")).hexdigest()
         now = datetime.now(timezone.utc).isoformat()
@@ -1334,7 +1346,26 @@ class AgentCanvasGuidedInteractionRepository:
                     advance_session_revision=False,
                 )
                 journey = _journey(session)
-                if duration_answer is not None and journey.stage != "intake":
+                if bgm_choice and (
+                    journey.stage != "bgm" or not interaction.checkpoint_id.startswith("bgm:")
+                ):
+                    raise _error(
+                        "guided_interaction_stale", "This music choice is no longer current."
+                    )
+                if bgm_choice in {"skip_music", "own_track"}:
+                    next_journey = policy.apply_evidence(
+                        journey,
+                        JourneyEvidenceV2(
+                            evidence_id=f"{bgm_choice}:{submission_id}",
+                            evidence_kind="bgm_excluded",
+                            source_id=submission_id,
+                            source_revision=requirement_revision.revision_no,
+                            actor="user",
+                        ),
+                    )
+                elif bgm_choice == "retry_audio" or (
+                    duration_answer is not None and journey.stage != "intake"
+                ):
                     evidence = JourneyEvidenceV2(
                         evidence_id=f"questionnaire-submitted:{submission_id}",
                         evidence_kind="clarification_completed",
@@ -1421,17 +1452,21 @@ class AgentCanvasGuidedInteractionRepository:
                         "Guidance session changed before questionnaire Submit.",
                     )
                 continuation_id = None
-                if duration_answer is not None or character_answer is not None:
+                if duration_answer is not None or character_answer is not None or bgm_choice:
                     if continuation_writer is None:
                         raise _error(
                             "guidance_continuation_unavailable",
                             "Questionnaire acceptance cannot publish its continuation.",
                         )
-                    source_turn_id = (
-                        _duration_source_turn_id(interaction)
-                        if duration_answer is not None
-                        else _character_source_turn_id(interaction)
-                    )
+                    if bgm_choice:
+                        source_turn_id = interaction.checkpoint_id.removeprefix("bgm:")
+                        continuation_kind = "bgm"
+                    elif duration_answer is not None:
+                        source_turn_id = _duration_source_turn_id(interaction)
+                        continuation_kind = "duration"
+                    else:
+                        source_turn_id = _character_source_turn_id(interaction)
+                        continuation_kind = "character"
                     source_turn = (
                         connection.execute(
                             select(AgentCanvasChatTurnRow).where(
@@ -1447,7 +1482,6 @@ class AgentCanvasGuidedInteractionRepository:
                             "guidance_resume_evidence_missing",
                             "Duration acceptance source Turn is unavailable.",
                         )
-                    continuation_kind = "duration" if duration_answer is not None else "character"
                     identity = sha256(
                         f"{continuation_kind}-next-action:{submission_id}".encode("utf-8")
                     ).hexdigest()
@@ -3488,6 +3522,10 @@ def _questionnaire_directives(
 
 def _is_duration_questionnaire(content: GuidedQuestionnaireV1) -> bool:
     return len(content.questions) == 1 and content.questions[0].question_id == DURATION_QUESTION_ID
+
+
+def _is_bgm_questionnaire(content: GuidedQuestionnaireV1) -> bool:
+    return len(content.questions) == 1 and content.questions[0].question_id == BGM_QUESTION_ID
 
 
 def _is_character_questionnaire(content: GuidedQuestionnaireV1) -> bool:

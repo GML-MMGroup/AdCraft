@@ -1132,6 +1132,7 @@ def create_agent_canvas_runtime(
     production_journey = GuidedProductionJourneyService(
         conversation_repository,
         awaiting=guidance_awaiting,
+        model_selection=model_selection,
     )
 
     def resolve_storyboard_video_resolution(workflow_id: str) -> str | None:
